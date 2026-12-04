@@ -13,6 +13,8 @@ export interface HomelabSecrets {
   QBIT_USERNAME?: string;
   QBIT_PASSWORD?: string;
   UPTIME_KUMA_SLUG?: string;
+  WUD_USERNAME?: string;
+  WUD_PASSWORD?: string;
 }
 
 export const ALLOWED_SECRET_KEYS: ReadonlyArray<keyof HomelabSecrets> = [
@@ -27,6 +29,8 @@ export const ALLOWED_SECRET_KEYS: ReadonlyArray<keyof HomelabSecrets> = [
   'QBIT_USERNAME',
   'QBIT_PASSWORD',
   'UPTIME_KUMA_SLUG',
+  'WUD_USERNAME',
+  'WUD_PASSWORD',
 ];
 
 export function resolveSecretsPath(cwd = process.cwd()): string {
@@ -73,6 +77,34 @@ export function getSecretValue(key: string, cwd = process.cwd()): string | undef
   if (process.env[key]) return process.env[key];
   const fileSecrets = loadSecrets(cwd);
   return (fileSecrets as Record<string, string | undefined>)[key];
+}
+
+export function getSecretCredentials(
+  userKey: string,
+  passKey: string,
+  fallbackUser?: string,
+  extraEnvUserKey?: string,
+  extraEnvPassKey?: string,
+  cwd = process.cwd(),
+): { username?: string; password?: string } {
+  const rawUser =
+    getSecretValue(userKey, cwd) ||
+    (extraEnvUserKey ? process.env[extraEnvUserKey] : undefined) ||
+    fallbackUser;
+  const rawPass =
+    getSecretValue(passKey, cwd) ||
+    (extraEnvPassKey ? process.env[extraEnvPassKey] : undefined);
+  return {
+    username: rawUser?.trim() || undefined,
+    password: rawPass?.trim() || undefined,
+  };
+}
+
+export function getBasicAuthHeader(username?: string, password?: string): Record<string, string> {
+  if (!username || !password) return {};
+  return {
+    Authorization: `Basic ${Buffer.from(`${username}:${password}`).toString('base64')}`,
+  };
 }
 
 export function getConfiguredSecretKeys(cwd = process.cwd()): string[] {

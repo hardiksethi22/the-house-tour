@@ -7,7 +7,7 @@ import type {
   HostTelemetry,
 } from '../shared/types.js';
 import { probeHttpEndpoint } from './httpProbe.js';
-import { getSecretValue } from './secrets.js';
+import { getBasicAuthHeader, getSecretCredentials, getSecretValue } from './secrets.js';
 
 function formatBytesGb(bytes: number): string {
   if (bytes >= 1024 ** 4) return `${(bytes / 1024 ** 4).toFixed(2)} TB`;
@@ -70,6 +70,10 @@ const KEY_REQUIRED_INSIGHTS = new Set([
   'seerr',
 ]);
 
+function resolveExpectedApiKeyName(app: AppConfig): string {
+  return app.insightConfig?.apiKeyEnv || `${app.id.toUpperCase().replace(/[^A-Z0-9]/g, '_')}_API_KEY`;
+}
+
 function resolveApiKey(app: AppConfig): string | undefined {
   if (app.insightConfig?.apiKey) return app.insightConfig.apiKey;
   if (app.insightConfig?.apiKeyEnv) {
@@ -78,6 +82,29 @@ function resolveApiKey(app: AppConfig): string | undefined {
   }
   const envDefault = `${app.id.toUpperCase().replace(/[^A-Z0-9]/g, '_')}_API_KEY`;
   return getSecretValue(envDefault);
+}
+
+function resolveAppCredentials(
+  app: AppConfig,
+  userKey: string,
+  passKey: string,
+  extraEnvUserKey?: string,
+  extraEnvPassKey?: string,
+): { username?: string; password?: string } {
+  const base = getSecretCredentials(
+    userKey,
+    passKey,
+    app.insightConfig?.username,
+    extraEnvUserKey,
+    extraEnvPassKey,
+  );
+  const explicitPass = app.insightConfig?.passwordEnv
+    ? getSecretValue(app.insightConfig.passwordEnv)
+    : undefined;
+  return {
+    username: base.username,
+    password: explicitPass?.trim() || base.password,
+  };
 }
 
 export async function collectSingleAppInsight(
@@ -168,6 +195,7 @@ export async function collectSingleAppInsight(
     }
     if (kind === 'immich') {
       const nfsDisk = host?.disks?.find((d) => d.mountpoint.includes('immich') || d.isNetworkMount);
+      let immichApiErr: string | undefined;
       if (apiKey) {
         const stats = await fetchJsonWithTimeout<{
           photos?: number;
@@ -191,6 +219,8 @@ export async function collectSingleAppInsight(
             updatedAt: now,
           };
         }
+        immichApiErr = stats.errorReason;
+        lastApiFailure = stats.errorReason;
       }
 
       const ver = await fetchJsonWithTimeout<{ major?: number; minor?: number; patch?: number }>(
@@ -206,11 +236,14 @@ export async function collectSingleAppInsight(
         return {
           appId: app.id,
           status: apiKey ? 'degraded' : 'auth-needed',
-          summary: `Immich ${versionStr} · Set IMMICH_API_KEY in .env for photo/video counts`,
+          summary: apiKey
+            ? `Immich ${versionStr} · API error (${immichApiErr || 'auth failed'})`
+            : `Immich ${versionStr} · Set ${resolveExpectedApiKeyName(app)} in .env for photo/video counts`,
           metrics,
           updatedAt: now,
         };
       }
+      lastApiFailure = lastApiFailure || ver.errorReason;
     }
 
     if (kind === 'uptime-kuma') {
@@ -260,7 +293,7 @@ export async function collectSingleAppInsight(
       return {
         appId: app.id,
         status: 'auth-needed',
-        summary: `Add public status page "homelab" in Kuma · Mesh probes: ${upProbed}/${probed.length} apps up`,
+        summary: `Set UPTIME_KUMA_SLUG in .env or add public status page "homelab" in Kuma · Mesh probes: ${upProbed}/${probed.length} apps up`,
         metrics: [
           { label: 'Apps Up', value: `${upProbed}/${probed.length}` },
           { label: 'Containers', value: `${runningContainers}/${containers.length}` },
@@ -297,6 +330,15 @@ export async function collectSingleAppInsight(
               updatedAt: now,
             };
           }
+          if (counts.status === 401 || counts.status === 403) {
+            return {
+              appId: app.id,
+              status: 'degraded',
+              summary: `Jellyfin auth error (HTTP ${counts.status})`,
+              metrics: [{ label: 'Version', value: pub.data.Version || 'online' }],
+              updatedAt: now,
+            };
+          }
         }
         const mediaDisk = host?.disks?.[0];
         const metrics: AppInsightMetric[] = [{ label: 'Version', value: pub.data.Version || 'online' }];
@@ -311,6 +353,7 @@ export async function collectSingleAppInsight(
           updatedAt: now,
         };
       }
+      lastApiFailure = pub.errorReason;
     }
 
     if (kind === 'radarr' && apiKey) {
@@ -336,6 +379,7 @@ export async function collectSingleAppInsight(
           updatedAt: now,
         };
       }
+      lastApiFailure = movies.errorReason;
     }
 
     if (kind === 'sonarr' && apiKey) {
@@ -361,6 +405,7 @@ export async function collectSingleAppInsight(
           updatedAt: now,
         };
       }
+      lastApiFailure = series.errorReason;
     }
 
     if (kind === 'prowlarr' && apiKey) {
@@ -377,6 +422,7 @@ export async function collectSingleAppInsight(
           updatedAt: now,
         };
       }
+      lastApiFailure = indexers.errorReason;
     }
 
     if (kind === 'seerr' && apiKey) {
@@ -396,10 +442,21 @@ export async function collectSingleAppInsight(
           updatedAt: now,
         };
       }
+      lastApiFailure = reqs.errorReason;
     }
 
     if (kind === 'wud') {
-      const items = await fetchJsonWithTimeout<Array<{ updateAvailable?: boolean }>>(`${baseUrl}/api/containers`);
+      const { username: user, password: pass } = resolveAppCredentials(
+        app,
+        'WUD_USERNAME',
+        'WUD_PASSWORD',
+        'WUD_USER',
+        'WUD_PASS',
+      );
+      const items = await fetchJsonWithTimeout<Array<{ updateAvailable?: boolean }>>(
+        `${baseUrl}/api/containers`,
+        getBasicAuthHeader(user, pass),
+      );
       if (items.ok && Array.isArray(items.data)) {
         const updates = items.data.filter((c) => c.updateAvailable).length;
         return {
@@ -413,13 +470,25 @@ export async function collectSingleAppInsight(
           updatedAt: now,
         };
       }
-      lastApiFailure = items.errorReason;
+      if (!(user && pass) && (items.status === 401 || items.status === 403)) {
+        return {
+          appId: app.id,
+          status: 'auth-needed',
+          summary: 'Set WUD_USERNAME/PASSWORD in .env for update metrics',
+          metrics: [],
+          updatedAt: now,
+        };
+      }
+      lastApiFailure =
+        items.status === 401 || items.status === 403
+          ? `WUD auth error (HTTP ${items.status})`
+          : items.errorReason;
     }
 
     if (kind === 'beszel') {
       let tokenHeader: Record<string, string> = {};
-      const email = getSecretValue('BESZEL_EMAIL');
-      const password = getSecretValue('BESZEL_PASSWORD');
+      let beszelAuthError: string | undefined;
+      const { username: email, password } = resolveAppCredentials(app, 'BESZEL_EMAIL', 'BESZEL_PASSWORD');
       if (email && password) {
         try {
           const authRes = await fetch(`${baseUrl}/api/collections/users/auth-with-password`, {
@@ -430,53 +499,61 @@ export async function collectSingleAppInsight(
           });
           if (authRes.ok) {
             const authData = (await authRes.json()) as { token?: string };
-            if (authData.token) tokenHeader = { Authorization: authData.token };
+            if (authData.token) {
+              tokenHeader = { Authorization: authData.token };
+            } else {
+              beszelAuthError = 'Beszel auth token missing';
+            }
           } else {
-            lastApiFailure = `HTTP ${authRes.status} on Beszel auth`;
+            beszelAuthError = `HTTP ${authRes.status} on Beszel auth`;
           }
         } catch {
-          lastApiFailure = 'Beszel auth request failed';
+          beszelAuthError = 'Beszel auth request failed';
         }
       }
-      const sys = await fetchJsonWithTimeout<{ totalItems?: number; items?: Array<{ status?: string }> }>(
-        `${baseUrl}/api/collections/systems/records`,
-        tokenHeader,
-      );
-      const total = sys.data?.totalItems ?? sys.data?.items?.length ?? 0;
-      if (sys.ok && sys.data && total > 0) {
-        const up = (sys.data.items || []).filter((s) => s.status === 'up').length;
-        return {
-          appId: app.id,
-          status: 'ok',
-          summary: `${up}/${total} nodes reporting to hub`,
-          metrics: [{ label: 'Systems', value: `${up}/${total}` }],
-          updatedAt: now,
-        };
-      }
-      if (!sys.ok) {
-        if (!email && (sys.status === 401 || sys.status === 403)) {
+      if (!beszelAuthError) {
+        const sys = await fetchJsonWithTimeout<{ totalItems?: number; items?: Array<{ status?: string }> }>(
+          `${baseUrl}/api/collections/systems/records`,
+          tokenHeader,
+        );
+        const total = sys.data?.totalItems ?? sys.data?.items?.length ?? 0;
+        if (sys.ok && sys.data && total > 0) {
+          const up = (sys.data.items || []).filter((s) => s.status === 'up').length;
           return {
             appId: app.id,
-            status: 'auth-needed',
-            summary: 'Set BESZEL_EMAIL/PASSWORD for hub metrics',
-            metrics: [],
+            status: 'ok',
+            summary: `${up}/${total} nodes reporting to hub`,
+            metrics: [{ label: 'Systems', value: `${up}/${total}` }],
             updatedAt: now,
           };
         }
-        lastApiFailure = sys.status === 401 || sys.status === 403
-          ? `Beszel auth error (HTTP ${sys.status})`
-          : sys.errorReason;
-      } else if (total === 0) {
-        if (!email) {
-          return {
-            appId: app.id,
-            status: 'auth-needed',
-            summary: 'Set BESZEL_EMAIL/PASSWORD for hub metrics',
-            metrics: [],
-            updatedAt: now,
-          };
+        if (!sys.ok) {
+          if (!(email && password) && (sys.status === 401 || sys.status === 403)) {
+            return {
+              appId: app.id,
+              status: 'auth-needed',
+              summary: 'Set BESZEL_EMAIL/PASSWORD in .env for hub metrics',
+              metrics: [],
+              updatedAt: now,
+            };
+          }
+          lastApiFailure = sys.status === 401 || sys.status === 403
+            ? `Beszel auth error (HTTP ${sys.status})`
+            : sys.errorReason;
+        } else if (total === 0) {
+          if (!(email && password)) {
+            return {
+              appId: app.id,
+              status: 'auth-needed',
+              summary: 'Set BESZEL_EMAIL/PASSWORD in .env for hub metrics',
+              metrics: [],
+              updatedAt: now,
+            };
+          }
+          lastApiFailure = '0 systems reported';
         }
-        lastApiFailure = '0 systems reported';
+      } else {
+        lastApiFailure = beszelAuthError;
       }
     }
 
@@ -510,8 +587,8 @@ export async function collectSingleAppInsight(
 
     if (kind === 'qbittorrent') {
       let cookieHeader: Record<string, string> = {};
-      const user = getSecretValue('QBIT_USERNAME') || app.insightConfig?.username;
-      const pass = getSecretValue('QBIT_PASSWORD');
+      let loginError: string | undefined;
+      const { username: user, password: pass } = resolveAppCredentials(app, 'QBIT_USERNAME', 'QBIT_PASSWORD');
       if (user && pass) {
         try {
           const loginRes = await fetch(`${baseUrl}/api/v2/auth/login`, {
@@ -520,48 +597,59 @@ export async function collectSingleAppInsight(
             body: new URLSearchParams({ username: user, password: pass }),
             signal: AbortSignal.timeout(1800),
           });
+          const loginBody = (await loginRes.text().catch(() => '')).trim();
           const cookie = loginRes.headers.get('set-cookie');
-          if (cookie) cookieHeader = { Cookie: cookie.split(';')[0] };
+          if (!loginRes.ok || loginBody === 'Fails.') {
+            loginError = loginRes.ok
+              ? 'qBittorrent auth error (invalid credentials)'
+              : `qBittorrent auth error (HTTP ${loginRes.status})`;
+          } else if (cookie) {
+            cookieHeader = { Cookie: cookie.split(';')[0] };
+          }
         } catch {
-          // ignore
+          loginError = 'qBittorrent auth request failed';
         }
       }
-      const info = await fetchJsonWithTimeout<{ dl_info_speed?: number; up_info_speed?: number }>(
-        `${baseUrl}/api/v2/transfer/info`,
-        cookieHeader,
-      );
-      if (info.ok && info.data) {
-        const dl = `${((info.data.dl_info_speed || 0) / 1024 / 1024).toFixed(1)} MB/s`;
-        const ul = `${((info.data.up_info_speed || 0) / 1024 / 1024).toFixed(1)} MB/s`;
-        return {
-          appId: app.id,
-          status: 'ok',
-          summary: `↓ ${dl} · ↑ ${ul}`,
-          metrics: [
-            { label: 'DL Speed', value: dl },
-            { label: 'UL Speed', value: ul },
-          ],
-          updatedAt: now,
-        };
+      if (!loginError) {
+        const info = await fetchJsonWithTimeout<{ dl_info_speed?: number; up_info_speed?: number }>(
+          `${baseUrl}/api/v2/transfer/info`,
+          cookieHeader,
+        );
+        if (info.ok && info.data) {
+          const dl = `${((info.data.dl_info_speed || 0) / 1024 / 1024).toFixed(1)} MB/s`;
+          const ul = `${((info.data.up_info_speed || 0) / 1024 / 1024).toFixed(1)} MB/s`;
+          return {
+            appId: app.id,
+            status: 'ok',
+            summary: `↓ ${dl} · ↑ ${ul}`,
+            metrics: [
+              { label: 'DL Speed', value: dl },
+              { label: 'UL Speed', value: ul },
+            ],
+            updatedAt: now,
+          };
+        }
+        if (!(user && pass) && (info.status === 401 || info.status === 403)) {
+          const linked = app.containerName
+            ? containers.find((c) => c.serverId === app.serverId && c.name === app.containerName)
+            : undefined;
+          return {
+            appId: app.id,
+            status: 'auth-needed',
+            summary: 'Set QBIT_USERNAME/PASSWORD in .env for live speeds',
+            metrics: linked
+              ? [
+                  { label: 'CPU', value: linked.cpuPercent !== null ? `${linked.cpuPercent}%` : '—' },
+                  { label: 'RAM', value: linked.memoryUsedMb !== null ? `${linked.memoryUsedMb} MiB` : '—' },
+                ]
+              : [],
+            updatedAt: now,
+          };
+        }
+        lastApiFailure = info.errorReason;
+      } else {
+        lastApiFailure = loginError;
       }
-      if (!(user && pass) && (info.status === 401 || info.status === 403)) {
-        const linked = app.containerName
-          ? containers.find((c) => c.serverId === app.serverId && c.name === app.containerName)
-          : undefined;
-        return {
-          appId: app.id,
-          status: 'auth-needed',
-          summary: 'Set QBIT_USERNAME/PASSWORD for live speeds',
-          metrics: linked
-            ? [
-                { label: 'CPU', value: linked.cpuPercent !== null ? `${linked.cpuPercent}%` : '—' },
-                { label: 'RAM', value: linked.memoryUsedMb !== null ? `${linked.memoryUsedMb} MiB` : '—' },
-              ]
-            : [],
-          updatedAt: now,
-        };
-      }
-      lastApiFailure = info.errorReason;
     }
   } catch {
     // Fall through to container fallback
@@ -580,7 +668,7 @@ export async function collectSingleAppInsight(
         : 'degraded';
 
   const summary = missingKey
-    ? 'API token missing · Set API key for inner telemetry'
+    ? `Set ${resolveExpectedApiKeyName(app)} in .env for inner telemetry`
     : lastApiFailure
       ? `Awaiting telemetry (${lastApiFailure})`
       : linked

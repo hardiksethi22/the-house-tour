@@ -26,6 +26,13 @@ services:
       - SONARR_API_KEY=${SONARR_API_KEY:-}
       - PROWLARR_API_KEY=${PROWLARR_API_KEY:-}
       - SEERR_API_KEY=${SEERR_API_KEY:-}
+      - BESZEL_EMAIL=${BESZEL_EMAIL:-}
+      - BESZEL_PASSWORD=${BESZEL_PASSWORD:-}
+      - QBIT_USERNAME=${QBIT_USERNAME:-}
+      - QBIT_PASSWORD=${QBIT_PASSWORD:-}
+      - UPTIME_KUMA_SLUG=${UPTIME_KUMA_SLUG:-}
+      - WUD_USERNAME=${WUD_USERNAME:-}
+      - WUD_PASSWORD=${WUD_PASSWORD:-}
     volumes:
       - ./config/config.yaml:/app/config/config.yaml:ro
       - ./data:/app/data

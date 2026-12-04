@@ -46,7 +46,7 @@ import {
 import { findNewerSemverTag, parseImageRef } from '../server/imageUpdates.js';
 import { createAppRuntime } from '../server/index.js';
 import { validateAndNormalizeConfig } from '../server/schema.js';
-import { getConfiguredSecretKeys, loadSecrets, saveSecrets } from '../server/secrets.js';
+import { ALLOWED_SECRET_KEYS, getConfiguredSecretKeys, loadSecrets, saveSecrets } from '../server/secrets.js';
 import { parseSshConfig } from '../server/sshClient.js';
 import { attachWebSockets, CONTAINER_NAME_RE, verifyTerminalPin } from '../server/wsHandlers.js';
 import { formatMemoryMb } from '../client/src/utils/format.js';
@@ -263,6 +263,80 @@ describe('Inner App Insights Collector', () => {
         );
         return;
       }
+      if (req.url === '/api/containers') {
+        const expectedAuth = `Basic ${Buffer.from('wud-admin:wud-pass').toString('base64')}`;
+        if (req.headers.authorization !== expectedAuth) {
+          res.statusCode = 401;
+          res.end(JSON.stringify({ error: 'Unauthorized' }));
+          return;
+        }
+        res.end(JSON.stringify([{ updateAvailable: true }, { updateAvailable: false }]));
+        return;
+      }
+      if (req.url === '/api/collections/users/auth-with-password') {
+        let body = '';
+        req.on('data', (chunk) => {
+          body += String(chunk);
+        });
+        req.on('end', () => {
+          const parsed = JSON.parse(body || '{}') as { identity?: string; password?: string };
+          if (parsed.identity === 'admin@lab.local' && parsed.password === 'beszel-pass') {
+            res.end(JSON.stringify({ token: 'pb-token-123' }));
+          } else {
+            res.statusCode = 400;
+            res.end(JSON.stringify({ message: 'Failed to authenticate.' }));
+          }
+        });
+        return;
+      }
+      if (req.url === '/api/collections/systems/records') {
+        if (req.headers.authorization !== 'pb-token-123') {
+          res.statusCode = 403;
+          res.end(JSON.stringify({ code: 403 }));
+          return;
+        }
+        res.end(JSON.stringify({ totalItems: 2, items: [{ status: 'up' }, { status: 'up' }] }));
+        return;
+      }
+      if (req.url === '/api/v2/auth/login') {
+        let body = '';
+        req.on('data', (chunk) => {
+          body += String(chunk);
+        });
+        req.on('end', () => {
+          const params = new URLSearchParams(body);
+          res.setHeader('Content-Type', 'text/plain');
+          if (params.get('username') === 'qbit-admin' && params.get('password') === 'qbit-pass') {
+            res.setHeader('Set-Cookie', 'SID=qbit-sid-1; HttpOnly; Path=/');
+            res.end('Ok.');
+          } else {
+            res.end('Fails.');
+          }
+        });
+        return;
+      }
+      if (req.url === '/api/v2/transfer/info') {
+        if (req.headers.cookie !== 'SID=qbit-sid-1') {
+          res.statusCode = 403;
+          res.end('Forbidden');
+          return;
+        }
+        res.end(JSON.stringify({ dl_info_speed: 2 * 1024 * 1024, up_info_speed: 1024 * 1024 }));
+        return;
+      }
+      if (req.url === '/api/v3/movie' || req.url === '/api/v3/queue') {
+        if (req.headers['x-api-key'] !== 'radarr-secret') {
+          res.statusCode = 401;
+          res.end(JSON.stringify({ error: 'Unauthorized' }));
+          return;
+        }
+        res.end(
+          req.url === '/api/v3/movie'
+            ? JSON.stringify([{ hasFile: true, sizeOnDisk: 2 * 1024 ** 3 }])
+            : JSON.stringify({ totalRecords: 1 }),
+        );
+        return;
+      }
       res.statusCode = 404;
       res.end('{}');
     });
@@ -312,6 +386,125 @@ describe('Inner App Insights Collector', () => {
       { label: 'Monitors Up', value: '2/2' },
       { label: 'Avg Ping', value: '15ms' },
     ]);
+  });
+
+  it('resolves Beszel, WUD, qBittorrent, and *arr secrets uniformly from HOMELAB_SECRETS', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'homelab-insights-sec-'));
+    const prevSecrets = process.env.HOMELAB_SECRETS;
+    const secretEnvKeys = [...ALLOWED_SECRET_KEYS];
+    const savedEnv: Record<string, string | undefined> = {};
+    for (const key of secretEnvKeys) {
+      savedEnv[key] = process.env[key];
+      delete process.env[key];
+    }
+    process.env.HOMELAB_SECRETS = path.join(tmpDir, 'secrets.json');
+
+    const wudApp: AppConfig = {
+      id: 'wud',
+      name: 'WUD',
+      description: 'Update tracker',
+      category: 'observability',
+      serverId: 'cloud-node',
+      url: mockUrl,
+      icon: 'arrow-up-circle',
+      accent: 'lavender',
+      insightConfig: { type: 'wud' },
+    };
+    const beszelApp: AppConfig = {
+      id: 'beszel',
+      name: 'Beszel',
+      description: 'Metrics hub',
+      category: 'observability',
+      serverId: 'cloud-node',
+      url: mockUrl,
+      icon: 'activity',
+      accent: 'sky',
+      insightConfig: { type: 'beszel' },
+    };
+    const qbitApp: AppConfig = {
+      id: 'qbittorrent',
+      name: 'qBittorrent',
+      description: 'Downloads',
+      category: 'media',
+      serverId: 'home-node',
+      url: mockUrl,
+      icon: 'download',
+      accent: 'mint',
+      insightConfig: { type: 'qbittorrent' },
+    };
+    const radarrApp: AppConfig = {
+      id: 'radarr',
+      name: 'Radarr',
+      description: 'Movies',
+      category: 'media',
+      serverId: 'home-node',
+      url: mockUrl,
+      icon: 'film',
+      accent: 'amber',
+      insightConfig: { type: 'radarr', apiKeyEnv: 'RADARR_API_KEY' },
+    };
+
+    try {
+      const wudMissing = await collectSingleAppInsight(wudApp, []);
+      expect(wudMissing.status).toBe('auth-needed');
+      expect(wudMissing.summary).toContain('WUD_USERNAME/PASSWORD');
+
+      const beszelMissing = await collectSingleAppInsight(beszelApp, []);
+      expect(beszelMissing.status).toBe('auth-needed');
+      expect(beszelMissing.summary).toContain('BESZEL_EMAIL/PASSWORD');
+
+      const qbitMissing = await collectSingleAppInsight(qbitApp, []);
+      expect(qbitMissing.status).toBe('auth-needed');
+      expect(qbitMissing.summary).toContain('QBIT_USERNAME/PASSWORD');
+
+      const radarrMissing = await collectSingleAppInsight(radarrApp, []);
+      expect(radarrMissing.status).toBe('auth-needed');
+      expect(radarrMissing.summary).toContain('RADARR_API_KEY');
+
+      saveSecrets({
+        WUD_USERNAME: 'wud-admin',
+        WUD_PASSWORD: 'wud-pass',
+        BESZEL_EMAIL: 'admin@lab.local',
+        BESZEL_PASSWORD: 'beszel-pass',
+        QBIT_USERNAME: 'qbit-admin',
+        QBIT_PASSWORD: 'qbit-pass',
+        RADARR_API_KEY: 'radarr-secret',
+      });
+
+      const wudOk = await collectSingleAppInsight(wudApp, []);
+      expect(wudOk.status).toBe('ok');
+      expect(wudOk.summary).toBe('2 watched · 1 updates available');
+
+      const beszelOk = await collectSingleAppInsight(beszelApp, []);
+      expect(beszelOk.status).toBe('ok');
+      expect(beszelOk.summary).toBe('2/2 nodes reporting to hub');
+
+      const qbitOk = await collectSingleAppInsight(qbitApp, []);
+      expect(qbitOk.status).toBe('ok');
+      expect(qbitOk.summary).toBe('↓ 2.0 MB/s · ↑ 1.0 MB/s');
+
+      const radarrOk = await collectSingleAppInsight(radarrApp, []);
+      expect(radarrOk.status).toBe('ok');
+      expect(radarrOk.summary).toContain('1/1 movies');
+
+      saveSecrets({
+        WUD_PASSWORD: 'wrong',
+        BESZEL_PASSWORD: 'wrong',
+        QBIT_PASSWORD: 'wrong',
+      });
+
+      expect((await collectSingleAppInsight(wudApp, [])).status).toBe('degraded');
+      expect((await collectSingleAppInsight(beszelApp, [])).status).toBe('degraded');
+      expect((await collectSingleAppInsight(qbitApp, [])).status).toBe('degraded');
+    } finally {
+      for (const key of secretEnvKeys) {
+        if (savedEnv[key] === undefined) delete process.env[key];
+        else process.env[key] = savedEnv[key];
+      }
+      if (prevSecrets === undefined) delete process.env.HOMELAB_SECRETS;
+      else process.env.HOMELAB_SECRETS = prevSecrets;
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -381,10 +574,19 @@ describe('Tailscale Status Parser & Secrets Store', () => {
     const prev = process.env.HOMELAB_SECRETS;
     process.env.HOMELAB_SECRETS = path.join(tmpDir, 'secrets.json');
     try {
-      saveSecrets({ IMMICH_API_KEY: 'secret-immich-123' });
+      saveSecrets({
+        IMMICH_API_KEY: 'secret-immich-123',
+        BESZEL_EMAIL: 'ops@lab.local',
+        WUD_USERNAME: 'wud-user',
+        WUD_PASSWORD: 'wud-password',
+      });
       const loaded = loadSecrets();
       expect(loaded.IMMICH_API_KEY).toBe('secret-immich-123');
-      expect(getConfiguredSecretKeys()).toContain('IMMICH_API_KEY');
+      expect(loaded.WUD_USERNAME).toBe('wud-user');
+      expect(getConfiguredSecretKeys()).toEqual(
+        expect.arrayContaining(['IMMICH_API_KEY', 'BESZEL_EMAIL', 'WUD_USERNAME', 'WUD_PASSWORD']),
+      );
+      expect(ALLOWED_SECRET_KEYS).toContain('WUD_PASSWORD');
     } finally {
       if (prev === undefined) delete process.env.HOMELAB_SECRETS;
       else process.env.HOMELAB_SECRETS = prev;

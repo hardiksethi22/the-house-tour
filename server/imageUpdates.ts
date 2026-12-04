@@ -1,5 +1,5 @@
 import type { ContainerImageUpdate, ContainerInfo } from '../shared/types.js';
-import { getSecretValue } from './secrets.js';
+import { getBasicAuthHeader, getSecretCredentials } from './secrets.js';
 
 export interface ParsedImageRef {
   registry: string;
@@ -247,12 +247,14 @@ async function fetchWudUpdates(wudUrl?: string, force = false): Promise<Map<stri
   if (!wudUrl) return map;
 
   try {
-    const headers: Record<string, string> = {};
-    const user = getSecretValue('WUD_USERNAME') || process.env.WUD_USER;
-    const pass = getSecretValue('WUD_PASSWORD') || process.env.WUD_PASS;
-    if (user && pass) {
-      headers.Authorization = `Basic ${Buffer.from(`${user}:${pass}`).toString('base64')}`;
-    }
+    const { username: user, password: pass } = getSecretCredentials(
+      'WUD_USERNAME',
+      'WUD_PASSWORD',
+      undefined,
+      'WUD_USER',
+      'WUD_PASS',
+    );
+    const headers = getBasicAuthHeader(user, pass);
 
     const res = await fetch(`${wudUrl.replace(/\/$/, '')}/api/containers`, {
       headers,

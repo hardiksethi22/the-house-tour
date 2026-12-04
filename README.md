@@ -144,6 +144,7 @@ Supported `widgetType` / `insightConfig.type` adapters: `immich`, `uptime-kuma`,
 | `SSH_IDLE_TIMEOUT_MS` | `900000` | Auto-closes idle interactive SSH WebSocket sessions (15 min default) |
 | `HOMELAB_TERMINAL_PIN` | unset | Optional secondary PIN required for SSH & Files endpoints |
 | `DOCKER_HOST` | unset | Optional Docker endpoint override (`tcp://127.0.0.1:2375`) for `local-linux` node |
+| Inner-app keys (`.env`) | unset | `IMMICH_API_KEY`, `JELLYFIN_API_KEY`, `RADARR_API_KEY`, `SONARR_API_KEY`, `PROWLARR_API_KEY`, `SEERR_API_KEY`, `BESZEL_EMAIL`, `BESZEL_PASSWORD`, `QBIT_USERNAME`, `QBIT_PASSWORD`, `UPTIME_KUMA_SLUG`, `WUD_USERNAME`, `WUD_PASSWORD` |
 
 ---
 
