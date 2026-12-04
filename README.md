@@ -2,7 +2,21 @@
 
 An open-source, config-driven homelab observability & operations command center built with React, TypeScript, Express, Tailwind CSS, React Flow, and xterm.js.
 
-It unifies multi-host telemetry, SMART & NFS disk health, Docker container monitoring and image upgrade tracking, live container log streaming, interactive architecture topology flows, four-state service health probes, safe remote filesystem browsing, one-click Privacy Mode, and in-browser SSH terminals inside a Graphite-dark three-pane workspace.
+It unifies multi-host telemetry, SMART & NFS disk health, Docker container monitoring and image upgrade tracking, live container log streaming, interactive architecture topology flows, five-state service health probes, safe remote filesystem browsing, one-click Privacy Mode, and in-browser SSH terminals inside a Graphite-dark three-pane workspace.
+
+---
+
+## Screenshots
+
+> Captured directly from a live 3-node Tailscale cluster with built-in **Privacy Mode (`⌘⇧P`)** enabled (automatically masking IPs, hostnames, paths, and brand text).
+
+| Cluster Overview & Live Inspector | Apps & Inner Telemetry |
+| :---: | :---: |
+| ![Cluster Overview](docs/screenshots/overview.png) | ![Apps & Inner Telemetry](docs/screenshots/apps.png) |
+
+| Interactive Stack & Data Flows | Servers, Disks & NFS Health |
+| :---: | :---: |
+| ![Topology Flows](docs/screenshots/flows.png) | ![Servers & Disks](docs/screenshots/servers.png) |
 
 ---
 
@@ -105,6 +119,10 @@ Verify health:
 ```bash
 curl http://127.0.0.1:${PORT:-3000}/api/health
 ```
+
+### 4. Optional: Keep App API Keys Out of `.env` (`HOMELAB_SECRETS` + `sops`/`age`)
+
+Instead of placing API keys in `.env` (which exposes them in `docker inspect` environment variables), set `HOMELAB_SECRETS=/run/the-house-tour/secrets.json` and mount a RAM-backed `tmpfs` directory read-only (`- /run/the-house-tour:/run/the-house-tour:ro`). Encrypt `secrets.enc.json` on disk with `sops` + `age` (root-only key) and decrypt to `/run/the-house-tour/secrets.json` (`0400`) in a `systemd` `Before=docker.service` unit so no plaintext keys rest on disk or in container env vars.
 
 ---
 
