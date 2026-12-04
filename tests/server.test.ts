@@ -43,13 +43,13 @@ import {
   validateUploadFilename,
   withFsTimeout,
 } from '../server/files.js';
-import { findNewerSemverTag, parseImageRef } from '../server/imageUpdates.js';
+import { findNewerSemverTag, normalizeWudContainerUpdate, parseImageRef } from '../server/imageUpdates.js';
 import { createAppRuntime } from '../server/index.js';
 import { validateAndNormalizeConfig } from '../server/schema.js';
 import { ALLOWED_SECRET_KEYS, getConfiguredSecretKeys, loadSecrets, saveSecrets } from '../server/secrets.js';
 import { parseSshConfig } from '../server/sshClient.js';
 import { attachWebSockets, CONTAINER_NAME_RE, verifyTerminalPin } from '../server/wsHandlers.js';
-import { formatMemoryMb } from '../client/src/utils/format.js';
+import { formatImageUpdateLabel, formatMemoryMb } from '../client/src/utils/format.js';
 import { buildPrivacyRedactor, classifySyntheticIp } from '../client/src/utils/privacy.js';
 
 describe('Config & Sanitization', () => {
@@ -535,6 +535,50 @@ describe('Docker Image Update Checker', () => {
   it('finds newer stable semver tags while ignoring prereleases', () => {
     expect(findNewerSemverTag('v3.4.2', ['v3.4.1', 'v3.4.2', 'v3.5.1', 'v3.6.0-rc1'])).toBe('v3.5.1');
     expect(findNewerSemverTag('35.0.3', ['35.0.2', '35.0.3'])).toBeUndefined();
+  });
+
+  it('normalizes WUD digest updates without putting sha256 strings into tags and formats labels cleanly', () => {
+    const digestUpd = normalizeWudContainerUpdate({
+      name: 'the-house-tour',
+      updateAvailable: true,
+      image: {
+        tag: { value: 'latest' },
+        digest: { value: 'sha256:4d7b4da07b85e61830788dc14b717761c5439c862cb8643c7969f6a3e114c0c4' },
+      },
+      result: {
+        tag: 'latest',
+        digest: 'sha256:11b395438db3b820af6c0cb49fade453417e6d54fe877bcb59320dc87b248ec0',
+      },
+      updateKind: {
+        kind: 'digest',
+        localValue: 'sha256:4d7b4da07b85e61830788dc14b717761c5439c862cb8643c7969f6a3e114c0c4',
+        remoteValue: 'sha256:11b395438db3b820af6c0cb49fade453417e6d54fe877bcb59320dc87b248ec0',
+      },
+    });
+    expect(digestUpd.currentTag).toBe('latest');
+    expect(digestUpd.latestTag).toBe('latest');
+    expect(digestUpd.localDigest).toContain('4d7b4da');
+    expect(digestUpd.remoteDigest).toContain('11b3954');
+    expect(formatImageUpdateLabel(digestUpd, 'new digest')).toBe('new digest');
+    expect(formatImageUpdateLabel(digestUpd, 'tag')).toBe('new :latest');
+
+    const tagUpd = normalizeWudContainerUpdate({
+      name: 'n8n',
+      updateAvailable: true,
+      image: { tag: { value: '3.3.0' } },
+      result: { tag: '3.5.2' },
+      updateKind: { kind: 'tag', localValue: '3.3.0', remoteValue: '3.5.2' },
+    });
+    expect(tagUpd.currentTag).toBe('3.3.0');
+    expect(tagUpd.latestTag).toBe('3.5.2');
+    expect(formatImageUpdateLabel(tagUpd, 'new digest')).toBe('3.3.0 → 3.5.2');
+
+    expect(
+      formatImageUpdateLabel({
+        currentTag: 'sha256:74c768ebc15c78f16f5b7b0d3fcab2176659a5ef0e387b47bc678c8d146a3c04',
+        latestTag: 'sha256:768db769a5726161603cefd84234b2cf699185c325ddfd61b6ba7fce00b5b067',
+      }),
+    ).toBe('new digest');
   });
 });
 

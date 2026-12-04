@@ -24,7 +24,7 @@ import { isContainerMappedToApp } from '../../../shared/autoApps';
 import type { AppConfig, ContainerInfo, HostTelemetry, SanitizedServerConfig } from '../../../shared/types';
 import { AppIcon } from './AppIcon';
 import { DetailSideCard } from './DetailSideCard';
-import { formatMemoryMb } from '../utils/format';
+import { formatImageUpdateLabel, formatMemoryMb } from '../utils/format';
 import { usePrivacy } from '../utils/privacy';
 
 interface ServersAndDisksProps {
@@ -639,24 +639,21 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
               <div className="flex flex-wrap gap-2">
                 {upgradeableContainers.map((c) => {
                   const upd = c.imageUpdate!;
-                  const label =
-                    upd.latestTag && upd.latestTag !== upd.currentTag
-                      ? `${upd.currentTag} → ${upd.latestTag}`
-                      : `new :${upd.currentTag}`;
+                  const label = formatImageUpdateLabel(upd, 'tag');
                   return (
                     <button
                       key={`up-${c.id}`}
                       type="button"
                       onClick={() => void copyPullCmd(c)}
                       title={`Copy: docker pull ${privacy.redactText(c.image)}`}
-                      className="surface-chip inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1 text-[11px] ink-1 cursor-pointer"
+                      className="surface-chip inline-flex max-w-full items-center gap-1.5 overflow-hidden rounded-xl px-2.5 py-1 text-[11px] ink-1 cursor-pointer"
                     >
-                      <span className="font-semibold">{c.name}</span>
-                      <span className="font-mono text-[10.5px] text-amber-300 font-medium">{label}</span>
+                      <span className="font-semibold shrink-0">{c.name}</span>
+                      <span className="min-w-0 truncate font-mono text-[10.5px] text-amber-300 font-medium">{label}</span>
                       {copiedId === c.id ? (
-                        <Check className="w-3 h-3 text-emerald-400" />
+                        <Check className="w-3 h-3 text-emerald-400 shrink-0" />
                       ) : (
-                        <Copy className="w-3 h-3 opacity-60" />
+                        <Copy className="w-3 h-3 opacity-60 shrink-0" />
                       )}
                     </button>
                   );

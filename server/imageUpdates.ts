@@ -237,6 +237,52 @@ async function checkSingleRegistryImage(
   }
 }
 
+export interface WudContainerPayload {
+  name?: string;
+  watcher?: string;
+  updateAvailable?: boolean;
+  image?: { tag?: { value?: string }; digest?: { value?: string } };
+  result?: { tag?: string; digest?: string };
+  updateKind?: { kind?: string; localValue?: string; remoteValue?: string };
+}
+
+function isDigestRef(val?: string): boolean {
+  return Boolean(val && /^sha256:[a-f0-9]{12,}$/i.test(val.trim()));
+}
+
+export function normalizeWudContainerUpdate(
+  item: WudContainerPayload,
+  checkedAt = new Date().toISOString(),
+): ContainerImageUpdate {
+  const isDigestUpdate =
+    item.updateKind?.kind === 'digest' ||
+    isDigestRef(item.updateKind?.localValue) ||
+    isDigestRef(item.updateKind?.remoteValue);
+  const tagFallback = item.image?.tag?.value || 'latest';
+  const currentTag = isDigestUpdate
+    ? tagFallback
+    : item.updateKind?.localValue || tagFallback;
+  const latestTag = item.updateAvailable
+    ? isDigestUpdate
+      ? item.result?.tag || tagFallback
+      : item.updateKind?.remoteValue || item.result?.tag
+    : undefined;
+
+  return {
+    status: item.updateAvailable ? 'update-available' : 'up-to-date',
+    currentTag,
+    latestTag,
+    localDigest:
+      item.image?.digest?.value ||
+      (isDigestRef(item.updateKind?.localValue) ? item.updateKind?.localValue : undefined),
+    remoteDigest:
+      item.result?.digest ||
+      (isDigestRef(item.updateKind?.remoteValue) ? item.updateKind?.remoteValue : undefined),
+    source: 'wud',
+    checkedAt,
+  };
+}
+
 async function fetchWudUpdates(wudUrl?: string, force = false): Promise<Map<string, ContainerImageUpdate>> {
   const nowMs = Date.now();
   if (!force && wudCache && wudCache.expiresAt > nowMs) {
@@ -262,30 +308,12 @@ async function fetchWudUpdates(wudUrl?: string, force = false): Promise<Map<stri
     });
     if (!res.ok) return map;
 
-    const items = (await res.json()) as Array<{
-      name?: string;
-      watcher?: string;
-      updateAvailable?: boolean;
-      image?: { tag?: { value?: string }; digest?: { value?: string } };
-      result?: { tag?: string; digest?: string };
-      updateKind?: { localValue?: string; remoteValue?: string };
-    }>;
+    const items = (await res.json()) as WudContainerPayload[];
 
     const checkedAt = new Date().toISOString();
     for (const item of items) {
       if (!item.name) continue;
-      const update: ContainerImageUpdate = {
-        status: item.updateAvailable ? 'update-available' : 'up-to-date',
-        currentTag: item.updateKind?.localValue || item.image?.tag?.value || 'latest',
-        latestTag: item.updateAvailable
-          ? item.updateKind?.remoteValue || item.result?.tag
-          : undefined,
-        localDigest: item.image?.digest?.value,
-        remoteDigest: item.result?.digest,
-        source: 'wud',
-        checkedAt,
-      };
-      map.set(item.name.replace(/^\//, ''), update);
+      map.set(item.name.replace(/^\//, ''), normalizeWudContainerUpdate(item, checkedAt));
     }
     wudCache = { expiresAt: nowMs + CACHE_TTL_MS, map };
   } catch {

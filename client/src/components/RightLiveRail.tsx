@@ -26,7 +26,7 @@ import type {
   TailscalePeerConfig,
 } from '../../../shared/types';
 import { ACCENT_STYLES, AppIcon } from './AppIcon';
-import { formatMemoryMb } from '../utils/format';
+import { formatImageUpdateLabel, formatMemoryMb } from '../utils/format';
 import { usePrivacy } from '../utils/privacy';
 
 interface RightLiveRailProps {
@@ -279,7 +279,7 @@ export const RightLiveRail: React.FC<RightLiveRailProps> = ({
       </div>
 
       {/* Scrollable Sections */}
-      <div className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-4">
+      <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-3.5 space-y-4">
         {/* 1. Host Consoles & Stack Integrations */}
         {(consoleNodes.length > 0 || integrationLinks.length > 0) && (
           <section className="space-y-2.5">
@@ -408,13 +408,13 @@ export const RightLiveRail: React.FC<RightLiveRailProps> = ({
                     onNavigateNodes(s.id);
                     if (isMobileDrawer) onCloseMobile();
                   }}
-                  className="pill-err flex w-full items-center justify-between gap-2 rounded-xl border px-2.5 py-1.5 text-left text-[11px] cursor-pointer"
+                  className="pill-err flex w-full items-center justify-between gap-2 overflow-hidden rounded-xl border px-2.5 py-1.5 text-left text-[11px] cursor-pointer"
                 >
-                  <span className="inline-flex items-center gap-1.5 truncate font-medium">
+                  <span className="inline-flex items-center gap-1.5 min-w-0 flex-1">
                     <AlertTriangle className="w-3 h-3 shrink-0" />
-                    Host offline: {s.name}
+                    <span className="truncate font-medium">Host offline: {s.name}</span>
                   </span>
-                  <span className="font-mono text-[10px] opacity-80">{s.tailscaleIp}</span>
+                  <span className="font-mono text-[10px] opacity-80 shrink-0">{s.tailscaleIp}</span>
                 </button>
               ))}
 
@@ -428,9 +428,9 @@ export const RightLiveRail: React.FC<RightLiveRailProps> = ({
                   }}
                   className={`${
                     da.severity === 'err' ? 'pill-err' : 'pill-warn'
-                  } flex w-full items-center justify-between gap-2 rounded-xl border px-2.5 py-1.5 text-left text-[11px] cursor-pointer`}
+                  } flex w-full items-center justify-between gap-2 overflow-hidden rounded-xl border px-2.5 py-1.5 text-left text-[11px] cursor-pointer`}
                 >
-                  <span className="truncate font-medium">
+                  <span className="truncate min-w-0 flex-1 font-medium">
                     {da.serverName} · {da.mount}
                   </span>
                   <span className="font-mono text-[10px] shrink-0">{da.detail}</span>
@@ -445,38 +445,35 @@ export const RightLiveRail: React.FC<RightLiveRailProps> = ({
                     onNavigateApps();
                     if (isMobileDrawer) onCloseMobile();
                   }}
-                  className="pill-err flex w-full items-center justify-between gap-2 rounded-xl border px-2.5 py-1.5 text-left text-[11px] cursor-pointer"
+                  className="pill-err flex w-full items-center justify-between gap-2 overflow-hidden rounded-xl border px-2.5 py-1.5 text-left text-[11px] cursor-pointer"
                 >
-                  <span className="truncate font-medium">Unreachable: {app.name}</span>
-                  <span className="font-mono text-[10px] opacity-80">{app.serverId}</span>
+                  <span className="truncate min-w-0 flex-1 font-medium">Unreachable: {app.name}</span>
+                  <span className="font-mono text-[10px] opacity-80 shrink-0">{app.serverId}</span>
                 </button>
               ))}
 
               {upgradeableContainers.slice(0, 4).map((c) => {
                 const upd = c.imageUpdate!;
-                const label =
-                  upd.latestTag && upd.latestTag !== upd.currentTag
-                    ? `${upd.currentTag} → ${upd.latestTag}`
-                    : 'new digest';
+                const label = formatImageUpdateLabel(upd, 'new digest');
                 const copyKey = `upd-${c.id}`;
                 return (
                   <button
                     key={copyKey}
                     type="button"
                     onClick={() => void copyText(copyKey, `docker pull ${c.image}`)}
-                    title={`Click to copy: docker pull ${privacy.redactText(c.image)}`}
-                    className="pill-warn flex w-full items-center justify-between gap-2 rounded-xl border px-2.5 py-1.5 text-left text-[11px] cursor-pointer"
+                    title={`${c.name} (${label}) · Click to copy: docker pull ${privacy.redactText(c.image)}`}
+                    className="pill-warn flex w-full items-center justify-between gap-2 overflow-hidden rounded-xl border px-2.5 py-1.5 text-left text-[11px] cursor-pointer"
                   >
-                    <span className="inline-flex items-center gap-1.5 min-w-0">
+                    <span className="inline-flex items-center gap-1.5 min-w-0 shrink-0 max-w-[56%]">
                       <ArrowUpCircle className="w-3 h-3 shrink-0" />
                       <span className="truncate font-medium">{c.name}</span>
                     </span>
-                    <span className="inline-flex items-center gap-1 font-mono text-[10px] shrink-0">
-                      {label}
+                    <span className="inline-flex items-center justify-end gap-1 min-w-0 flex-1 font-mono text-[10px]">
+                      <span className="truncate">{label}</span>
                       {copiedKey === copyKey ? (
-                        <Check className="w-2.5 h-2.5 text-emerald-400" />
+                        <Check className="w-2.5 h-2.5 text-emerald-400 shrink-0" />
                       ) : (
-                        <Copy className="w-2.5 h-2.5 opacity-60" />
+                        <Copy className="w-2.5 h-2.5 opacity-60 shrink-0" />
                       )}
                     </span>
                   </button>
@@ -576,7 +573,7 @@ export const RightLiveRail: React.FC<RightLiveRailProps> = ({
                     type="button"
                     onClick={() => void copyText(key, dispPeerIp)}
                     title={`Copy Tailscale IP ${dispPeerIp}`}
-                    className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left hover:bg-white/[0.03] transition cursor-pointer"
+                    className="flex w-full items-center justify-between gap-2 overflow-hidden px-3 py-2 text-left hover:bg-white/[0.03] transition cursor-pointer"
                   >
                     <div className="flex items-center gap-2 min-w-0">
                       {peer.online ? (
@@ -626,7 +623,7 @@ export const RightLiveRail: React.FC<RightLiveRailProps> = ({
     <>
       {/* Desktop Collapsible Right Rail */}
       {open && (
-        <aside className="hidden lg:flex w-[308px] xl:w-[324px] flex-col shrink-0 h-full border-l border-white/[0.08] bg-[#0c0c0f]/95 backdrop-blur-md">
+        <aside className="hidden lg:flex w-[308px] xl:w-[324px] flex-col shrink-0 h-full overflow-hidden border-l border-white/[0.08] bg-[#0c0c0f]/95 backdrop-blur-md">
           {renderPanelContent(false)}
         </aside>
       )}
@@ -641,7 +638,7 @@ export const RightLiveRail: React.FC<RightLiveRailProps> = ({
           aria-label="Live inspector panel"
         >
           <aside
-            className="h-full w-[320px] max-w-[90vw] border-l border-white/[0.1] bg-[#0c0c0f] shadow-2xl"
+            className="h-full w-[320px] max-w-[90vw] overflow-hidden border-l border-white/[0.1] bg-[#0c0c0f] shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             {renderPanelContent(true)}
