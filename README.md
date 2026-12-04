@@ -1,29 +1,37 @@
 # The House Tour
 
-An open-source, config-driven homelab command center built with React, TypeScript, Express, Tailwind CSS, React Flow, and xterm.js.
+An open-source, config-driven homelab observability & operations command center built with React, TypeScript, Express, Tailwind CSS, React Flow, and xterm.js.
 
-It unifies multi-host telemetry, SMART & NFS disk health, Docker container monitoring and image upgrade tracking, live container log streaming, interactive architecture topology flows, app insights, remote filesystem browsing, and in-browser SSH terminals inside a Graphite-dark three-pane workspace.
+It unifies multi-host telemetry, SMART & NFS disk health, Docker container monitoring and image upgrade tracking, live container log streaming, interactive architecture topology flows, four-state service health probes, safe remote filesystem browsing, one-click Privacy Mode, and in-browser SSH terminals inside a Graphite-dark three-pane workspace.
 
 ---
 
 ## Features
 
-- **Full-Viewport Three-Pane Studio Workspace**:
-  - **Left Navigation Rail**: Collapsible workspace navigation (`220px` / `70px` icon dock), Live/Demo mode toggle, Quick Jump (`⌘K`), theme presets (`Graphite`, `Obsidian`, `Warm Carbon`), and rack blueprint shortcut.
-  - **Center Fluid Canvas**: Container-query responsive grids (`@container`) that reflow smoothly across desktop, laptop, and mobile screens.
-  - **Right Live Inspector**: Collapsible control panel surfacing per-host **CasaOS Consoles**, global **Control Planes** (`Beszel`, `Dozzle`, `Uptime Kuma`, `Portainer`, `WUD`, `ntfy`), live **Pulse & Updates** alerts, top CPU/RAM containers with one-click log tailing, and live **Tailnet Mesh** status (`Direct` vs `DERP` relay).
-- **Focused Views**:
-  - **Overview**: 4-tile cluster bento telemetry strip (`Compute Avg`, `Memory Pool`, `Local Storage`, `Services Reachable`), radial CPU/RAM/Disk rings + smooth area sparklines per node, direct `SSH` / `Files` / `CasaOS` buttons, and host-filterable Key Services.
-  - **Apps**: Category-grouped service launchpad (`Media`, `Photos & Cloud`, `Observability`, `Productivity`, `Network`) with host filtering, search, inline app stats, reachability dots, latency badges, LAN fallback links, and quick container logs.
-  - **Flows**: Interactive `@xyflow/react` stack & data-flow canvas with live node state, animated edge traffic, and click-to-inspect side panel (plus an interactive [Goblinmine/homelab-diagram](https://github.com/Goblinmine/homelab-diagram) rack blueprint Easter Egg via `⌘K`, the `Rack` dock button, or triple-clicking the brand icon).
-  - **Servers & Disks**: Dedicated tabs for **Storage & Disks** (mountpoint bars, SMART pass/fail status, NFS indicators, click-to-browse mountpoints) and **Containers** (CPU/RAM bars, live WebSocket log streaming, registry / WUD update checks with copyable `docker pull` badges).
-  - **Files**: Read-only server filesystem explorer opening at each host's SSH login directory (`~`) over SFTP or local rootfs, supporting file previews (syntax/text/images) and downloads.
-  - **Terminals**: Docked bottom log/terminal drawer (which can also expand to full-page mode) supporting multi-tab `xterm.js` SSH sessions and WebSocket container logs.
-- **Low-Overhead Smart Polling**:
-  - Pauses background host polling automatically when zero browser clients are attached via SSE (`/api/stream`).
-  - Uses non-overlapping sequential timers (`setTimeout` after completion) and tiered caches (`smartctl` cached 10m, Docker `/stats` & image digests cached 30s with bounded concurrency, app health/insights cached 20s, Tailscale status cached 30s, Termux SSH probes cached 20s) so low-power ARM/edge nodes stay cool.
-- **Instant Demo Mode**:
-  - Launch immediately with `HOMELAB_DEMO=true` (or `demoMode: true`) to preview live-updating simulated metrics, logs, files, and an interactive shell without touching real servers.
+- **Full-Viewport Three-Pane Workspace**:
+  - **Left Navigation Rail**: Collapsible workspace navigation (`220px` / `70px`), Live/Demo toggle, Quick Jump (`⌘K`), theme presets (`Graphite`, `Obsidian`, `Warm Carbon`), and rack blueprint shortcut.
+  - **Center Fluid Canvas**: Container-query responsive grids (`@container`) across desktop, laptop, and mobile.
+  - **Right Live Inspector**: Collapsible control panel surfacing configurable **Host Consoles** (Proxmox, Cockpit, Unraid, CasaOS), global integrations (`Beszel`, `Dozzle`, `Uptime Kuma`, `Portainer`, `WUD`, `ntfy`), live **Pulse & Updates** alerts, top CPU/RAM containers (`MiB`/`GiB`), and **Tailnet Mesh** status (`Self`, `Direct`, `DERP`, `Offline`).
+- **Five-State Service Health Model**:
+  - `healthy` (green): endpoint reachable AND inner telemetry/API payload verified.
+  - `basic` (green + subtle `No API` pill): endpoint HTTP/TCP reachable & healthy, optional inner API key not configured.
+  - `degraded` (amber pulse): endpoint reachable but returning an API/auth error (e.g. HTTP 401/403) or telemetry timeout.
+  - `unreachable` (red): connection refused, timeout, or HTTP `5xx` (with exact reason surfaced in tooltips & Inspector).
+  - `offline` (muted gray): parent host offline.
+- **Apps & Auto-Discovered Unmapped Containers**:
+  - Category-grouped service launchpad (`Media`, `Photos & Cloud`, `Observability`, `Productivity`, `Network`) plus an **Unmapped Containers** drawer that detects running containers not yet declared in `services[]` and generates copy-ready YAML snippets.
+- **Interactive Flows & Container Bindings**:
+  - Declarative `@xyflow/react` stack topologies where flow nodes can bind directly to live containers (`boundContainerId`) for real-time CPU/RAM badges and one-click log tailing, plus a rack blueprint diagram (`⌘K` -> Hardware Rack Blueprint or triple-click the header brand icon).
+- **Safe Filesystem Explorer (`Files`)**:
+  - Explicit `7s` backend / `8.5s`–`9s` frontend SFTP/SSH timeouts for hung NFS mounts, actionable root-cause error cards with **Retry**, backend `realpath` traversal guardrails, **2 MB text / 10 MB image preview caps**, and explicit confirmation before revealing sensitive files (`.env`, `*.pem`, `*.key`, `id_ed25519`, `id_rsa`, `*secret*`).
+- **One-Click Privacy / Screenshot Mode (`⌘⇧P` / `Ctrl+Shift+P`)**:
+  - Persists in `localStorage` and deterministically redacts IPv4/IPv6 addresses (to RFC 5737 / RFC 6598 / RFC 3849 synthetic ranges), workspace brand strings, browser `<a href>` hover targets, private `ghcr.io/<owner>` registries, `DERP` region codes, sequential non-server peers (`peer-01..`), hostnames, SSH usernames inside ANSI terminal prompts, paths, and logs across every view—plus a live-shell warning banner when MOTD output may contain unredacted host text.
+- **Built-In Demo Mode (`DEMO_MODE=true` or `?demo=1`)**:
+  - Zero-dependency mock telemetry, sample logs, simulated shell, and read-only sample filesystem (Works both via Node backend `DEMO_MODE=true` and `?demo=1` static fallback).
+- **Security Hardening**:
+  - `READ_ONLY=true` completely blocks SSH WebSocket sessions, secret writes (`POST /api/secrets`), and hides SSH/write controls in the UI.
+  - Built-in optional authentication via Reverse-Proxy ForwardAuth (`TRUST_PROXY_AUTH=true` checking `Tailscale-User-Login` / `Remote-User` / `X-Forwarded-User`, fail-closed) or password session auth (`ADMIN_PASSWORD_HASH` via bcrypt/scrypt + signed `HttpOnly` cookie).
+  - Strict WebSocket `Origin` verification, SSH idle timeouts (`SSH_IDLE_TIMEOUT_MS`), and stripped secrets/Docker socket details from public config responses.
 
 ---
 
@@ -35,17 +43,17 @@ Requires Node.js `20+` (tested on Node `22`).
 git clone https://github.com/hardiksethi22/the-house-tour.git
 cd the-house-tour
 npm install
-cp config/homelab.example.yaml config/homelab.yaml
-HOMELAB_DEMO=true npm run dev
+cp config/config.example.yaml config/config.yaml
+DEMO_MODE=true npm run dev
 ```
 
-Open `http://localhost:5173`.
+Open `http://localhost:5173` (or open `http://localhost:5173/?demo=1` for client-only demo fallback).
 
 ---
 
-## Production Docker Deployment
+## Production Docker Deployment (Non-Root + Socket Proxy)
 
-Prebuilt multi-arch images (`linux/amd64` & `linux/arm64`) are published automatically to GitHub Container Registry:
+Prebuilt multi-arch images (`linux/amd64` & `linux/arm64`) run as non-root user `node` and are published to GitHub Container Registry:
 
 ```text
 ghcr.io/hardiksethi22/the-house-tour:latest
@@ -57,41 +65,39 @@ ghcr.io/hardiksethi22/the-house-tour:latest
 mkdir -p the-house-tour/config the-house-tour/data
 cd the-house-tour
 curl -fsSL https://raw.githubusercontent.com/hardiksethi22/the-house-tour/main/docker-compose.yml -o docker-compose.yml
-curl -fsSL https://raw.githubusercontent.com/hardiksethi22/the-house-tour/main/config/homelab.example.yaml -o config/homelab.yaml
+curl -fsSL https://raw.githubusercontent.com/hardiksethi22/the-house-tour/main/config/config.example.yaml -o config/config.yaml
 curl -fsSL https://raw.githubusercontent.com/hardiksethi22/the-house-tour/main/.env.example -o .env
 ```
 
 ### 2. Configure `.env`
 
-Edit `.env`:
-
 ```env
 PORT=3000
-HOMELAB_DEMO=false
+CONFIG_PATH=/app/config/config.yaml
+DEMO_MODE=false
+READ_ONLY=false
 
-# Recommended when exposing SSH / File Explorer:
-HOMELAB_TERMINAL_PIN=your-strong-pin
+# Choose one authentication mode when exposing beyond localhost:
+# TRUST_PROXY_AUTH=true
+# ADMIN_PASSWORD_HASH='$2b$10$...' # generate via: npm run hash-password -- "your-password"
 
-# Host ~/.ssh folder mounted read-only into /app/keys inside the container
-HOMELAB_SSH_DIR=/home/ubuntu/.ssh
+# Host ~/.ssh folder mounted read-only into /app/keys
+HOMELAB_SSH_DIR=~/.ssh
 
-# Optional API keys referenced by insightConfig.apiKeyEnv in config/homelab.yaml
-IMMICH_API_KEY=
-JELLYFIN_API_KEY=
-RADARR_API_KEY=
-SONARR_API_KEY=
-PROWLARR_API_KEY=
-SEERR_API_KEY=
+# When using the hardened docker-socket-proxy profile:
+DOCKER_HOST=tcp://127.0.0.1:2375
 ```
 
-> **Note on `network_mode: host`**: `docker-compose.yml` uses host networking so the container can directly reach Tailscale (`100.64.0.0/10`) and LAN (`192.168.x.x`) services, healthchecks, SSH hosts, and Docker TCP proxies without extra bridge routing rules. Change `PORT` in `.env` if port `3000` is already used on your host (for example `PORT=3003`).
+> **Note on `network_mode: host`**: `docker-compose.yml` uses host networking so the container can directly reach Tailscale (`100.64.0.0/10`) and LAN (`192.168.x.x`) services, SSH hosts, and `127.0.0.1:2375` (`docker-socket-proxy`). Adjust `PORT` in `.env` if `3000` is in use.
 
 ### 3. Pull & start
 
 ```bash
-docker compose pull
+# With hardened read-only docker-socket-proxy (recommended):
+docker compose --profile docker-proxy up -d
+
+# Or standalone (remote SSH/TCP Docker nodes or DEMO_MODE=true):
 docker compose up -d
-docker compose logs -f
 ```
 
 Verify health:
@@ -102,123 +108,58 @@ curl http://127.0.0.1:${PORT:-3000}/api/health
 
 ---
 
-## Configuration (`config/homelab.yaml`)
+## Configuration (`config/config.yaml`)
 
-Never commit your real `config/homelab.yaml` or `.env` (both are listed in `.gitignore`). Start from [`config/homelab.example.yaml`](config/homelab.example.yaml).
+Never commit your real `config/config.yaml` or `.env` (both are listed in `.gitignore`). Start from [`config/config.example.yaml`](config/config.example.yaml) (backwards-compatible `config/homelab.yaml` / `HOMELAB_CONFIG` configs remain supported).
 
-### Top-level keys
+### Canonical Top-Level Keys
 
 | Key | Purpose |
 | --- | --- |
-| `demoMode` | `true` to serve simulated telemetry; override anytime with `HOMELAB_DEMO=true/false`. |
-| `pollIntervalMs` | Active browser polling cadence in ms (minimum `3000`, default `8000`). Pauses automatically when no tabs are open. |
-| `brand` | `{ name, subtitle, defaultBackdrop ('graphite' \| 'obsidian' \| 'warm-charcoal'), showMascots }`. |
-| `integrations` | Global UI links (`dozzleUrl`, `beszelUrl`, `uptimeKumaUrl`, `portainerUrl`, `wudUrl`, `ntfyUrl`). Shown in Right Inspector, `⌘K`, and image update checks (`wudUrl`). |
-| `servers` | Fleet nodes monitored via local Linux procfs, SSH Linux, or SSH Termux. |
-| `apps` | Service cards categorized into `media`, `photos`, `observability`, `productivity`, `network`. |
-| `flows` | Declarative architecture topologies rendered on the **Flows** tab. |
-| `tailscale` | Optional static peer metadata & route descriptions merged with live `tailscale status --json`. |
+| `demoMode` | `true` for simulated telemetry; overridden by `DEMO_MODE=true/false`. |
+| `pollIntervalMs` | Active polling interval in ms (min `3000`, default `8000`). Pauses when zero browsers connect. |
+| `app` | `{ title, subtitle, defaultTheme ('graphite' \| 'obsidian' \| 'warm-charcoal'), showMascots }`. |
+| `integrations` | Global UI URLs (`dozzleUrl`, `beszelUrl`, `uptimeKumaUrl`, `portainerUrl`, `wudUrl`, `ntfyUrl`). |
+| `nodes[]` | Host definitions (`id`, `name`, `host`, `sshUser`, `sshPort`, `os`, `icon`, `mounts[]`, `dockerEndpoint`). |
+| `services[]` | App catalog (`id`, `name`, `category`, `nodeId`, `containerName`, `url`, `lanUrl`, `widgetType`, `healthcheck`, `insightConfig`). |
+| `flows[]` | Declarative architecture tabs, nodes (`boundContainerId` optional), and edges. |
+| `tailscale` | Optional static peer metadata & route descriptions merged with `tailscale status --json`. |
 
-### Configuring `servers[]`
-
-Each server defines hardware specs, how metrics/Docker are gathered, SSH connection info, and optional host consoles (`externalLinks.casaosUrl`, etc.):
-
-```yaml
-servers:
-  - id: cloud-node
-    name: oci-arm-ts
-    hostname: cloud-control
-    role: Cloud Control & Photos
-    mascot: cloud-chan           # cloud-chan | home-kun | pocket-bot
-    accent: sky                  # sky | peach | mint | lavender | rose | amber
-    os: Ubuntu 22.04 LTS
-    arch: aarch64
-    tailscaleIp: 100.64.0.10
-    specs:
-      cores: 4
-      cpuModel: Neoverse-N1
-      memoryGb: 24
-      diskGb: 200
-    docker:
-      mode: socket               # socket | tcp | ssh | none
-      socketPath: /var/run/docker.sock
-    ssh:
-      host: 100.64.0.10
-      port: 22
-      username: ubuntu
-      privateKeyPath: ~/.ssh/id_ed25519
-      enabled: true
-    metricsMode: local-linux     # local-linux | ssh-linux | ssh-termux
-    externalLinks:
-      casaosUrl: http://100.64.0.10:8088
-      beszelUrl: http://100.64.0.10:8090
-      dozzleUrl: http://100.64.0.10:8888
-      portainerUrl: https://100.64.0.10:9443
-```
-
-- **`metricsMode: local-linux`**: Reads `/host/proc` (or `/proc`) + mounts (`/hostfs` / `/`) on the Linux host running the container.
-- **`metricsMode: ssh-linux`**: Connects over SSH using keys from `/app/keys` (or `~/.ssh`) to gather CPU, memory, mounts, `smartctl -H`, and thermal zone data.
-- **`metricsMode: ssh-termux`**: Designed for Android phones running Termux SSH (`sshd` on port `8022` by default) + `termux-battery-status`.
-- **`docker.mode`**:
-  - `socket`: Connects directly to `/var/run/docker.sock`.
-  - `tcp`: Connects to Docker TCP / `docker-socket-proxy` (`host` & `port`). If the proxy restricts `/stats`, CPU/RAM automatically fall back to cached SSH stats when `ssh.enabled: true`.
-  - `ssh`: Collects `docker ps`, `docker stats`, and `docker image ls` over SSH.
-
-### Configuring `apps[]` & Live App Insights
-
-```yaml
-apps:
-  - id: immich
-    name: Immich
-    description: Photo & video AI gallery
-    category: photos             # media | photos | observability | productivity | network
-    serverId: cloud-node
-    containerName: immich-server # Enables container state & live Logs drawer
-    url: http://100.64.0.10:2283
-    altUrl: http://192.168.1.50:2283
-    icon: camera
-    accent: peach
-    featured: true
-    insightConfig:
-      type: immich               # See supported types below
-      apiKeyEnv: IMMICH_API_KEY
-```
-
-Supported `insightConfig.type` adapters: `immich`, `uptime-kuma` (`statusSlug`), `jellyfin`, `qbittorrent` (`username`, `passwordEnv`), `radarr`, `sonarr`, `prowlarr`, `seerr`, `wud`, `beszel`, `nextcloud`, `vaultwarden`, `n8n`, `syncthing`, `dozzle`.
-
-API keys referenced via `apiKeyEnv` can be supplied in `.env` or configured dynamically via the runtime secrets store (`HOMELAB_SECRETS=/app/data/secrets.json`).
+Supported `widgetType` / `insightConfig.type` adapters: `immich`, `uptime-kuma`, `jellyfin`, `qbittorrent`, `radarr`, `sonarr`, `prowlarr`, `seerr`, `wud`, `beszel`, `nextcloud`, `vaultwarden`, `n8n`, `syncthing`, `dozzle`.
 
 ---
 
-## SSH Keys, Security & Reverse Proxy
+## Environment Variables
 
-1. **Mounting SSH Keys in Docker**:
-   `docker-compose.yml` mounts `${HOMELAB_SSH_DIR:-~/.ssh}:/app/keys:ro`. `server/sshClient.ts` reads `/app/keys/config` and tries private keys found in `/app/keys` (in addition to `~/.ssh`). Ensure your target servers trust the mounted key in their `~/.ssh/authorized_keys`.
-2. **Terminal & File Browser PIN**:
-   Setting `HOMELAB_TERMINAL_PIN` requires interactive WebSocket SSH (`/ws/ssh`) and remote `/api/files/*` endpoints to present `x-terminal-pin` / PIN verification before connecting or listing directories.
-3. **HTTPS over Tailscale with Caddy** (optional):
-   If you proxy services behind Caddy using Tailscale MagicDNS TLS certs:
-
-   ```caddyfile
-   https://your-host.tailnet.ts.net:13003 {
-   	reverse_proxy 127.0.0.1:3003
-   }
-   ```
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `PORT` | `3000` | HTTP & WebSocket server port |
+| `CONFIG_PATH` | `config/config.yaml` | Declarative YAML config path (falls back to `HOMELAB_CONFIG` / `config/homelab.yaml`) |
+| `DEMO_MODE` | `false` | Serves simulated cluster telemetry (`HOMELAB_DEMO` also supported) |
+| `READ_ONLY` | `false` | Disables SSH WS endpoints, `/api/secrets` writes, and mutation UI controls |
+| `TRUST_PROXY_AUTH` | `false` | Fail-closed proxy header auth (`Tailscale-User-Login`, `Remote-User`, `X-Forwarded-User`) |
+| `ADMIN_PASSWORD_HASH` | unset | Enables login form & signed session cookies (bcrypt `$2b$` or `$scrypt$`) |
+| `SESSION_SECRET` | derived | Explicit HMAC secret for session cookie signing |
+| `ALLOWED_ORIGINS` | unset | Extra allowed WebSocket `Origin` header URLs (comma-separated) |
+| `SSH_IDLE_TIMEOUT_MS` | `900000` | Auto-closes idle interactive SSH WebSocket sessions (15 min default) |
+| `HOMELAB_TERMINAL_PIN` | unset | Optional secondary PIN required for SSH & Files endpoints |
+| `DOCKER_HOST` | unset | Optional Docker endpoint override (`tcp://127.0.0.1:2375`) for `local-linux` node |
 
 ---
 
 ## Development Scripts
 
 ```bash
-npm run dev        # Concurrent Express/WebSocket backend + Vite React frontend
-npm run typecheck  # Typecheck server and client TypeScript projects
-npm test           # Run Vitest unit & WebSocket/HTTP integration suite
-npm run build      # Production build to dist/client and dist/server
-npm start          # Serve compiled production build
+npm run dev            # Concurrent Express/WebSocket backend + Vite React frontend
+npm run lint           # ESLint (--max-warnings=0) across server, client, shared, tests
+npm run typecheck      # Typecheck server and client TypeScript projects
+npm test               # Run Vitest unit & WebSocket/HTTP integration suite
+npm run build          # Production build to dist/client and dist/server
+npm run hash-password  # Generate bcrypt or --scrypt password hash for ADMIN_PASSWORD_HASH
 ```
 
 ---
 
-## License
+## License & Notices
 
-[MIT](LICENSE)
+[MIT](LICENSE) · See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for open-source library and visual diagram attributions.

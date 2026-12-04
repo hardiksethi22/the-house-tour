@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import type { BrandConfig } from '../../../shared/types';
+import { usePrivacy } from '../utils/privacy';
 
 export type LeftNavPage = 'overview' | 'apps' | 'flows' | 'servers' | 'files' | 'terminals';
 
@@ -34,6 +35,7 @@ export const WORKSPACE_NAV_ITEMS: Array<{
 interface LeftNavRailProps {
   brand: BrandConfig;
   demoMode: boolean;
+  readOnly?: boolean;
   appsCount: number;
   upgradesCount: number;
   tabsCount: number;
@@ -54,6 +56,7 @@ interface LeftNavRailProps {
 export const LeftNavRail: React.FC<LeftNavRailProps> = ({
   brand,
   demoMode,
+  readOnly = false,
   appsCount,
   upgradesCount,
   tabsCount,
@@ -70,6 +73,9 @@ export const LeftNavRail: React.FC<LeftNavRailProps> = ({
   onOpenSettings,
   onOpenGoblin,
 }) => {
+  const privacy = usePrivacy();
+  const displayBrand = privacy.redactBrandName(brand.name);
+
   const renderBody = (isMobileDrawer: boolean) => {
     const slim = collapsed && !isMobileDrawer;
 
@@ -79,48 +85,31 @@ export const LeftNavRail: React.FC<LeftNavRailProps> = ({
         <div className="shrink-0 px-3 pt-3.5 pb-3 border-b border-white/[0.07]">
           <div className={`flex items-center ${slim ? 'flex-col gap-2' : 'justify-between gap-2'}`}>
             <div className="flex items-center gap-2.5 min-w-0">
-              <button
+                <button
                 type="button"
-                onClick={onBrandClick}
-                title={`${brand.name} · Triple-click for architecture blueprint`}
-                className="surface-chip flex h-9 w-9 shrink-0 items-center justify-center rounded-xl cursor-pointer hover:border-white/25"
+                onClick={() => {
+                  onBrandClick();
+                  if (isMobileDrawer) onCloseMobile();
+                }}
+                title={`${displayBrand} · Go to Home`}
+                className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer group"
               >
-                <Network className="w-4 h-4 ink-1" />
-              </button>
-              {!slim && (
-                <div className="min-w-0">
-                  <span className="block truncate text-sm font-semibold tracking-tight ink-1">
-                    {brand.name}
+                <span className="surface-chip flex h-9 w-9 shrink-0 items-center justify-center rounded-xl group-hover:border-white/30 transition">
+                  <Network className="w-4 h-4 ink-1" />
+                </span>
+                {!slim && (
+                  <span className="truncate text-sm font-semibold tracking-tight ink-1 group-hover:text-white transition">
+                    {displayBrand}
                   </span>
-                  <div className="mt-0.5 flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={onToggleDemoMode}
-                      title={`Switch to ${demoMode ? 'Live telemetry' : 'Demo preview'}`}
-                      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium border cursor-pointer transition ${
-                        demoMode ? 'pill-warn' : 'pill-ok'
-                      }`}
-                    >
-                      <span
-                        className={`h-1.5 w-1.5 rounded-full ${
-                          demoMode ? 'bg-amber-400' : 'bg-emerald-400 animate-pulse'
-                        }`}
-                      />
-                      {demoMode ? 'Demo' : 'Live'}
-                    </button>
-                    <span className="font-mono text-[10px] ink-3 tabular-nums">
-                      {lastTickAgeSec}s
-                    </span>
-                  </div>
-                </div>
-              )}
+                )}
+              </button>
             </div>
 
             {isMobileDrawer ? (
               <button
                 type="button"
                 onClick={onCloseMobile}
-                className="surface-chip rounded-xl p-1.5 ink-2 hover:ink-1 cursor-pointer"
+                className="surface-chip rounded-xl p-1.5 ink-2 hover:ink-1 cursor-pointer shrink-0"
                 aria-label="Close navigation"
               >
                 <X className="w-4 h-4" />
@@ -137,6 +126,29 @@ export const LeftNavRail: React.FC<LeftNavRailProps> = ({
               </button>
             )}
           </div>
+
+          {!slim && (
+            <div className="mt-2 flex items-center gap-1.5 pl-0.5">
+              <button
+                type="button"
+                onClick={onToggleDemoMode}
+                title={`Switch to ${demoMode ? 'Live telemetry' : 'Demo preview'}`}
+                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium border cursor-pointer transition ${
+                  demoMode ? 'pill-warn' : 'pill-ok'
+                }`}
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    demoMode ? 'bg-amber-400' : 'bg-emerald-400 animate-pulse'
+                  }`}
+                />
+                {demoMode ? 'Demo' : 'Live'}
+              </button>
+              <span className="font-mono text-[10px] ink-3 tabular-nums">
+                {lastTickAgeSec}s ago
+              </span>
+            </div>
+          )}
         </div>
 
         {/* Workspace Navigation */}
@@ -150,6 +162,7 @@ export const LeftNavRail: React.FC<LeftNavRailProps> = ({
             {WORKSPACE_NAV_ITEMS.map((item) => {
               const Icon = item.icon;
               const active = activePage === item.id;
+              const label = item.id === 'terminals' && readOnly ? 'Logs' : item.label;
               return (
                 <button
                   key={item.id}
@@ -158,7 +171,7 @@ export const LeftNavRail: React.FC<LeftNavRailProps> = ({
                     onNavigate(item.id);
                     if (isMobileDrawer) onCloseMobile();
                   }}
-                  title={item.label}
+                  title={label}
                   aria-current={active ? 'page' : undefined}
                   className={`group relative flex w-full items-center ${
                     slim ? 'justify-center px-2 py-2.5' : 'justify-between px-2.5 py-2'
@@ -176,7 +189,7 @@ export const LeftNavRail: React.FC<LeftNavRailProps> = ({
                   )}
                   <span className={`flex items-center gap-2.5 min-w-0 ${slim ? '' : 'pl-1'}`}>
                     <Icon className="w-4 h-4 shrink-0" />
-                    {!slim && <span className="truncate">{item.label}</span>}
+                    {!slim && <span className="truncate">{label}</span>}
                   </span>
 
                   {!slim && (

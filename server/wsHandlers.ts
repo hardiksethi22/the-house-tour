@@ -3,6 +3,7 @@ import type { IncomingMessage } from 'node:http';
 import { URL } from 'node:url';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { HomelabConfig, ServerConfig } from '../shared/types.js';
+import { evaluateRequestAuth, isAllowedWsOrigin, isReadOnlyMode } from './auth.js';
 import type { TelemetryService } from './collectors.js';
 import { createDockerClient } from './collectors.js';
 import { buildDemoLogs, handleDemoShellCommand } from './demoData.js';
@@ -27,6 +28,14 @@ function sendJson(ws: WebSocket, payload: Record<string, unknown>): void {
   }
 }
 
+const DEFAULT_SSH_IDLE_TIMEOUT_MS = 15 * 60 * 1000;
+
+function resolveSshIdleTimeoutMs(): number {
+  const raw = Number(process.env.SSH_IDLE_TIMEOUT_MS);
+  if (Number.isFinite(raw) && raw >= 5000) return raw;
+  return DEFAULT_SSH_IDLE_TIMEOUT_MS;
+}
+
 function attachDemoShell(ws: WebSocket, server: ServerConfig, config: HomelabConfig): void {
   const prompt = `\r\n\x1b[36m${server.ssh?.username || 'user'}@${server.name}\x1b[0m:\x1b[35m~\x1b[0m$ `;
   let lineBuffer = '';
@@ -38,7 +47,7 @@ function attachDemoShell(ws: WebSocket, server: ServerConfig, config: HomelabCon
   });
   sendJson(ws, {
     type: 'data',
-    data: `\x1b[1;34m[sethihomelab]\x1b[0m Preview shell for \x1b[1m${server.name}\x1b[0m (${server.os} · ${server.arch})\r\nType \x1b[33mhelp\x1b[0m for commands.${prompt}`,
+    data: `\x1b[1;34m[homelab-shell]\x1b[0m Preview shell for \x1b[1m${server.name}\x1b[0m (${server.os} · ${server.arch})\r\nType \x1b[33mhelp\x1b[0m for commands.${prompt}`,
   });
 
   ws.on('message', (raw) => {
@@ -78,9 +87,16 @@ async function handleSshConnection(
   config: HomelabConfig,
   telemetry: TelemetryService,
 ): Promise<void> {
+  if (isReadOnlyMode()) {
+    sendJson(ws, { type: 'error', message: 'Interactive SSH disabled in READ_ONLY mode.' });
+    ws.close(1008, 'Read-only mode');
+    return;
+  }
+
   const url = new URL(req.url || '/', 'http://localhost');
   const serverId = url.searchParams.get('serverId') || '';
   const pin = url.searchParams.get('pin');
+  const demoRequested = telemetry.isDemoMode() || url.searchParams.get('demo') === '1';
   const cols = Math.min(300, Math.max(20, Number(url.searchParams.get('cols')) || 100));
   const rows = Math.min(120, Math.max(8, Number(url.searchParams.get('rows')) || 28));
 
@@ -97,13 +113,30 @@ async function handleSshConnection(
     return;
   }
 
-  if (telemetry.isDemoMode()) {
+  if (demoRequested) {
     attachDemoShell(ws, server, config);
     return;
   }
 
   try {
     const session = await openSshShell(server, cols, rows);
+    const idleMs = resolveSshIdleTimeoutMs();
+    let idleTimer: NodeJS.Timeout | null = null;
+
+    const resetIdleTimer = () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        sendJson(ws, {
+          type: 'data',
+          data: `\r\n\x1b[33m[homelab-shell]\x1b[0m Session closed after idle timeout.\r\n`,
+        });
+        sendJson(ws, { type: 'status', status: 'closed', message: 'Idle timeout reached.' });
+        session.close();
+        ws.close(1000, 'Idle timeout');
+      }, idleMs);
+    };
+    resetIdleTimer();
+
     sendJson(ws, {
       type: 'status',
       status: 'connected',
@@ -111,17 +144,21 @@ async function handleSshConnection(
     });
 
     session.stream.on('data', (chunk: Buffer) => {
+      resetIdleTimer();
       sendJson(ws, { type: 'data', data: chunk.toString('utf8') });
     });
     session.stream.stderr.on('data', (chunk: Buffer) => {
+      resetIdleTimer();
       sendJson(ws, { type: 'data', data: chunk.toString('utf8') });
     });
     session.stream.on('close', () => {
+      if (idleTimer) clearTimeout(idleTimer);
       sendJson(ws, { type: 'status', status: 'closed', message: 'SSH session closed.' });
       ws.close();
     });
 
     ws.on('message', (raw) => {
+      resetIdleTimer();
       try {
         const msg = JSON.parse(raw.toString('utf8')) as {
           type: string;
@@ -139,13 +176,16 @@ async function handleSshConnection(
       }
     });
 
-    ws.on('close', () => session.close());
+    ws.on('close', () => {
+      if (idleTimer) clearTimeout(idleTimer);
+      session.close();
+    });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     sendJson(ws, { type: 'error', message: `SSH failed for ${server.name}: ${msg}` });
     sendJson(ws, {
       type: 'data',
-      data: `\r\n\x1b[31m[sethihomelab SSH error]\x1b[0m ${msg}\r\n`,
+      data: `\r\n\x1b[31m[homelab-shell error]\x1b[0m ${msg}\r\n`,
     });
     ws.close();
   }
@@ -169,7 +209,7 @@ async function handleLogsConnection(
     return;
   }
 
-  if (telemetry.isDemoMode()) {
+  if (telemetry.isDemoMode() || url.searchParams.get('demo') === '1') {
     sendJson(ws, { type: 'status', status: 'streaming', source: 'demo' });
     for (const line of buildDemoLogs(container, server.id)) {
       sendJson(ws, { type: 'line', line });
@@ -266,6 +306,22 @@ export function attachWebSockets(
   server.on('upgrade', (req, socket, head) => {
     const pathname = new URL(req.url || '/', 'http://localhost').pathname;
     if (pathname !== '/ws/ssh' && pathname !== '/ws/logs') {
+      socket.destroy();
+      return;
+    }
+    if (!isAllowedWsOrigin(req)) {
+      socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    const auth = evaluateRequestAuth(req);
+    if (!auth.authenticated) {
+      socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    if (pathname === '/ws/ssh' && isReadOnlyMode()) {
+      socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
       socket.destroy();
       return;
     }

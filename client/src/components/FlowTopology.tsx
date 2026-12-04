@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Background,
   BaseEdge,
@@ -13,7 +13,7 @@ import {
   type Node,
   type NodeProps,
 } from '@xyflow/react';
-import { ExternalLink, GitBranch, ScrollText, Sparkles, Terminal, X } from 'lucide-react';
+import { ArrowRight, ExternalLink, GitBranch, LayoutGrid, List, ScrollText, Sparkles, Terminal, X } from 'lucide-react';
 import type {
   AccentTone,
   AppHealthStatus,
@@ -23,12 +23,16 @@ import type {
   FlowNodeConfig,
   HostTelemetry,
   SanitizedServerConfig,
+  ServiceHealthState,
 } from '../../../shared/types';
 import { ACCENT_STYLES, AppIcon } from './AppIcon';
+import { formatMemoryMb } from '../utils/format';
+import { usePrivacy } from '../utils/privacy';
 
 interface FlowNodeData extends Record<string, unknown> {
   nodeCfg: FlowNodeConfig;
-  isUp: boolean;
+  healthState: ServiceHealthState;
+  statusHint?: string;
   container?: ContainerInfo;
   insight?: AppInsight;
   isSelected: boolean;
@@ -45,19 +49,28 @@ interface DottedEdgeData extends Record<string, unknown> {
   animated?: boolean;
 }
 
-function isFlowNodeHealthy(
+function getFlowNodeState(
   node: FlowNodeConfig,
   containerByKey: Map<string, ContainerInfo>,
   appHealth: Record<string, AppHealthStatus>,
   hosts: Record<string, HostTelemetry>,
-): boolean {
+): { state: ServiceHealthState; hint?: string } {
+  const cName = node.boundContainerId || node.containerName;
   const container =
-    node.serverId && node.containerName ? containerByKey.get(`${node.serverId}:${node.containerName}`) : undefined;
-  if (container !== undefined) return container.state === 'running';
-  const health = node.appId ? appHealth[node.appId]?.reachable : undefined;
-  if (health !== null && health !== undefined) return health;
+    node.serverId && cName ? containerByKey.get(`${node.serverId}:${cName}`) : undefined;
+  const health = node.appId ? appHealth[node.appId] : undefined;
   const hostOnline = node.serverId ? hosts[node.serverId]?.online : undefined;
-  return hostOnline ?? true;
+
+  if (hostOnline === false) return { state: 'offline', hint: 'Host offline' };
+  if (health?.state) return { state: health.state, hint: health.reason };
+  if (health?.reachable === false) return { state: 'unreachable', hint: health.reason };
+  if (container !== undefined) {
+    return container.state === 'running'
+      ? { state: 'healthy', hint: container.status }
+      : { state: 'unreachable', hint: container.status };
+  }
+  if (health?.reachable === true) return { state: 'healthy', hint: health.reason };
+  return { state: 'healthy' };
 }
 
 function buildContainerMap(containers: ContainerInfo[]): Map<string, ContainerInfo> {
@@ -67,12 +80,21 @@ function buildContainerMap(containers: ContainerInfo[]): Map<string, ContainerIn
 }
 
 const FlowGlassNode: React.FC<NodeProps<Node<FlowNodeData>>> = ({ data }) => {
-  const { nodeCfg, isUp, container, insight, isSelected, onSelect } = data;
+  const { nodeCfg, healthState, statusHint, container, insight, isSelected, onSelect } = data;
   const accent = ACCENT_STYLES[nodeCfg.accent || 'sky'];
+  const dotClass =
+    healthState === 'healthy' || healthState === 'basic'
+      ? 'bg-emerald-400'
+      : healthState === 'degraded'
+        ? 'bg-amber-400 animate-pulse'
+        : healthState === 'offline'
+          ? 'bg-zinc-500'
+          : 'bg-rose-400';
 
   return (
     <div
       onClick={() => onSelect(nodeCfg)}
+      title={statusHint ? `${nodeCfg.label} · ${statusHint}` : nodeCfg.label}
       className={`liquid-glass group relative w-[212px] cursor-pointer rounded-2xl px-3.5 py-2.5 transition-transform duration-200 hover:border-white/25 ${
         isSelected ? 'ring-1 ring-white/50 border-white/40' : ''
       }`}
@@ -97,11 +119,7 @@ const FlowGlassNode: React.FC<NodeProps<Node<FlowNodeData>>> = ({ data }) => {
         <div className="min-w-0 flex-1">
           <div className="flex items-center justify-between gap-1.5">
             <span className="truncate text-xs font-semibold ink-1">{nodeCfg.label}</span>
-            <span
-              className={`h-2 w-2 shrink-0 rounded-full ${
-                isUp ? 'bg-emerald-400' : 'bg-rose-400'
-              }`}
-            />
+            <span className={`h-2 w-2 shrink-0 rounded-full ${dotClass}`} />
           </div>
           {nodeCfg.sublabel && (
             <p className="line-clamp-2 text-[10.5px] leading-tight ink-2">{nodeCfg.sublabel}</p>
@@ -119,7 +137,7 @@ const FlowGlassNode: React.FC<NodeProps<Node<FlowNodeData>>> = ({ data }) => {
           ) : (
             <>
               <span>{container?.cpuPercent !== null ? `${container?.cpuPercent}% CPU` : container?.state}</span>
-              <span>{container?.memoryUsedMb !== null ? `${container?.memoryUsedMb} MiB` : nodeCfg.serverId}</span>
+              <span>{container?.memoryUsedMb !== null ? formatMemoryMb(container?.memoryUsedMb) : nodeCfg.serverId}</span>
             </>
           )}
         </div>
@@ -211,6 +229,7 @@ interface FlowTopologyProps {
   appInsights: Record<string, AppInsight>;
   hosts: Record<string, HostTelemetry>;
   servers: SanitizedServerConfig[];
+  readOnly?: boolean;
   dozzleUrl?: string;
   heightClass?: string;
   onOpenLogs: (serverId: string, containerName: string) => void;
@@ -227,14 +246,31 @@ export const FlowTopology: React.FC<FlowTopologyProps> = ({
   appInsights,
   hosts,
   servers,
+  readOnly = false,
   dozzleUrl,
-  heightClass = 'h-[calc(100vh-195px)] min-h-[500px]',
+  heightClass = 'h-[350px] sm:h-[440px] lg:h-[calc(100vh-235px)] lg:min-h-[420px]',
   onOpenLogs,
   onOpenTerminal,
   onOpenGoblinEasterEgg,
 }) => {
+  const privacy = usePrivacy();
   const [internalFlowId, setInternalFlowId] = useState<string>(flows[0]?.id || '');
   const [selectedNode, setSelectedNode] = useState<FlowNodeConfig | null>(null);
+  const [viewMode, setViewMode] = useState<'auto' | 'graph' | 'pipeline'>('auto');
+  const [isMobileViewport, setIsMobileViewport] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 640 : false,
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(max-width: 639px)');
+    const onChange = () => setIsMobileViewport(mq.matches);
+    onChange();
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  const isPipelineView = viewMode === 'pipeline' || (viewMode === 'auto' && isMobileViewport);
 
   const effectiveFlowId = selectedFlowId ?? internalFlowId;
   const activeFlow = flows.find((f) => f.id === effectiveFlowId) || flows[0];
@@ -251,18 +287,24 @@ export const FlowTopology: React.FC<FlowTopologyProps> = ({
     if (!activeFlow) return { nodes: [], edges: [] };
 
     const rfNodes: Node<FlowNodeData>[] = activeFlow.nodes.map((n) => {
+      const cName = n.boundContainerId || n.containerName;
       const container =
-        n.serverId && n.containerName ? containerByKey.get(`${n.serverId}:${n.containerName}`) : undefined;
+        n.serverId && cName ? containerByKey.get(`${n.serverId}:${cName}`) : undefined;
       const insight = n.appId ? appInsights[n.appId] : undefined;
-      const isUp = isFlowNodeHealthy(n, containerByKey, appHealth, hosts);
+      const status = getFlowNodeState(n, containerByKey, appHealth, hosts);
 
       return {
         id: n.id,
         type: 'flowGlass',
         position: { x: n.x, y: n.y },
         data: {
-          nodeCfg: n,
-          isUp,
+          nodeCfg: {
+            ...n,
+            label: privacy.redactText(n.label),
+            sublabel: n.sublabel ? privacy.redactText(n.sublabel) : n.sublabel,
+          },
+          healthState: status.state,
+          statusHint: status.hint,
           container,
           insight,
           isSelected: selectedNode?.id === n.id,
@@ -279,7 +321,7 @@ export const FlowTopology: React.FC<FlowTopologyProps> = ({
       targetHandle: e.targetHandle || 'left',
       type: 'dottedFlow',
       data: {
-        label: e.label,
+        label: e.label ? privacy.redactText(e.label) : e.label,
         labelOffsetX: e.labelOffsetX,
         labelOffsetY: e.labelOffsetY,
         stepPosition: e.stepPosition,
@@ -290,7 +332,7 @@ export const FlowTopology: React.FC<FlowTopologyProps> = ({
     }));
 
     return { nodes: rfNodes, edges: rfEdges };
-  }, [activeFlow, containerByKey, appHealth, appInsights, hosts, selectedNode?.id]);
+  }, [activeFlow, containerByKey, appHealth, appInsights, hosts, selectedNode?.id, privacy]);
 
   if (!activeFlow) {
     return (
@@ -299,7 +341,7 @@ export const FlowTopology: React.FC<FlowTopologyProps> = ({
         <h2 className="text-sm font-semibold ink-1">No Flows Configured</h2>
         <p className="mt-1 text-xs ink-2">
           Define <code className="font-mono ink-1">flows</code> entries in{' '}
-          <code className="font-mono ink-1">config/homelab.yaml</code> to visualize service topologies.
+          <code className="font-mono ink-1">config/config.yaml</code> to visualize service topologies.
         </p>
       </section>
     );
@@ -308,24 +350,25 @@ export const FlowTopology: React.FC<FlowTopologyProps> = ({
   const selectedServer = selectedNode?.serverId
     ? servers.find((s) => s.id === selectedNode.serverId)
     : undefined;
+  const selectedCName = selectedNode?.boundContainerId || selectedNode?.containerName;
   const selectedContainer =
-    selectedNode?.serverId && selectedNode.containerName
-      ? containerByKey.get(`${selectedNode.serverId}:${selectedNode.containerName}`)
+    selectedNode?.serverId && selectedCName
+      ? containerByKey.get(`${selectedNode.serverId}:${selectedCName}`)
       : undefined;
   const selectedInsight = selectedNode?.appId ? appInsights[selectedNode.appId] : undefined;
 
   return (
-    <section className="liquid-glass rounded-3xl p-4 sm:p-5">
-      <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
-        <div>
+    <section className="liquid-glass scroll-mt-16 rounded-3xl p-4 sm:p-5">
+      <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2.5 sm:gap-3 mb-3.5 pt-0.5">
+        <div className="min-w-0">
           <h2 className="text-sm sm:text-base font-semibold tracking-tight ink-1">
             Interactive Stack & Data Flows
           </h2>
-          <p className="text-xs ink-2">{activeFlow.description}</p>
+          <p className="text-xs ink-2 line-clamp-2">{privacy.redactText(activeFlow.description)}</p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="surface-chip flex flex-wrap items-center gap-1 rounded-2xl p-1">
+        <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2">
+          <div className="surface-chip flex flex-wrap items-center gap-1 rounded-2xl p-1 max-w-full overflow-x-auto">
             {flows.map((flow) => {
               const active = flow.id === activeFlow.id;
               return (
@@ -333,7 +376,7 @@ export const FlowTopology: React.FC<FlowTopologyProps> = ({
                   key={flow.id}
                   type="button"
                   onClick={() => selectFlow(flow.id)}
-                  className={`rounded-xl px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
+                  className={`rounded-xl px-2.5 sm:px-3 py-1.5 text-xs font-medium transition cursor-pointer whitespace-nowrap ${
                     active ? 'liquid-pill ink-1' : 'ink-2 hover:ink-1'
                   }`}
                 >
@@ -342,13 +385,39 @@ export const FlowTopology: React.FC<FlowTopologyProps> = ({
               );
             })}
           </div>
+
+          <div className="surface-chip flex items-center gap-0.5 rounded-xl p-0.5">
+            <button
+              type="button"
+              onClick={() => setViewMode('graph')}
+              title="Interactive Graph Canvas"
+              className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium cursor-pointer transition ${
+                !isPipelineView ? 'liquid-pill ink-1' : 'ink-3 hover:ink-1'
+              }`}
+            >
+              <LayoutGrid className="w-3 h-3" />
+              <span className="hidden xs:inline sm:inline">Graph</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('pipeline')}
+              title="Mobile-Friendly Pipeline List"
+              className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium cursor-pointer transition ${
+                isPipelineView ? 'liquid-pill ink-1' : 'ink-3 hover:ink-1'
+              }`}
+            >
+              <List className="w-3 h-3" />
+              <span className="hidden xs:inline sm:inline">Pipeline</span>
+            </button>
+          </div>
+
           {onOpenGoblinEasterEgg && (
             <button
               type="button"
               onClick={onOpenGoblinEasterEgg}
-              title="Easter Egg: Goblinmine Homelab Diagram Blueprint"
+              title="Hardware Rack Blueprint"
               className="surface-chip rounded-xl p-2 ink-3 hover:ink-1 transition cursor-pointer"
-              aria-label="Open Goblinmine Blueprint Easter Egg"
+              aria-label="Open Hardware Rack Blueprint"
             >
               <Sparkles className="w-3.5 h-3.5" />
             </button>
@@ -356,56 +425,154 @@ export const FlowTopology: React.FC<FlowTopologyProps> = ({
         </div>
       </div>
 
-      {/* Canvas + Non-Overlapping Side Inspector */}
+      {/* Canvas / Pipeline + Non-Overlapping Side/Bottom Inspector */}
       <div className="flex flex-col lg:flex-row gap-3">
-        <div className={`flow-canvas relative flex-1 ${heightClass} overflow-hidden rounded-2xl`}>
-          {/* Directional SVG Arrowhead Markers per Accent */}
-          <svg className="absolute h-0 w-0 pointer-events-none" aria-hidden="true">
-            <defs>
-              {(Object.keys(ACCENT_STYLES) as AccentTone[]).map((tone) => (
-                <marker
-                  key={tone}
-                  id={`flow-arrow-${tone}`}
-                  viewBox="0 0 12 12"
-                  refX="10"
-                  refY="6"
-                  markerWidth="7"
-                  markerHeight="7"
-                  orient="auto-start-reverse"
-                >
-                  <path d="M 1 2 L 10 6 L 1 10 z" fill={ACCENT_STYLES[tone].stroke} />
-                </marker>
-              ))}
-            </defs>
-          </svg>
+        {isPipelineView ? (
+          <div className="flex-1 space-y-3">
+            {/* Pipeline Node Cards */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {activeFlow.nodes.map((node) => {
+                const cName = node.boundContainerId || node.containerName;
+                const container =
+                  node.serverId && cName ? containerByKey.get(`${node.serverId}:${cName}`) : undefined;
+                const insight = node.appId ? appInsights[node.appId] : undefined;
+                const status = getFlowNodeState(node, containerByKey, appHealth, hosts);
+                const accent = ACCENT_STYLES[node.accent || 'sky'];
+                const dotClass =
+                  status.state === 'healthy' || status.state === 'basic'
+                    ? 'bg-emerald-400'
+                    : status.state === 'degraded'
+                      ? 'bg-amber-400 animate-pulse'
+                      : status.state === 'offline'
+                        ? 'bg-zinc-500'
+                        : 'bg-rose-400';
+                const outgoing = activeFlow.edges.filter((e) => e.source === node.id);
 
-          <ReactFlow
-            key={activeFlow.id}
-            nodes={nodes}
-            edges={edges}
-            nodeTypes={nodeTypes}
-            edgeTypes={edgeTypes}
-            nodesConnectable={false}
-            fitView
-            fitViewOptions={{ padding: 0.14 }}
-            minZoom={0.4}
-            maxZoom={1.5}
-            proOptions={{ hideAttribution: true }}
-          >
-            <Background color="rgba(255,255,255,0.06)" gap={24} size={1} />
-            <Controls showInteractive={false} />
-          </ReactFlow>
-        </div>
+                return (
+                  <button
+                    key={node.id}
+                    type="button"
+                    onClick={() => setSelectedNode((cur) => (cur?.id === node.id ? null : node))}
+                    className={`liquid-glass-subtle w-full rounded-2xl p-3 text-left transition cursor-pointer space-y-2 ${
+                      selectedNode?.id === node.id ? 'ring-1 ring-white/50 border-white/35' : 'hover:border-white/20'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border ${accent.badge}`}>
+                          <AppIcon name={node.icon} className="w-3.5 h-3.5" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate text-xs font-semibold ink-1">
+                              {privacy.redactText(node.label)}
+                            </span>
+                            <span className={`h-2 w-2 shrink-0 rounded-full ${dotClass}`} />
+                          </div>
+                          {node.sublabel && (
+                            <p className="truncate text-[10.5px] ink-3">{privacy.redactText(node.sublabel)}</p>
+                          )}
+                        </div>
+                      </div>
+                      {node.serverId && (
+                        <span className="surface-chip rounded-md px-1.5 py-0.5 font-mono text-[10px] ink-3 shrink-0">
+                          {privacy.redactHostName(node.serverId, node.serverId)}
+                        </span>
+                      )}
+                    </div>
+
+                    {(insight?.metrics?.[0] || container) && (
+                      <div className="flex items-center justify-between border-t border-white/10 pt-1.5 font-mono text-[10px] ink-2">
+                        {insight?.metrics?.[0] ? (
+                          <>
+                            <span className="ink-3">{insight.metrics[0].label}</span>
+                            <span className="font-semibold ink-1">{privacy.redactText(insight.metrics[0].value)}</span>
+                          </>
+                        ) : (
+                          <>
+                            <span>{container?.cpuPercent !== null ? `${container?.cpuPercent}% CPU` : container?.state}</span>
+                            <span>{container?.memoryUsedMb !== null ? formatMemoryMb(container?.memoryUsedMb) : ''}</span>
+                          </>
+                        )}
+                      </div>
+                    )}
+
+                    {outgoing.length > 0 && (
+                      <div className="flex flex-wrap gap-1 pt-0.5">
+                        {outgoing.map((e) => {
+                          const targetNode = activeFlow.nodes.find((tn) => tn.id === e.target);
+                          return (
+                            <span
+                              key={e.id}
+                              className="surface-chip inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] ink-2"
+                            >
+                              <ArrowRight className="w-2.5 h-2.5 ink-3" />
+                              {targetNode ? privacy.redactText(targetNode.label) : e.target}
+                              {e.label ? <span className="font-mono ink-3">({privacy.redactText(e.label)})</span> : null}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ) : (
+          <div className={`flow-canvas relative flex-1 ${heightClass} overflow-hidden rounded-2xl`}>
+            {/* Directional SVG Arrowhead Markers per Accent */}
+            <svg className="absolute h-0 w-0 pointer-events-none" aria-hidden="true">
+              <defs>
+                {(Object.keys(ACCENT_STYLES) as AccentTone[]).map((tone) => (
+                  <marker
+                    key={tone}
+                    id={`flow-arrow-${tone}`}
+                    viewBox="0 0 12 12"
+                    refX="10"
+                    refY="6"
+                    markerWidth="7"
+                    markerHeight="7"
+                    orient="auto-start-reverse"
+                  >
+                    <path d="M 1 2 L 10 6 L 1 10 z" fill={ACCENT_STYLES[tone].stroke} />
+                  </marker>
+                ))}
+              </defs>
+            </svg>
+
+            <ReactFlow
+              key={activeFlow.id}
+              nodes={nodes}
+              edges={edges}
+              nodeTypes={nodeTypes}
+              edgeTypes={edgeTypes}
+              nodesConnectable={false}
+              fitView
+              fitViewOptions={{ padding: 0.14 }}
+              minZoom={0.3}
+              maxZoom={1.5}
+              proOptions={{ hideAttribution: true }}
+            >
+              <Background color="rgba(255,255,255,0.06)" gap={24} size={1} />
+              <Controls showInteractive={false} />
+            </ReactFlow>
+          </div>
+        )}
 
         {selectedNode && (
           <aside className="liquid-glass-subtle w-full lg:w-[270px] shrink-0 rounded-2xl p-4 flex flex-col justify-between">
             <div className="space-y-3">
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
-                  <p className="truncate text-sm font-semibold ink-1">{selectedNode.label}</p>
+                  <p className="truncate text-sm font-semibold ink-1">
+                    {privacy.redactText(selectedNode.label)}
+                  </p>
                   <p className="truncate text-[11px] ink-2">
-                    {selectedNode.serverId ? `${selectedNode.serverId} · ` : ''}
-                    {selectedNode.sublabel || selectedNode.kind}
+                    {selectedNode.serverId
+                      ? `${privacy.redactHostName(selectedNode.serverId, selectedNode.serverId)} · `
+                      : ''}
+                    {selectedNode.sublabel ? privacy.redactText(selectedNode.sublabel) : selectedNode.kind}
                   </p>
                 </div>
                 <button
@@ -420,7 +587,7 @@ export const FlowTopology: React.FC<FlowTopologyProps> = ({
 
               {selectedInsight && (
                 <div className="surface-chip rounded-xl p-2.5 text-[11px] ink-1">
-                  {selectedInsight.summary}
+                  {privacy.redactText(selectedInsight.summary)}
                 </div>
               )}
 
@@ -433,7 +600,7 @@ export const FlowTopology: React.FC<FlowTopologyProps> = ({
                   <div className="flex justify-between">
                     <span className="ink-3">CPU / RAM</span>
                     <span>
-                      {selectedContainer.cpuPercent ?? '—'}% · {selectedContainer.memoryUsedMb ?? '—'} MiB
+                      {selectedContainer.cpuPercent ?? '—'}% · {formatMemoryMb(selectedContainer.memoryUsedMb)}
                     </span>
                   </div>
                 </div>
@@ -443,34 +610,32 @@ export const FlowTopology: React.FC<FlowTopologyProps> = ({
             <div className="mt-4 flex flex-wrap gap-1.5 pt-3 border-t border-white/10">
               {selectedNode.url && (
                 <a
-                  href={selectedNode.url}
-                  target="_blank"
-                  rel="noreferrer"
+                  {...privacy.linkProps(selectedNode.url)}
+                  title={privacy.enabled ? privacy.redactUrl(selectedNode.url) : selectedNode.url}
                   className="liquid-pill inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-medium"
                 >
                   Open App <ExternalLink className="w-3 h-3" />
                 </a>
               )}
-              {selectedNode.serverId && selectedNode.containerName && (
+              {selectedNode.serverId && selectedCName && (
                 <button
                   type="button"
-                  onClick={() => onOpenLogs(selectedNode.serverId!, selectedNode.containerName!)}
+                  onClick={() => onOpenLogs(selectedNode.serverId!, selectedCName)}
                   className="surface-chip inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-medium ink-1 cursor-pointer"
                 >
                   <ScrollText className="w-3 h-3" /> Logs
                 </button>
               )}
-              {dozzleUrl && selectedNode.containerName && (
+              {dozzleUrl && selectedCName && (
                 <a
-                  href={dozzleUrl}
-                  target="_blank"
-                  rel="noreferrer"
+                  {...privacy.linkProps(dozzleUrl)}
+                  title={privacy.enabled ? privacy.redactUrl(dozzleUrl) : dozzleUrl}
                   className="surface-chip inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] ink-2 hover:ink-1"
                 >
                   Dozzle <ExternalLink className="w-3 h-3" />
                 </a>
               )}
-              {selectedServer?.sshEnabled && (
+              {selectedServer?.sshEnabled && !readOnly && (
                 <button
                   type="button"
                   onClick={() => onOpenTerminal(selectedServer)}

@@ -1,20 +1,56 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
+import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
-import type { AppConfig, OverviewPayload, SanitizedHomelabConfig, ServerConfig } from '../shared/types.js';
+import bcrypt from 'bcryptjs';
+import { buildAutoDiscoveredApps } from '../shared/autoApps.js';
+import type {
+  AppConfig,
+  ContainerInfo,
+  OverviewPayload,
+  SanitizedHomelabConfig,
+  ServerConfig,
+} from '../shared/types.js';
 import { collectSingleAppInsight } from '../server/appInsights.js';
-import { parseProbeOutput, parseTailscaleStatusJson } from '../server/collectors.js';
+import {
+  hashPasswordScrypt,
+  SESSION_COOKIE_NAME,
+  verifyPasswordHash,
+} from '../server/auth.js';
+import {
+  buildFastProbeScript,
+  parseProbeOutput,
+  parseTailscaleStatusJson,
+  probeAppHealth,
+  reconcileServiceHealth,
+} from '../server/collectors.js';
 import { loadHomelabConfig, sanitizeConfig } from '../server/config.js';
 import { DockerStreamDemuxer } from '../server/dockerDemux.js';
-import { formatPosixMode, getParentPath, normalizeVirtualPath } from '../server/files.js';
+import {
+  canonicalizeLocalDiskPath,
+  formatPosixMode,
+  getParentPath,
+  isSensitiveFilename,
+  MAX_IMAGE_PREVIEW_BYTES,
+  MAX_TEXT_PREVIEW_BYTES,
+  normalizeVirtualPath,
+  readLocalFile,
+  uploadLocalFile,
+  validateUploadFilename,
+  withFsTimeout,
+} from '../server/files.js';
 import { findNewerSemverTag, parseImageRef } from '../server/imageUpdates.js';
 import { createAppRuntime } from '../server/index.js';
+import { validateAndNormalizeConfig } from '../server/schema.js';
 import { getConfiguredSecretKeys, loadSecrets, saveSecrets } from '../server/secrets.js';
 import { parseSshConfig } from '../server/sshClient.js';
 import { attachWebSockets, CONTAINER_NAME_RE, verifyTerminalPin } from '../server/wsHandlers.js';
+import { formatMemoryMb } from '../client/src/utils/format.js';
+import { buildPrivacyRedactor, classifySyntheticIp } from '../client/src/utils/privacy.js';
 
 describe('Config & Sanitization', () => {
   it('loads example config cleanly and strips privateKeyPath when sanitizing', () => {
@@ -48,7 +84,7 @@ describe('Config & Sanitization', () => {
 
 describe('OpenSSH Config Parser', () => {
   it('resolves HostName, User, Port, and IdentityFile from ssh config', () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sethihomelab-ssh-'));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'homelab-ssh-'));
     const cfgFile = path.join(tmpDir, 'config');
     fs.writeFileSync(
       cfgFile,
@@ -146,6 +182,62 @@ describe('Host Probe Parser (Linux, Disks/SMART, NFS & Termux)', () => {
     expect(parsed.disks?.[1].isNetworkMount).toBe(true);
     expect(parsed.batteryPercent).toBe(88);
     expect(parsed.temperatureC).toBe(39.8);
+
+    // Android non-root Termux fallback where /proc/uptime and /proc/stat are restricted,
+    // Toybox df lacks `-T`, `/data/user/0` + `/storage/emulated` share backing storage,
+    // CPU comes from `top -n 1 -b` (%cpu/%idle), and battery comes from OPLUS `dumpsys battery`
+    const termuxProbe = [
+      '__UPTIME__',
+      ' 10:42:00 up 12 min,  load average: 8.93, 8.87, 5.89',
+      '__LOAD__',
+      '',
+      '__STAT__',
+      '800%cpu   8%user   0%nice   4%sys 788%idle   0%iow   0%irq   0%sirq   0%host',
+      '__MEM__',
+      'MemTotal:        7340032 kB',
+      'MemAvailable:    3670016 kB',
+      'SwapTotal:       4194300 kB',
+      'SwapFree:        2754244 kB',
+      '__DISK__',
+      '/dev/block/dm-30     597536   597536         0 100% /',
+      '/dev/block/dm-43     817884   817884         0 100% /my_bigball',
+      '/dev/block/dm-45  105658828 20288708  85239048  20% /data/user/0',
+      '/dev/fuse         105658828 20288708  85239048  20% /storage/emulated',
+      '__BATT__',
+      'Current OPLUS Battery Service state:\n  PlugType: 2\n  PhoneTemp: 300\nCurrent Battery Service state:\n  AC powered: false\n  USB powered: true\n  status: 2\n  level: 84\n  temperature: 309',
+    ].join('\n');
+    const termuxParsed = parseProbeOutput(
+      { ...server, metricsMode: 'ssh-termux', specs: { cores: 8, cpuModel: 'ARM', memoryGb: 7 } },
+      termuxProbe,
+      [],
+    );
+    expect(termuxParsed.uptime).toBe('up 12 min');
+    expect(termuxParsed.loadAvg).toEqual([8.93, 8.87, 5.89]);
+    expect(termuxParsed.cpuPercent).toBe(1.5);
+    expect(termuxParsed.swapTotalGb).toBe(4);
+    expect(termuxParsed.swapUsedGb).toBe(1.37);
+    expect(termuxParsed.disks?.length).toBe(1);
+    expect(termuxParsed.disks?.[0].mountpoint).toBe('/data');
+    expect(termuxParsed.disks?.[0].usedPercent).toBe(19);
+    expect(termuxParsed.diskPercent).toBe(19);
+    expect(termuxParsed.batteryPercent).toBe(84);
+    expect(termuxParsed.batteryStatus).toBe('Charging');
+    expect(termuxParsed.temperatureC).toBe(30.9);
+  });
+
+  it('builds fast Linux probe scripts without su or dumpsys calls', () => {
+    const localLinux = buildFastProbeScript('local-linux');
+    const sshLinux = buildFastProbeScript('ssh-linux');
+    expect(localLinux).toBe(sshLinux);
+    expect(localLinux).not.toContain('dumpsys');
+    expect(localLinux).not.toContain('su -c');
+    expect(localLinux).not.toContain('termux-battery-status');
+
+    const termux = buildFastProbeScript('ssh-termux');
+    expect(termux).toContain('termux-battery-status');
+    expect(termux).toContain('dumpsys battery');
+    expect(termux).toContain('</dev/null');
+    expect(termux).not.toMatch(/timeout 2 su .* \|\| su /);
   });
 });
 
@@ -278,12 +370,14 @@ describe('Tailscale Status Parser & Secrets Store', () => {
     });
     const peers = parseTailscaleStatusJson(raw);
     expect(peers.length).toBe(2);
+    expect(peers[0].isSelf).toBe(true);
     expect(peers[1].hostName).toBe('cloud-control');
+    expect(peers[1].isSelf).toBeUndefined();
     expect(peers[1].curAddr).toBe('203.0.113.10:41641');
   });
 
   it('saves and loads secrets safely without exposing raw values in configuredSecretKeys', () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sethihomelab-sec-'));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'homelab-sec-'));
     const prev = process.env.HOMELAB_SECRETS;
     process.env.HOMELAB_SECRETS = path.join(tmpDir, 'secrets.json');
     try {
@@ -511,6 +605,815 @@ describe('HTTP, SSE & WebSocket Integration (Demo Mode)', () => {
       expect(allowed.status).toBe(200);
     } finally {
       delete process.env.HOMELAB_TERMINAL_PIN;
+    }
+
+    const demoEnvRead = await fetch(
+      `${baseUrl}/api/files/read?serverId=cloud-node&path=/home/ops/.env`,
+    );
+    expect(demoEnvRead.status).toBe(200);
+    const demoEnvJson = (await demoEnvRead.json()) as { isSensitive?: boolean; name: string };
+    expect(demoEnvJson.name).toBe('.env');
+    expect(demoEnvJson.isSensitive).toBe(true);
+  });
+});
+
+describe('Four-State Service Health & Canonical Config Schema', () => {
+  const baseApp: AppConfig = {
+    id: 'beszel',
+    name: 'Beszel',
+    description: 'Hub metrics',
+    category: 'observability',
+    serverId: 'cloud-node',
+    url: 'http://100.64.0.10:8090',
+    icon: 'activity',
+    accent: 'mint',
+    insightConfig: { type: 'beszel' },
+  };
+
+  it('reconciles healthy, degraded, unreachable, and offline states accurately', () => {
+    const healthy = reconcileServiceHealth(
+      baseApp,
+      {
+        appId: 'beszel',
+        state: 'healthy',
+        reachable: true,
+        statusCode: 200,
+        latencyMs: 12,
+        checkedAt: '2026-01-01T00:00:00Z',
+      },
+      {
+        appId: 'beszel',
+        type: 'beszel',
+        status: 'ok',
+        summary: '3 nodes online',
+        metrics: [],
+        fetchedAt: '2026-01-01T00:00:00Z',
+      },
+      true,
+    );
+    expect(healthy.state).toBe('healthy');
+    expect(healthy.reason).toBe('HTTP 200');
+
+    const basic = reconcileServiceHealth(
+      baseApp,
+      {
+        appId: 'beszel',
+        state: 'healthy',
+        reachable: true,
+        statusCode: 200,
+        latencyMs: 18,
+        checkedAt: '2026-01-01T00:00:00Z',
+      },
+      {
+        appId: 'beszel',
+        status: 'auth-needed',
+        summary: 'Set BESZEL_EMAIL/PASSWORD for hub metrics',
+        metrics: [],
+        updatedAt: '2026-01-01T00:00:00Z',
+      },
+      true,
+    );
+    expect(basic.state).toBe('basic');
+    expect(basic.reason).toContain('BESZEL_EMAIL');
+
+    const degraded = reconcileServiceHealth(
+      baseApp,
+      {
+        appId: 'beszel',
+        state: 'healthy',
+        reachable: true,
+        statusCode: 200,
+        latencyMs: 18,
+        checkedAt: '2026-01-01T00:00:00Z',
+      },
+      {
+        appId: 'beszel',
+        status: 'degraded',
+        summary: 'Awaiting telemetry (HTTP 401)',
+        metrics: [],
+        updatedAt: '2026-01-01T00:00:00Z',
+      },
+      true,
+    );
+    expect(degraded.state).toBe('degraded');
+    expect(degraded.reason).toContain('HTTP 401');
+
+    const unreachable = reconcileServiceHealth(
+      baseApp,
+      {
+        appId: 'beszel',
+        state: 'unreachable',
+        reachable: false,
+        statusCode: 502,
+        latencyMs: 42,
+        reason: 'HTTP 502',
+        checkedAt: '2026-01-01T00:00:00Z',
+      },
+      undefined,
+      true,
+    );
+    expect(unreachable.state).toBe('unreachable');
+    expect(unreachable.reason).toBe('HTTP 502');
+
+    const offline = reconcileServiceHealth(
+      baseApp,
+      {
+        appId: 'beszel',
+        state: 'offline',
+        reachable: false,
+        latencyMs: 100,
+        reason: 'Connection timeout (2s)',
+        checkedAt: '2026-01-01T00:00:00Z',
+      },
+      undefined,
+      false,
+    );
+    expect(offline.state).toBe('offline');
+    expect(offline.reason).toContain('timeout');
+  });
+
+  it('validates canonical config.yaml schema (app/nodes/services/flows) and strips secrets cleanly', () => {
+    const cfg = validateAndNormalizeConfig(
+      {
+        app: {
+          title: 'Clean Lab',
+          subtitle: 'Zero Personal Refs',
+          defaultTheme: 'obsidian',
+          showMascots: false,
+        },
+        nodes: [
+          {
+            id: 'node-1',
+            name: 'lab-node-01',
+            host: '100.64.0.42',
+            sshUser: 'ops',
+            sshPort: 2222,
+            sshPrivateKeyPath: '/keys/id_ed25519',
+            dockerEndpoint: 'tcp://127.0.0.1:2375',
+            mounts: ['/', '/mnt/media'],
+            icon: 'server',
+          },
+        ],
+        services: [
+          {
+            id: 'dozzle',
+            name: 'Dozzle',
+            category: 'observability',
+            nodeId: 'node-1',
+            url: 'http://100.64.0.42:8888',
+            lanUrl: 'http://192.0.2.42:8888',
+            widgetType: 'dozzle',
+            healthcheck: 'http://100.64.0.42:8888/healthcheck',
+            insightConfig: {
+              type: 'dozzle',
+              apiKey: 'top-secret-token',
+              apiKeyEnv: 'DOZZLE_API_KEY',
+            },
+          },
+        ],
+        flows: [
+          {
+            id: 'stack',
+            label: 'Core Stack',
+            nodes: [
+              {
+                id: 'n1',
+                label: 'Dozzle',
+                kind: 'app',
+                nodeId: 'node-1',
+                appId: 'dozzle',
+                boundContainerId: 'dozzle',
+                x: 10,
+                y: 20,
+              },
+            ],
+            edges: [],
+          },
+        ],
+      },
+      '/app/config/config.yaml',
+      false,
+    );
+
+    expect(cfg.brand.name).toBe('Clean Lab');
+    expect(cfg.brand.defaultBackdrop).toBe('obsidian');
+    expect(cfg.servers[0].tailscaleIp).toBe('100.64.0.42');
+    expect(cfg.servers[0].docker).toEqual({ mode: 'tcp', host: '127.0.0.1', port: 2375 });
+    expect(cfg.servers[0].mounts).toEqual(['/', '/mnt/media']);
+    expect(cfg.apps[0].healthUrl).toBe('http://100.64.0.42:8888/healthcheck');
+    expect(cfg.flows[0].nodes[0].boundContainerId).toBe('dozzle');
+
+    const sanitized = sanitizeConfig(cfg, false, false);
+    const dumped = JSON.stringify(sanitized);
+    expect(dumped).not.toContain('top-secret-token');
+    expect(dumped).not.toContain('DOZZLE_API_KEY');
+    expect(dumped).not.toContain('/keys/id_ed25519');
+    expect(dumped).not.toContain('socketPath');
+    expect(sanitized.servers[0].dockerMode).toBe('tcp');
+    expect(sanitized.servers[0].sshUsername).toBe('ops');
+
+    expect(() =>
+      validateAndNormalizeConfig({ app: { title: 'Empty' }, nodes: [] }, 'bad.yaml', false),
+    ).toThrow(/at least one entry/);
+  });
+});
+
+describe('Filesystem Guardrails & Privacy Redaction', () => {
+  it('detects sensitive filenames and avoids false positives', () => {
+    expect(isSensitiveFilename('/app/.env')).toBe(true);
+    expect(isSensitiveFilename('/app/.env.production')).toBe(true);
+    expect(isSensitiveFilename('/home/ops/.ssh/id_ed25519')).toBe(true);
+    expect(isSensitiveFilename('/etc/ssl/server.pem')).toBe(true);
+    expect(isSensitiveFilename('/etc/ssl/private.key')).toBe(true);
+    expect(isSensitiveFilename('/opt/app-secret.yaml')).toBe(true);
+
+    expect(isSensitiveFilename('/app/docker-compose.yml')).toBe(false);
+    expect(isSensitiveFilename('/var/log/app.log')).toBe(false);
+  });
+
+  it('enforces realpath traversal guards and file preview size caps', async () => {
+    const tmpParent = fs.mkdtempSync(path.join(os.tmpdir(), 'homelab-fs-test-'));
+    const hostRoot = path.join(tmpParent, 'hostfs');
+    const outsideFile = path.join(tmpParent, 'outside-secret.txt');
+    fs.mkdirSync(hostRoot, { recursive: true });
+    fs.writeFileSync(outsideFile, 'outside', 'utf8');
+    fs.symlinkSync(outsideFile, path.join(hostRoot, 'escape-link'));
+
+    const smallEnv = path.join(hostRoot, '.env');
+    fs.writeFileSync(smallEnv, 'SECRET_KEY=demo123\n', 'utf8');
+
+    const hugeLog = path.join(hostRoot, 'huge.log');
+    fs.writeFileSync(hugeLog, Buffer.alloc(MAX_TEXT_PREVIEW_BYTES + 1024, 0x41));
+
+    const mediumPng = path.join(hostRoot, 'preview-ok.png');
+    fs.writeFileSync(
+      mediumPng,
+      Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(1024)]),
+    );
+
+    const hugePng = path.join(hostRoot, 'huge.png');
+    fs.writeFileSync(hugePng, Buffer.alloc(MAX_IMAGE_PREVIEW_BYTES + 512, 0x00));
+
+    const mockServer: ServerConfig = {
+      id: 'local',
+      name: 'local-node',
+      hostname: 'local-node',
+      role: 'Host',
+      mascot: 'cloud-chan',
+      accent: 'sky',
+      os: 'Linux',
+      arch: 'x86_64',
+      tailscaleIp: '127.0.0.1',
+      specs: { cores: 2, cpuModel: 'Generic', memoryGb: 4 },
+      docker: { mode: 'none' },
+      metricsMode: 'local-linux',
+    };
+
+    try {
+      await expect(canonicalizeLocalDiskPath(hostRoot, '/escape-link')).rejects.toThrow(
+        /outside permitted root/,
+      );
+
+      const envRes = await readLocalFile(mockServer, '/.env', hostRoot);
+      expect(envRes.isSensitive).toBe(true);
+      expect(envRes.tooLargeToPreview).toBe(false);
+      expect(envRes.content).toContain('SECRET_KEY=demo123');
+
+      const hugeTextRes = await readLocalFile(mockServer, '/huge.log', hostRoot);
+      expect(hugeTextRes.tooLargeToPreview).toBe(true);
+      expect(hugeTextRes.previewLimitBytes).toBe(MAX_TEXT_PREVIEW_BYTES);
+      expect(hugeTextRes.content).toBeUndefined();
+
+      const okPngRes = await readLocalFile(mockServer, '/preview-ok.png', hostRoot);
+      expect(okPngRes.isImage).toBe(true);
+      expect(okPngRes.tooLargeToPreview).toBe(false);
+
+      const hugePngRes = await readLocalFile(mockServer, '/huge.png', hostRoot);
+      expect(hugePngRes.isImage).toBe(true);
+      expect(hugePngRes.tooLargeToPreview).toBe(true);
+      expect(hugePngRes.previewLimitBytes).toBe(MAX_IMAGE_PREVIEW_BYTES);
+
+      await expect(
+        withFsTimeout(new Promise(() => {}), 30, 'Stale NFS list'),
+      ).rejects.toThrow(/timed out/i);
+
+      expect(validateUploadFilename('compose.yaml')).toBe('compose.yaml');
+      expect(() => validateUploadFilename('../escape')).toThrow(/Invalid upload filename/);
+      expect(() => validateUploadFilename('sub/file.txt')).toThrow(/Invalid upload filename/);
+      expect(() => validateUploadFilename('..')).toThrow(/Invalid upload filename/);
+
+      const uploaded = await uploadLocalFile(
+        mockServer,
+        '/',
+        'uploaded.txt',
+        Buffer.from('hello homelab\n', 'utf8'),
+        hostRoot,
+      );
+      expect(uploaded.path).toBe('/uploaded.txt');
+      expect(fs.readFileSync(path.join(hostRoot, 'uploaded.txt'), 'utf8')).toBe('hello homelab\n');
+
+      await expect(
+        uploadLocalFile(mockServer, '/', 'escape-link', Buffer.from('bad'), hostRoot),
+      ).rejects.toThrow(/symlink/i);
+    } finally {
+      fs.rmSync(tmpParent, { recursive: true, force: true });
+    }
+  });
+
+  it('deterministically masks IPv4 and IPv6 addresses into documentation/CGNAT ranges', () => {
+    expect(classifySyntheticIp('127.0.0.1')).toBe('127.0.0.1');
+    const tsMasked = classifySyntheticIp('100.89.14.22');
+    expect(tsMasked).toMatch(/^100\.64\.0\.\d+$/);
+    expect(classifySyntheticIp('100.89.14.22')).toBe(tsMasked);
+
+    expect(classifySyntheticIp('192.168.1.50')).toMatch(/^192\.0\.2\.\d+$/);
+    expect(classifySyntheticIp('10.20.0.5')).toMatch(/^192\.0\.2\.\d+$/);
+    expect(classifySyntheticIp('8.8.8.8')).toMatch(/^198\.51\.100\.\d+$/);
+    expect(classifySyntheticIp('fe80::1ff:fe23:4567:890a')).toMatch(/^2001:db8::[0-9a-f]+$/);
+  });
+
+  it('formats memory in MiB/GiB consistently and redacts registries, DERP, ANSI prompts, and sequential peers', () => {
+    expect(formatMemoryMb(54)).toBe('54 MiB');
+    expect(formatMemoryMb(1163)).toBe('1.14 GiB');
+    expect(formatMemoryMb(null)).toBe('—');
+
+    const redactor = buildPrivacyRedactor({
+      demoMode: false,
+      readOnly: false,
+      authMode: 'none',
+      terminalPinRequired: false,
+      configuredSecretKeys: [],
+      brand: {
+        name: 'sethihomelab',
+        subtitle: 'Studio Mesh Control',
+        defaultBackdrop: 'graphite',
+        showMascots: true,
+      },
+      integrations: {},
+      servers: [
+        {
+          id: 'oci-node',
+          name: 'oci-node',
+          hostname: 'cloud-gateway-host',
+          role: 'Cloud',
+          mascot: 'cloud-chan',
+          accent: 'sky',
+          os: 'Ubuntu',
+          arch: 'aarch64',
+          tailscaleIp: '100.64.9.10',
+          specs: { cores: 2, cpuModel: 'Neoverse-N1', memoryGb: 12 },
+          sshEnabled: true,
+          sshUsername: 'ubuntu',
+          dockerEnabled: true,
+          dockerMode: 'socket',
+        },
+      ],
+      apps: [],
+      flows: [],
+      tailscale: {
+        tailnetName: 'demo-net.ts.net',
+        peers: [
+          { id: 'oci-node', name: 'cloud-gateway-host', tailscaleIp: '100.64.9.10', os: 'linux', role: 'Cloud' },
+          { id: 'laptop', name: 'laptop-01', tailscaleIp: '100.64.9.20', os: 'macOS', role: 'Client' },
+          { id: 'phone', name: 'phone-01', tailscaleIp: '100.64.9.21', os: 'iOS', role: 'Mobile' },
+        ],
+        routes: [],
+      },
+    });
+
+    const esc = String.fromCharCode(27);
+    expect(redactor.redactBrandName('sethihomelab')).toBe('homelab-mesh');
+    expect(redactor.safeHref('http://100.64.9.10:8090')).toBe('#redacted');
+    expect(redactor.redactHostName('laptop', 'laptop-01')).toBe('peer-01');
+    expect(redactor.redactHostName('phone', 'phone-01')).toBe('peer-02');
+    expect(redactor.redactText('ghcr.io/privateuser/the-house-tour:latest')).toBe(
+      'ghcr.io/demo-org/the-house-tour:latest',
+    );
+    expect(redactor.redactText('DERP:bom')).toBe('DERP:rel');
+    expect(redactor.redactText('/mnt/dell-immich/library /home/ubuntu/sethihomelab-app')).toBe(
+      '/mnt/nas-photos/library /home/ops/homelab-app',
+    );
+    expect(redactor.redactText('Caddy (OCI) -> Pixel 9 Pro XL / OnePlus Nord')).toBe(
+      'Caddy (Edge) -> mobile-01 / edge-node-03',
+    );
+    expect(redactor.redactText(`${esc}[01;32mubuntu@cloud-gateway-host${esc}[00m:~$ `)).toBe(
+      `${esc}[01;32madmin@cloud-arm-01.local${esc}[00m:~$ `,
+    );
+  });
+});
+
+describe('Security Hardening: Read-Only Mode, Session Auth, Proxy Auth & WS Origin', () => {
+  const restoreEnv = (key: string, prev: string | undefined) => {
+    if (prev === undefined) delete process.env[key];
+    else process.env[key] = prev;
+  };
+
+  async function withRuntime(
+    envOverrides: Record<string, string | undefined>,
+    fn: (baseUrl: string, wsBaseUrl: string) => Promise<void>,
+  ) {
+    const saved: Record<string, string | undefined> = {};
+    const mergedEnv: Record<string, string | undefined> = {
+      CONFIG_PATH: path.resolve(process.cwd(), 'config/config.example.yaml'),
+      ...envOverrides,
+    };
+    for (const [k, v] of Object.entries(mergedEnv)) {
+      saved[k] = process.env[k];
+      restoreEnv(k, v);
+    }
+
+    const loaded = loadHomelabConfig(process.cwd());
+    const { app, telemetry, config } = createAppRuntime(loaded);
+    const server = http.createServer(app);
+    attachWebSockets(server, config, telemetry);
+
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', () => resolve());
+    });
+    const addr = server.address();
+    if (!addr || typeof addr === 'string') throw new Error('Failed to bind test server');
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+    const wsBaseUrl = `ws://127.0.0.1:${addr.port}`;
+
+    try {
+      await fn(baseUrl, wsBaseUrl);
+    } finally {
+      telemetry.stop();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      for (const [k, prev] of Object.entries(saved)) {
+        restoreEnv(k, prev);
+      }
+    }
+  }
+
+  it('enforces READ_ONLY=true on secret writes and /ws/ssh while preserving read views', async () => {
+    await withRuntime({ READ_ONLY: 'true', DEMO_MODE: 'true' }, async (baseUrl, wsBaseUrl) => {
+      const cfgRes = await fetch(`${baseUrl}/api/config`);
+      expect(cfgRes.status).toBe(200);
+      const cfg = (await cfgRes.json()) as SanitizedHomelabConfig;
+      expect(cfg.readOnly).toBe(true);
+
+      const postSecret = await fetch(`${baseUrl}/api/secrets`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key: 'IMMICH_API_KEY', value: 'blocked' }),
+      });
+      expect(postSecret.status).toBe(403);
+
+      const postUpload = await fetch(
+        `${baseUrl}/api/files/upload?serverId=cloud-node&path=/&filename=test.txt`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: 'blocked upload',
+        },
+      );
+      expect(postUpload.status).toBe(403);
+
+      const sshDenied = await new Promise<boolean>((resolve) => {
+        const ws = new WebSocket(`${wsBaseUrl}/ws/ssh?serverId=cloud-node`);
+        ws.on('unexpected-response', (_req, res) => {
+          resolve(res.statusCode === 403);
+        });
+        ws.on('error', () => resolve(true));
+        ws.on('open', () => {
+          ws.close();
+          resolve(false);
+        });
+      });
+      expect(sshDenied).toBe(true);
+    });
+  });
+
+  it('enforces ADMIN_PASSWORD_HASH (scrypt & bcrypt) across HTTP and WebSocket upgrades', async () => {
+    const scryptHash = hashPasswordScrypt('test-pass-123');
+    expect(verifyPasswordHash('test-pass-123', scryptHash)).toBe(true);
+    const bcryptHash = bcrypt.hashSync('bcrypt-pass-456', 4);
+    expect(verifyPasswordHash('bcrypt-pass-456', bcryptHash)).toBe(true);
+
+    await withRuntime(
+      { ADMIN_PASSWORD_HASH: scryptHash, TRUST_PROXY_AUTH: undefined, DEMO_MODE: 'true' },
+      async (baseUrl, wsBaseUrl) => {
+        const health = await fetch(`${baseUrl}/api/health`);
+        expect(health.status).toBe(200);
+
+        const unauthOverview = await fetch(`${baseUrl}/api/overview`);
+        expect(unauthOverview.status).toBe(401);
+
+        const unauthWs = await new Promise<number | null>((resolve) => {
+          const ws = new WebSocket(`${wsBaseUrl}/ws/logs?serverId=cloud-node&container=immich-server`);
+          ws.on('unexpected-response', (_req, res) => resolve(res.statusCode ?? null));
+          ws.on('error', () => resolve(401));
+          ws.on('open', () => {
+            ws.close();
+            resolve(200);
+          });
+        });
+        expect(unauthWs).toBe(401);
+
+        const badLogin = await fetch(`${baseUrl}/api/auth/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ password: 'wrong' }),
+        });
+        expect(badLogin.status).toBe(401);
+
+        const login = await fetch(`${baseUrl}/api/auth/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ password: 'test-pass-123' }),
+        });
+        expect(login.status).toBe(200);
+        const setCookie = login.headers.get('set-cookie') || '';
+        expect(setCookie).toContain(`${SESSION_COOKIE_NAME}=`);
+        const cookiePair = setCookie.split(';')[0];
+
+        const authedOverview = await fetch(`${baseUrl}/api/overview`, {
+          headers: { Cookie: cookiePair },
+        });
+        expect(authedOverview.status).toBe(200);
+
+        const authedWs = await new Promise<boolean>((resolve) => {
+          const ws = new WebSocket(`${wsBaseUrl}/ws/logs?serverId=cloud-node&container=immich-server`, {
+            headers: { Cookie: cookiePair },
+          });
+          ws.on('open', () => {
+            ws.close();
+            resolve(true);
+          });
+          ws.on('error', () => resolve(false));
+          ws.on('unexpected-response', () => resolve(false));
+        });
+        expect(authedWs).toBe(true);
+      },
+    );
+  });
+
+  it('enforces TRUST_PROXY_AUTH fail-closed and blocks mismatched WebSocket origins', async () => {
+    await withRuntime(
+      { TRUST_PROXY_AUTH: 'true', ADMIN_PASSWORD_HASH: undefined, DEMO_MODE: 'true' },
+      async (baseUrl, wsBaseUrl) => {
+        const denied = await fetch(`${baseUrl}/api/overview`);
+        expect(denied.status).toBe(401);
+
+        const allowed = await fetch(`${baseUrl}/api/config`, {
+          headers: { 'Tailscale-User-Login': 'operator@example.ts.net' },
+        });
+        expect(allowed.status).toBe(200);
+        const cfg = (await allowed.json()) as SanitizedHomelabConfig;
+        expect(cfg.authMode).toBe('proxy');
+        expect(cfg.trustedUser).toBe('operator@example.ts.net');
+
+        const evilOriginBlocked = await new Promise<number | null>((resolve) => {
+          const ws = new WebSocket(`${wsBaseUrl}/ws/logs?serverId=cloud-node&container=immich-server`, {
+            headers: {
+              'Tailscale-User-Login': 'operator@example.ts.net',
+              Origin: 'https://evil.example',
+            },
+          });
+          ws.on('unexpected-response', (_req, res) => resolve(res.statusCode ?? null));
+          ws.on('open', () => {
+            ws.close();
+            resolve(200);
+          });
+        });
+        expect(evilOriginBlocked).toBe(403);
+      },
+    );
+  });
+
+  it('supports per-request ?demo=1 preview override even when DEMO_MODE is false', async () => {
+    await withRuntime({ DEMO_MODE: 'false', HOMELAB_DEMO: 'false' }, async (baseUrl) => {
+      const cfgRes = await fetch(`${baseUrl}/api/config?demo=1`);
+      expect(cfgRes.status).toBe(200);
+      const cfg = (await cfgRes.json()) as SanitizedHomelabConfig;
+      expect(cfg.demoMode).toBe(true);
+
+      const demoRes = await fetch(`${baseUrl}/api/overview?demo=1`);
+      expect(demoRes.status).toBe(200);
+      const overview = (await demoRes.json()) as OverviewPayload;
+      expect(overview.mode).toBe('demo');
+      expect(Object.keys(overview.hosts).length).toBeGreaterThanOrEqual(3);
+      expect(overview.discoveredApps?.some((a) => a.containerName === 'the-house-tour')).toBe(true);
+      expect(overview.discoveredApps?.some((a) => a.containerName === 'adguardhome')).toBe(true);
+      expect(overview.discoveredApps?.some((a) => a.containerName === 'beszel-agent')).toBe(false);
+    });
+  });
+
+  it('automatically discovers running web app containers into Apps while ignoring infra sidecars', () => {
+    const servers = [
+      {
+        id: 'cloud-node',
+        name: 'cloud-arm-01',
+        tailscaleIp: '100.64.0.10',
+        metricsMode: 'local-linux' as const,
+      },
+      {
+        id: 'home-node',
+        name: 'home-node-01',
+        tailscaleIp: '100.64.0.20',
+        lanIp: '192.0.2.20',
+        metricsMode: 'ssh-linux' as const,
+      },
+    ];
+    const configured: AppConfig[] = [
+      {
+        id: 'immich',
+        name: 'Immich',
+        description: 'Photos',
+        category: 'photos',
+        serverId: 'cloud-node',
+        containerName: 'immich-server',
+        url: 'http://100.64.0.10:2283',
+        icon: 'camera',
+        accent: 'peach',
+      },
+    ];
+    const containers: ContainerInfo[] = [
+      {
+        id: 'cloud-node-immich-server',
+        name: 'immich-server',
+        serverId: 'cloud-node',
+        image: 'ghcr.io/immich-app/immich-server:latest',
+        state: 'running',
+        status: 'Up 8 days',
+        health: 'healthy',
+        ports: ['2283:2283/tcp'],
+        networks: ['immich'],
+        mounts: [],
+        cpuPercent: 0.4,
+        memoryUsedMb: 512,
+        memoryLimitMb: 4096,
+      },
+      {
+        id: 'cloud-node-the-house-tour',
+        name: 'the-house-tour',
+        serverId: 'cloud-node',
+        image: 'ghcr.io/demo-org/the-house-tour:latest',
+        state: 'running',
+        status: 'Up 1 hour (healthy)',
+        health: 'healthy',
+        restartPolicy: 'host',
+        ports: [],
+        networks: ['host'],
+        mounts: [],
+        cpuPercent: 0.2,
+        memoryUsedMb: 55,
+        memoryLimitMb: 4096,
+      },
+      {
+        id: 'home-node-adguardhome',
+        name: 'adguardhome',
+        serverId: 'home-node',
+        image: 'adguard/adguardhome:latest',
+        state: 'running',
+        status: 'Up 8 days',
+        health: 'healthy',
+        ports: ['53/tcp', '53/udp', '8083:80/tcp', '3000/tcp'],
+        networks: ['bridge'],
+        mounts: [],
+        cpuPercent: 0.1,
+        memoryUsedMb: 72,
+        memoryLimitMb: 4096,
+      },
+      {
+        id: 'cloud-node-immich-postgres',
+        name: 'immich-postgres',
+        serverId: 'cloud-node',
+        image: 'ghcr.io/immich-app/postgres:14',
+        state: 'running',
+        status: 'Up 8 days',
+        health: 'healthy',
+        ports: ['5432/tcp'],
+        networks: ['immich'],
+        mounts: [],
+        cpuPercent: 0.1,
+        memoryUsedMb: 120,
+        memoryLimitMb: 4096,
+      },
+    ];
+
+    const autoApps = buildAutoDiscoveredApps(configured, containers, servers, { selfPort: 3003 });
+    expect(autoApps.map((a) => a.containerName)).toEqual(['the-house-tour', 'adguardhome']);
+
+    const houseTour = autoApps.find((a) => a.containerName === 'the-house-tour')!;
+    expect(houseTour.url).toBe('http://100.64.0.10:3003');
+    expect(houseTour.category).toBe('observability');
+    expect(houseTour.autoDiscovered).toBe(true);
+
+    const adguard = autoApps.find((a) => a.containerName === 'adguardhome')!;
+    expect(adguard.url).toBe('http://100.64.0.20:8083');
+    expect(adguard.altUrl).toBe('http://192.0.2.20:8083');
+    expect(adguard.category).toBe('network');
+
+    // Prevents `the-house-tour` from colliding onto `:3000` when another app (`homepage`) owns `:3000`
+    const mixedContainers: ContainerInfo[] = [
+      {
+        id: 'cloud-node-homepage',
+        name: 'homepage',
+        serverId: 'cloud-node',
+        image: 'ghcr.io/gethomepage/homepage:latest',
+        state: 'running',
+        status: 'Up 8 days',
+        health: 'healthy',
+        ports: ['0.0.0.0:3000->3000/tcp', '[::]:3000->3000/tcp'],
+        networks: ['bridge'],
+        mounts: [],
+        cpuPercent: 0.1,
+        memoryUsedMb: 90,
+        memoryLimitMb: 4096,
+      },
+      {
+        id: 'cloud-node-the-house-tour-host',
+        name: 'the-house-tour',
+        serverId: 'cloud-node',
+        image: 'ghcr.io/demo-org/the-house-tour:latest',
+        state: 'running',
+        status: 'Up 1 hour',
+        health: 'healthy',
+        restartPolicy: 'host',
+        ports: ['3003:3003/tcp'],
+        networks: ['host'],
+        mounts: [],
+        cpuPercent: 0.2,
+        memoryUsedMb: 55,
+        memoryLimitMb: 4096,
+      },
+    ];
+    const separated = buildAutoDiscoveredApps(configured, mixedContainers, servers, { selfPort: 3000 });
+    expect(separated.find((a) => a.containerName === 'homepage')?.url).toBe('http://100.64.0.10:3000');
+    expect(separated.find((a) => a.containerName === 'the-house-tour')?.url).toBe('http://100.64.0.10:3003');
+  });
+
+  it('probes self-signed HTTPS services like Portainer and falls back to altUrl when needed', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'homelab-tls-test-'));
+    const keyPath = path.join(tmpDir, 'key.pem');
+    const certPath = path.join(tmpDir, 'cert.pem');
+    execFileSync(
+      'openssl',
+      [
+        'req',
+        '-x509',
+        '-newkey',
+        'rsa:2048',
+        '-keyout',
+        keyPath,
+        '-out',
+        certPath,
+        '-days',
+        '1',
+        '-nodes',
+        '-subj',
+        '/CN=127.0.0.1',
+      ],
+      { stdio: 'ignore' },
+    );
+
+    const tlsServer = https.createServer(
+      { key: fs.readFileSync(keyPath), cert: fs.readFileSync(certPath) },
+      (_req, res) => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end('{"Version":"2.21.0"}');
+      },
+    );
+    await new Promise<void>((resolve) => tlsServer.listen(0, '127.0.0.1', resolve));
+    const tlsAddr = tlsServer.address();
+    if (!tlsAddr || typeof tlsAddr === 'string') throw new Error('Failed to bind TLS server');
+
+    try {
+      const portainerApp: AppConfig = {
+        id: 'portainer',
+        name: 'Portainer',
+        description: 'Docker UI',
+        category: 'observability',
+        serverId: 'cloud-node',
+        url: `https://127.0.0.1:${tlsAddr.port}`,
+        icon: 'box',
+        accent: 'sky',
+      };
+      const health = await probeAppHealth(portainerApp, true);
+      expect(health.state).toBe('healthy');
+      expect(health.reachable).toBe(true);
+      expect(health.statusCode).toBe(200);
+      expect(health.reason).toContain('self-signed TLS');
+
+      const fallbackApp: AppConfig = {
+        id: 'fallback-svc',
+        name: 'Fallback Test',
+        description: 'Alt URL fallback',
+        category: 'observability',
+        serverId: 'cloud-node',
+        url: 'http://127.0.0.1:1',
+        altUrl: `https://127.0.0.1:${tlsAddr.port}`,
+        icon: 'box',
+        accent: 'sky',
+      };
+      const altHealth = await probeAppHealth(fallbackApp, true);
+      expect(altHealth.state).toBe('healthy');
+      expect(altHealth.reachable).toBe(true);
+    } finally {
+      await new Promise<void>((resolve) => tlsServer.close(() => resolve()));
+      fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });

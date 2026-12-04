@@ -8,7 +8,6 @@ import {
   CheckCircle2,
   Copy,
   ExternalLink,
-  LayoutGrid,
   Network,
   PanelRightClose,
   ScrollText,
@@ -22,10 +21,13 @@ import type {
   HostTelemetry,
   IntegrationsConfig,
   SanitizedServerConfig,
+  ServiceHealthState,
   TailscaleLivePeer,
   TailscalePeerConfig,
 } from '../../../shared/types';
-import { ACCENT_STYLES } from './AppIcon';
+import { ACCENT_STYLES, AppIcon } from './AppIcon';
+import { formatMemoryMb } from '../utils/format';
+import { usePrivacy } from '../utils/privacy';
 
 interface RightLiveRailProps {
   open: boolean;
@@ -73,6 +75,7 @@ export const RightLiveRail: React.FC<RightLiveRailProps> = ({
   onNavigateNodes,
   onNavigateApps,
 }) => {
+  const privacy = usePrivacy();
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const copyText = async (key: string, text: string) => {
@@ -85,13 +88,25 @@ export const RightLiveRail: React.FC<RightLiveRailProps> = ({
     }
   };
 
-  const casaNodes = useMemo(
-    () => servers.filter((s) => Boolean(s.externalLinks?.casaosUrl)),
+  const consoleNodes = useMemo(
+    () =>
+      servers
+        .map((s) => {
+          const url = s.externalLinks?.consoleUrl || s.externalLinks?.casaosUrl;
+          if (!url) return null;
+          return {
+            server: s,
+            url,
+            label: s.externalLinks?.consoleLabel || (s.externalLinks?.casaosUrl ? 'CasaOS' : 'Console'),
+            icon: s.externalLinks?.consoleIcon || 'layout-grid',
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => Boolean(x)),
     [servers],
   );
 
   const integrationLinks = useMemo(() => {
-    const entries: Array<{ id: string; label: string; url: string; reachable?: boolean | null }> = [];
+    const entries: Array<{ id: string; label: string; url: string; healthState?: ServiceHealthState; reason?: string }> = [];
     const candidates: Array<{ id: string; label: string; url?: string }> = [
       { id: 'beszel', label: 'Beszel', url: integrations.beszelUrl },
       { id: 'dozzle', label: 'Dozzle', url: integrations.dozzleUrl },
@@ -103,8 +118,15 @@ export const RightLiveRail: React.FC<RightLiveRailProps> = ({
     for (const c of candidates) {
       if (!c.url) continue;
       const matchingApp = apps.find((a) => a.id === c.id || a.url === c.url);
-      const reachable = matchingApp ? appHealth[matchingApp.id]?.reachable : undefined;
-      entries.push({ id: c.id, label: c.label, url: c.url, reachable });
+      const h = matchingApp ? appHealth[matchingApp.id] : undefined;
+      const healthState: ServiceHealthState | undefined = h?.state
+        ? h.state
+        : h?.reachable === true
+          ? 'healthy'
+          : h?.reachable === false
+            ? 'unreachable'
+            : undefined;
+      entries.push({ id: c.id, label: c.label, url: c.url, healthState, reason: h?.reason });
     }
     return entries;
   }, [integrations, apps, appHealth]);
@@ -161,41 +183,79 @@ export const RightLiveRail: React.FC<RightLiveRailProps> = ({
   const meshPeers = useMemo(() => {
     const liveByIp = new Map<string, TailscaleLivePeer>();
     const liveByName = new Map<string, TailscaleLivePeer>();
+    const liveByDnsPrefix = new Map<string, TailscaleLivePeer>();
     for (const lp of tailscaleLivePeers) {
       if (lp.tailscaleIp) liveByIp.set(lp.tailscaleIp, lp);
       if (lp.hostName) liveByName.set(lp.hostName.toLowerCase(), lp);
+      if (lp.dnsName) {
+        const prefix = lp.dnsName.split('.')[0]?.toLowerCase();
+        if (prefix) liveByDnsPrefix.set(prefix, lp);
+      }
     }
 
+    const toLinkMode = (live?: TailscaleLivePeer): string | undefined => {
+      if (!live) return undefined;
+      if (!live.online) return 'Offline';
+      if (live.isSelf) return 'Self';
+      return live.curAddr ? 'Direct' : live.relay ? `DERP:${live.relay}` : 'Online';
+    };
+
     if (tailscaleConfigPeers.length > 0) {
-      return tailscaleConfigPeers.map((cp) => {
-        const live = liveByIp.get(cp.tailscaleIp) || liveByName.get(cp.name.toLowerCase());
+      const matchedIps = new Set<string>();
+      const matchedDns = new Set<string>();
+      const peers = tailscaleConfigPeers.map((cp) => {
+        const live =
+          liveByIp.get(cp.tailscaleIp) ||
+          liveByDnsPrefix.get(cp.name.toLowerCase()) ||
+          liveByName.get(cp.name.toLowerCase()) ||
+          liveByDnsPrefix.get(cp.id.toLowerCase());
+        if (live?.tailscaleIp) matchedIps.add(live.tailscaleIp);
+        if (live?.dnsName) matchedDns.add(live.dnsName.toLowerCase());
         const serverTelemetry = hosts[cp.id];
         const online = live ? live.online : serverTelemetry?.online ?? false;
-        const linkMode = live
-          ? live.curAddr
-            ? 'Direct'
-            : live.relay
-              ? `DERP:${live.relay}`
-              : 'Live'
-          : undefined;
         return {
           id: cp.id,
           name: cp.name,
           ip: cp.tailscaleIp,
           os: cp.os,
           online,
-          linkMode,
+          isSelf: Boolean(live?.isSelf),
+          linkMode: online ? toLinkMode(live) : 'Offline',
         };
       });
+
+      for (const lp of tailscaleLivePeers) {
+        if (lp.tailscaleIp && matchedIps.has(lp.tailscaleIp)) continue;
+        if (lp.dnsName && matchedDns.has(lp.dnsName.toLowerCase())) continue;
+        const friendlyName =
+          lp.hostName && lp.hostName.toLowerCase() !== 'localhost'
+            ? lp.hostName
+            : lp.dnsName?.split('.')[0] || lp.tailscaleIp || 'peer';
+        peers.push({
+          id: `live-${lp.tailscaleIp || friendlyName}`,
+          name: friendlyName,
+          ip: lp.tailscaleIp,
+          os: lp.os,
+          online: lp.online,
+          isSelf: Boolean(lp.isSelf),
+          linkMode: toLinkMode(lp),
+        });
+      }
+
+      return peers;
     }
 
     return tailscaleLivePeers.map((lp) => ({
-      id: lp.tailscaleIp || lp.hostName,
-      name: lp.hostName,
+      id: `live-${lp.tailscaleIp || lp.hostName}`,
+      name:
+        lp.hostName && lp.hostName.toLowerCase() !== 'localhost'
+          ? lp.hostName
+          : lp.dnsName?.split('.')[0] || lp.tailscaleIp || 'peer',
       ip: lp.tailscaleIp,
       os: lp.os,
       online: lp.online,
-      linkMode: lp.curAddr ? 'Direct' : lp.relay ? `DERP:${lp.relay}` : undefined,
+      isSelf: Boolean(lp.isSelf),
+      linkMode: toLinkMode(lp),
     }));
   }, [tailscaleLivePeers, tailscaleConfigPeers, hosts]);
 
@@ -220,33 +280,31 @@ export const RightLiveRail: React.FC<RightLiveRailProps> = ({
 
       {/* Scrollable Sections */}
       <div className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-4">
-        {/* 1. Host Consoles (CasaOS) & Stack Integrations */}
-        {(casaNodes.length > 0 || integrationLinks.length > 0) && (
+        {/* 1. Host Consoles & Stack Integrations */}
+        {(consoleNodes.length > 0 || integrationLinks.length > 0) && (
           <section className="space-y-2.5">
-            {casaNodes.length > 0 && (
+            {consoleNodes.length > 0 && (
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between px-0.5">
-                  <span className="text-[10px] font-semibold uppercase tracking-wider ink-3">
-                    CasaOS Consoles
+                  <span className="text-[11px] font-semibold uppercase tracking-wider ink-3">
+                    Host Consoles
                   </span>
-                  <span className="font-mono text-[10px] ink-3">{casaNodes.length} hosts</span>
+                  <span className="font-mono text-[11px] ink-3">{consoleNodes.length} hosts</span>
                 </div>
                 <div className="space-y-1.5">
-                  {casaNodes.map((srv) => {
+                  {consoleNodes.map(({ server: srv, url, label, icon }) => {
                     const accent = ACCENT_STYLES[srv.accent] || ACCENT_STYLES.sky;
                     const online = hosts[srv.id]?.online ?? false;
-                    const url = srv.externalLinks!.casaosUrl!;
                     return (
                       <a
-                        key={`casa-${srv.id}`}
-                        href={url}
-                        target="_blank"
-                        rel="noreferrer"
+                        key={`console-${srv.id}`}
+                        {...privacy.linkProps(url)}
+                        title={privacy.enabled ? privacy.redactUrl(url) : url}
                         className="liquid-glass-subtle group flex items-center justify-between gap-2 rounded-2xl px-3 py-2 hover:border-white/25"
                       >
                         <div className="flex items-center gap-2.5 min-w-0">
                           <div className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-xl border ${accent.badge}`}>
-                            <LayoutGrid className="w-3.5 h-3.5" />
+                            <AppIcon name={icon} className="w-3.5 h-3.5" />
                           </div>
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5">
@@ -256,11 +314,11 @@ export const RightLiveRail: React.FC<RightLiveRailProps> = ({
                                 }`}
                               />
                               <span className="truncate text-xs font-semibold ink-1 group-hover:text-white">
-                                CasaOS · {srv.name}
+                                {label} · {privacy.redactHostName(srv.id, srv.name)}
                               </span>
                             </div>
-                            <span className="block truncate font-mono text-[10px] ink-3">
-                              {hostPortLabel(url)}
+                            <span className="block truncate font-mono text-[11px] ink-3">
+                              {privacy.redactText(hostPortLabel(url))}
                             </span>
                           </div>
                         </div>
@@ -274,27 +332,31 @@ export const RightLiveRail: React.FC<RightLiveRailProps> = ({
 
             {integrationLinks.length > 0 && (
               <div className="space-y-1.5 pt-1">
-                <span className="block px-0.5 text-[10px] font-semibold uppercase tracking-wider ink-3">
+                <span className="block px-0.5 text-[11px] font-semibold uppercase tracking-wider ink-3">
                   Control Planes
                 </span>
                 <div className="grid grid-cols-2 gap-1.5">
                   {integrationLinks.map((item) => (
                     <a
                       key={item.id}
-                      href={item.url}
-                      target="_blank"
-                      rel="noreferrer"
-                      title={item.url}
+                      {...privacy.linkProps(item.url)}
+                      title={
+                        item.reason
+                          ? `${privacy.redactUrl(item.url)} · ${privacy.redactText(item.reason)}`
+                          : privacy.redactUrl(item.url)
+                      }
                       className="surface-chip group flex items-center justify-between gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] font-medium ink-2 hover:ink-1"
                     >
                       <span className="flex items-center gap-1.5 min-w-0">
                         <span
                           className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                            item.reachable === false
-                              ? 'bg-rose-400'
-                              : item.reachable === true
-                                ? 'bg-emerald-400'
-                                : 'bg-zinc-500'
+                            item.healthState === 'healthy' || item.healthState === 'basic'
+                              ? 'bg-emerald-400'
+                              : item.healthState === 'degraded'
+                                ? 'bg-amber-400 animate-pulse'
+                                : item.healthState === 'unreachable'
+                                  ? 'bg-rose-400'
+                                  : 'bg-zinc-500'
                           }`}
                         />
                         <span className="truncate">{item.label}</span>
@@ -311,7 +373,7 @@ export const RightLiveRail: React.FC<RightLiveRailProps> = ({
         {/* 2. Health & Image Updates Pulse */}
         <section className="space-y-2">
           <div className="flex items-center justify-between px-0.5">
-            <span className="text-[10px] font-semibold uppercase tracking-wider ink-3">
+            <span className="text-[11px] font-semibold uppercase tracking-wider ink-3">
               Pulse & Updates
             </span>
             {upgradeableContainers.length > 0 && (
@@ -402,7 +464,7 @@ export const RightLiveRail: React.FC<RightLiveRailProps> = ({
                     key={copyKey}
                     type="button"
                     onClick={() => void copyText(copyKey, `docker pull ${c.image}`)}
-                    title={`Click to copy: docker pull ${c.image}`}
+                    title={`Click to copy: docker pull ${privacy.redactText(c.image)}`}
                     className="pill-warn flex w-full items-center justify-between gap-2 rounded-xl border px-2.5 py-1.5 text-left text-[11px] cursor-pointer"
                   >
                     <span className="inline-flex items-center gap-1.5 min-w-0">
@@ -427,10 +489,10 @@ export const RightLiveRail: React.FC<RightLiveRailProps> = ({
         {/* 3. Hot Workloads (Top CPU / RAM Containers + Instant Logs) */}
         <section className="space-y-2">
           <div className="flex items-center justify-between px-0.5">
-            <span className="text-[10px] font-semibold uppercase tracking-wider ink-3">
+            <span className="text-[11px] font-semibold uppercase tracking-wider ink-3">
               Active Workloads
             </span>
-            <span className="inline-flex items-center gap-1 font-mono text-[10px] ink-3">
+            <span className="inline-flex items-center gap-1 font-mono text-[11px] ink-3">
               <Box className="w-3 h-3" />
               {containers.filter((c) => c.state === 'running').length}/{containers.length}
             </span>
@@ -450,11 +512,13 @@ export const RightLiveRail: React.FC<RightLiveRailProps> = ({
                     className="flex items-center justify-between gap-2 px-3 py-2 hover:bg-white/[0.03] transition"
                   >
                     <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex items-center justify-between gap-1.5 text-[11px]">
+                      <div className="flex items-center justify-between gap-1.5 text-xs">
                         <span className="truncate font-medium ink-1">{c.name}</span>
-                        <span className="font-mono text-[10px] ink-3 shrink-0">{c.serverId}</span>
+                        <span className="font-mono text-[11px] ink-3 shrink-0">
+                          {privacy.redactHostName(c.serverId, c.serverId)}
+                        </span>
                       </div>
-                      <div className="flex items-center gap-2 text-[10px] font-mono ink-2">
+                      <div className="flex items-center gap-2 text-[11px] font-mono ink-2">
                         <div className="h-1 flex-1 overflow-hidden rounded-full bg-white/[0.08]">
                           <div
                             className="h-full rounded-full bg-zinc-300 transition-all duration-500"
@@ -465,7 +529,7 @@ export const RightLiveRail: React.FC<RightLiveRailProps> = ({
                           {c.cpuPercent !== null ? `${c.cpuPercent}%` : '—'}
                         </span>
                         <span className="shrink-0 ink-3 tabular-nums">
-                          {c.memoryUsedMb !== null ? `${c.memoryUsedMb}M` : ''}
+                          {c.memoryUsedMb !== null ? formatMemoryMb(c.memoryUsedMb) : ''}
                         </span>
                       </div>
                     </div>
@@ -492,11 +556,11 @@ export const RightLiveRail: React.FC<RightLiveRailProps> = ({
         {meshPeers.length > 0 && (
           <section className="space-y-2 pb-2">
             <div className="flex items-center justify-between px-0.5">
-              <span className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider ink-3">
+              <span className="inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider ink-3">
                 <Network className="w-3 h-3" />
                 Tailnet Mesh
               </span>
-              <span className="font-mono text-[10px] ink-3">
+              <span className="font-mono text-[11px] ink-3">
                 {meshPeers.filter((p) => p.online).length}/{meshPeers.length} online
               </span>
             </div>
@@ -504,12 +568,14 @@ export const RightLiveRail: React.FC<RightLiveRailProps> = ({
             <div className="liquid-glass-subtle rounded-2xl divide-y divide-white/[0.06] overflow-hidden">
               {meshPeers.map((peer) => {
                 const key = `ts-${peer.id}`;
+                const dispPeerIp = privacy.redactIp(peer.ip);
+                const dispPeerName = privacy.redactHostName(peer.id, peer.name);
                 return (
                   <button
                     key={key}
                     type="button"
-                    onClick={() => void copyText(key, peer.ip)}
-                    title={`Copy Tailscale IP ${peer.ip}`}
+                    onClick={() => void copyText(key, dispPeerIp)}
+                    title={`Copy Tailscale IP ${dispPeerIp}`}
                     className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left hover:bg-white/[0.03] transition cursor-pointer"
                   >
                     <div className="flex items-center gap-2 min-w-0">
@@ -519,8 +585,8 @@ export const RightLiveRail: React.FC<RightLiveRailProps> = ({
                         <span className="h-2.5 w-2.5 rounded-full bg-zinc-600 shrink-0" />
                       )}
                       <div className="min-w-0">
-                        <div className="truncate text-[11px] font-medium ink-1">{peer.name}</div>
-                        <div className="truncate font-mono text-[10px] ink-3">{peer.ip}</div>
+                        <div className="truncate text-xs font-medium ink-1">{dispPeerName}</div>
+                        <div className="truncate font-mono text-[11px] ink-3">{dispPeerIp}</div>
                       </div>
                     </div>
 
@@ -528,14 +594,16 @@ export const RightLiveRail: React.FC<RightLiveRailProps> = ({
                       {peer.linkMode && (
                         <span
                           className={`rounded-md px-1.5 py-0.5 font-mono text-[9.5px] border ${
-                            peer.linkMode === 'Direct'
-                              ? 'pill-ok'
-                              : peer.linkMode.startsWith('DERP')
-                                ? 'pill-warn'
-                                : 'surface-chip ink-3'
+                            !peer.online || peer.linkMode === 'Offline'
+                              ? 'surface-chip ink-3'
+                              : peer.linkMode === 'Self' || peer.linkMode === 'Direct'
+                                ? 'pill-ok'
+                                : peer.linkMode.startsWith('DERP')
+                                  ? 'pill-warn'
+                                  : 'surface-chip ink-2'
                           }`}
                         >
-                          {peer.linkMode}
+                          {privacy.redactText(peer.linkMode)}
                         </span>
                       )}
                       {copiedKey === key ? (

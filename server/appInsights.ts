@@ -6,6 +6,7 @@ import type {
   ContainerInfo,
   HostTelemetry,
 } from '../shared/types.js';
+import { probeHttpEndpoint } from './httpProbe.js';
 import { getSecretValue } from './secrets.js';
 
 function formatBytesGb(bytes: number): string {
@@ -18,20 +19,56 @@ async function fetchJsonWithTimeout<T>(
   url: string,
   headers: Record<string, string> = {},
   timeoutMs = 1900,
-): Promise<{ ok: boolean; status: number; data?: T }> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+): Promise<{ ok: boolean; status: number; errorReason?: string; data?: T }> {
+  const res = await probeHttpEndpoint(url, {
+    headers,
+    timeoutMs,
+    readBody: true,
+    allowSelfSignedFallback: true,
+  });
+  if (res.status === 0) {
+    return { ok: false, status: 0, errorReason: res.errorMessage || 'Network/parse error' };
+  }
+  if (res.status < 200 || res.status >= 300) {
+    return { ok: false, status: res.status, errorReason: `HTTP ${res.status}` };
+  }
   try {
-    const res = await fetch(url, { headers, signal: controller.signal });
-    clearTimeout(timer);
-    if (!res.ok) return { ok: false, status: res.status };
-    const data = (await res.json()) as T;
+    const data = JSON.parse(res.bodyText || '{}') as T;
     return { ok: true, status: res.status, data };
   } catch {
-    clearTimeout(timer);
-    return { ok: false, status: 0 };
+    return { ok: false, status: res.status, errorReason: 'Invalid JSON response' };
   }
 }
+
+async function fetchStatusWithTimeout(
+  url: string,
+  timeoutMs = 1900,
+): Promise<{ ok: boolean; status: number; errorReason?: string }> {
+  const res = await probeHttpEndpoint(url, {
+    timeoutMs,
+    readBody: false,
+    allowSelfSignedFallback: true,
+  });
+  if (res.status === 0) {
+    return { ok: false, status: 0, errorReason: res.errorMessage || 'Connection error' };
+  }
+  if (res.status >= 500) {
+    return { ok: false, status: res.status, errorReason: `HTTP ${res.status}` };
+  }
+  return {
+    ok: res.status < 400,
+    status: res.status,
+    errorReason: res.status >= 400 ? `HTTP ${res.status}` : undefined,
+  };
+}
+
+const KEY_REQUIRED_INSIGHTS = new Set([
+  'immich',
+  'radarr',
+  'sonarr',
+  'prowlarr',
+  'seerr',
+]);
 
 function resolveApiKey(app: AppConfig): string | undefined {
   if (app.insightConfig?.apiKey) return app.insightConfig.apiKey;
@@ -54,15 +91,24 @@ export async function collectSingleAppInsight(
   const kind = app.insightConfig?.type;
   const apiKey = resolveApiKey(app);
   const host = hosts[app.serverId];
+  let lastApiFailure: string | undefined;
 
   if (!kind) {
     const linked = app.containerName
       ? containers.find((c) => c.serverId === app.serverId && c.name === app.containerName)
       : undefined;
+    const health = appHealth[app.id];
+    const isOnline = health?.reachable === true;
     return {
       appId: app.id,
-      status: linked?.state === 'running' ? 'ok' : 'offline',
-      summary: linked ? `${linked.status}` : 'Service endpoint',
+      status: isOnline
+        ? 'ok'
+        : host && !host.online
+          ? 'offline'
+          : linked?.state === 'running'
+            ? 'degraded'
+            : 'offline',
+      summary: linked ? `${linked.status}` : health?.reason || 'Service endpoint',
       metrics: linked
         ? [
             { label: 'CPU', value: linked.cpuPercent !== null ? `${linked.cpuPercent}%` : '—' },
@@ -74,6 +120,52 @@ export async function collectSingleAppInsight(
   }
 
   try {
+    if (kind === 'dozzle') {
+      const probe = await fetchStatusWithTimeout(`${baseUrl}/healthcheck`);
+      const fallbackProbe = probe.ok ? probe : await fetchStatusWithTimeout(baseUrl);
+      if (fallbackProbe.ok || (fallbackProbe.status > 0 && fallbackProbe.status < 400)) {
+        const linkedHosts = containers.length > 0 ? new Set(containers.map((c) => c.serverId)).size : 1;
+        return {
+          appId: app.id,
+          status: 'ok',
+          summary: `Streaming ${containers.filter((c) => c.state === 'running').length} live containers`,
+          metrics: [
+            { label: 'Streams', value: String(containers.filter((c) => c.state === 'running').length) },
+            { label: 'Hosts', value: String(linkedHosts) },
+          ],
+          updatedAt: now,
+        };
+      }
+      lastApiFailure = fallbackProbe.errorReason;
+    }
+
+    if (kind === 'vaultwarden') {
+      const alive = await fetchStatusWithTimeout(`${baseUrl}/alive`);
+      if (alive.ok) {
+        return {
+          appId: app.id,
+          status: 'ok',
+          summary: 'Vault alive & encrypted',
+          metrics: [{ label: 'Status', value: 'Healthy' }],
+          updatedAt: now,
+        };
+      }
+      lastApiFailure = alive.errorReason;
+    }
+
+    if (kind === 'n8n') {
+      const healthz = await fetchJsonWithTimeout<{ status?: string }>(`${baseUrl}/healthz`);
+      if (healthz.ok) {
+        return {
+          appId: app.id,
+          status: 'ok',
+          summary: `Workflow engine ${healthz.data?.status || 'ok'}`,
+          metrics: [{ label: 'Engine', value: healthz.data?.status || 'OK' }],
+          updatedAt: now,
+        };
+      }
+      lastApiFailure = healthz.errorReason;
+    }
     if (kind === 'immich') {
       const nfsDisk = host?.disks?.find((d) => d.mountpoint.includes('immich') || d.isNetworkMount);
       if (apiKey) {
@@ -321,6 +413,7 @@ export async function collectSingleAppInsight(
           updatedAt: now,
         };
       }
+      lastApiFailure = items.errorReason;
     }
 
     if (kind === 'beszel') {
@@ -338,9 +431,11 @@ export async function collectSingleAppInsight(
           if (authRes.ok) {
             const authData = (await authRes.json()) as { token?: string };
             if (authData.token) tokenHeader = { Authorization: authData.token };
+          } else {
+            lastApiFailure = `HTTP ${authRes.status} on Beszel auth`;
           }
         } catch {
-          // ignore
+          lastApiFailure = 'Beszel auth request failed';
         }
       }
       const sys = await fetchJsonWithTimeout<{ totalItems?: number; items?: Array<{ status?: string }> }>(
@@ -357,6 +452,31 @@ export async function collectSingleAppInsight(
           metrics: [{ label: 'Systems', value: `${up}/${total}` }],
           updatedAt: now,
         };
+      }
+      if (!sys.ok) {
+        if (!email && (sys.status === 401 || sys.status === 403)) {
+          return {
+            appId: app.id,
+            status: 'auth-needed',
+            summary: 'Set BESZEL_EMAIL/PASSWORD for hub metrics',
+            metrics: [],
+            updatedAt: now,
+          };
+        }
+        lastApiFailure = sys.status === 401 || sys.status === 403
+          ? `Beszel auth error (HTTP ${sys.status})`
+          : sys.errorReason;
+      } else if (total === 0) {
+        if (!email) {
+          return {
+            appId: app.id,
+            status: 'auth-needed',
+            summary: 'Set BESZEL_EMAIL/PASSWORD for hub metrics',
+            metrics: [],
+            updatedAt: now,
+          };
+        }
+        lastApiFailure = '0 systems reported';
       }
     }
 
@@ -424,6 +544,24 @@ export async function collectSingleAppInsight(
           updatedAt: now,
         };
       }
+      if (!(user && pass) && (info.status === 401 || info.status === 403)) {
+        const linked = app.containerName
+          ? containers.find((c) => c.serverId === app.serverId && c.name === app.containerName)
+          : undefined;
+        return {
+          appId: app.id,
+          status: 'auth-needed',
+          summary: 'Set QBIT_USERNAME/PASSWORD for live speeds',
+          metrics: linked
+            ? [
+                { label: 'CPU', value: linked.cpuPercent !== null ? `${linked.cpuPercent}%` : '—' },
+                { label: 'RAM', value: linked.memoryUsedMb !== null ? `${linked.memoryUsedMb} MiB` : '—' },
+              ]
+            : [],
+          updatedAt: now,
+        };
+      }
+      lastApiFailure = info.errorReason;
     }
   } catch {
     // Fall through to container fallback
@@ -432,12 +570,27 @@ export async function collectSingleAppInsight(
   const linked = app.containerName
     ? containers.find((c) => c.serverId === app.serverId && c.name === app.containerName)
     : undefined;
+  const needsKey = KEY_REQUIRED_INSIGHTS.has(kind);
+  const missingKey = needsKey && !apiKey;
+  const status: AppInsight['status'] =
+    host && !host.online
+      ? 'offline'
+      : missingKey
+        ? 'auth-needed'
+        : 'degraded';
+
+  const summary = missingKey
+    ? 'API token missing · Set API key for inner telemetry'
+    : lastApiFailure
+      ? `Awaiting telemetry (${lastApiFailure})`
+      : linked
+        ? `${linked.status} · Awaiting telemetry response`
+        : 'Awaiting telemetry response';
+
   return {
     appId: app.id,
-    status: linked?.state === 'running' ? (apiKey ? 'ok' : 'auth-needed') : 'offline',
-    summary: linked
-      ? `${linked.status}${apiKey ? '' : ' · Add API key for inner stats'}`
-      : 'Waiting for response',
+    status,
+    summary,
     metrics: linked
       ? [
           { label: 'CPU', value: linked.cpuPercent !== null ? `${linked.cpuPercent}%` : '—' },

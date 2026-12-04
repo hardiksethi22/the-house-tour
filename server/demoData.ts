@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { buildAutoDiscoveredApps } from '../shared/autoApps.js';
 import type {
   AppHealthStatus,
   AppInsight,
@@ -88,8 +89,14 @@ function buildDemoContainersForServer(server: ServerConfig, config: HomelabConfi
     }
   }
 
+  if (!seen.has('the-house-tour') && config.servers[0]?.id === server.id) {
+    list.push({ name: 'the-house-tour', image: 'ghcr.io/demo-org/the-house-tour:latest', project: 'monitoring', ports: ['3000:3000/tcp'], cpu: 0.22, memMb: 54, health: 'healthy' });
+  }
   if (!seen.has('beszel-agent')) {
     list.push({ name: 'beszel-agent', image: 'henrygd/beszel-agent:latest', project: 'monitoring', ports: [], cpu: 0.04, memMb: 18, health: 'healthy' });
+  }
+  if (!seen.has('adguardhome') && config.servers[0]?.id === server.id) {
+    list.push({ name: 'adguardhome', image: 'adguard/adguardhome:latest', project: 'network', ports: ['8083:80/tcp', '53/udp'], cpu: 0.14, memMb: 72, health: 'healthy' });
   }
 
   return list;
@@ -329,13 +336,16 @@ export function buildDemoOverview(config: HomelabConfig): OverviewPayload {
       memoryUsedGb: memUsed,
       memoryTotalGb: totalMem,
       memoryPercent: Math.round((memUsed / totalMem) * 100),
+      ...(idx === 1 ? { swapUsedGb: 0.65, swapTotalGb: 4 } : {}),
       diskUsedGb: primaryDisk?.usedGb,
       diskTotalGb: primaryDisk?.totalGb,
       diskPercent: primaryDisk?.usedPercent,
       disks,
       ...(isMobile
         ? { batteryPercent: 86, batteryStatus: 'CHARGING', temperatureC: 33.4 }
-        : { temperatureC: idx === 1 ? 46.2 : 39.8 }),
+        : idx === 1
+          ? { batteryPercent: 100, batteryStatus: 'Full', temperatureC: 46.2 }
+          : { temperatureC: 39.8 }),
       containersRunning: templates.length,
       containersTotal: templates.length,
     };
@@ -344,12 +354,30 @@ export function buildDemoOverview(config: HomelabConfig): OverviewPayload {
   config.apps.forEach((app, i) => {
     appHealth[app.id] = {
       appId: app.id,
+      state: 'healthy',
       reachable: true,
       statusCode: 200,
       latencyMs: 6 + ((i * 7) % 29),
+      reason: 'HTTP 200',
       checkedAt: now,
     };
     appInsights[app.id] = buildDemoInsight(app.id, now, config);
+  });
+
+  const discoveredApps = buildAutoDiscoveredApps(config.apps, containers, config.servers, {
+    selfPort: Number(process.env.PORT) || 3000,
+  });
+
+  discoveredApps.forEach((app, i) => {
+    appHealth[app.id] = {
+      appId: app.id,
+      state: 'healthy',
+      reachable: true,
+      statusCode: 200,
+      latencyMs: 9 + ((i * 5) % 19),
+      reason: 'HTTP 200 (auto-discovered)',
+      checkedAt: now,
+    };
   });
 
   const tailscalePeers: TailscaleLivePeer[] = (config.tailscale?.peers || []).map((p, idx) => ({
@@ -368,6 +396,7 @@ export function buildDemoOverview(config: HomelabConfig): OverviewPayload {
     timestamp: now,
     hosts,
     containers,
+    discoveredApps,
     appHealth,
     appInsights,
     tailscalePeers,
@@ -448,6 +477,7 @@ function buildDemoTree(config: HomelabConfig, server: ServerConfig): {
       `2026-12-03T18:10:00Z ${server.hostname} backup[891]: Snapshot sync verified cleanly`,
     ].join('\n'),
     [`${homePath}/.bashrc`]: `# ${server.name} shell profile\nexport EDITOR=vim\nalias ll='ls -la'\n`,
+    [`${homePath}/.env`]: `# Sample environment file\nDEMO_API_TOKEN=example-redacted-token\n`,
     [`${homePath}/README.md`]: `# ${server.name}\n\n- Role: ${server.role}\n- Hostname: ${server.hostname}\n- Tailscale IP: ${server.tailscaleIp}\n- OS: ${server.os} (${server.arch})\n`,
   };
 

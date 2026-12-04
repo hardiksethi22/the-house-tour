@@ -1,13 +1,13 @@
-# Generic open-source template for sethihomelab
-# Copy this file to config/homelab.yaml and customize with your servers, apps, and flows.
-# Tip: Set demoMode: true (or HOMELAB_DEMO=true) to preview with simulated live telemetry & terminal.
+# Generic open-source template for The House Tour
+# Copy this file to config/config.yaml (or config/homelab.yaml) and customize with your nodes, services, and flows.
+# Tip: Set demoMode: true (or DEMO_MODE=true) to preview with simulated live telemetry & terminal.
 
 demoMode: true
 pollIntervalMs: 8000
 
 brand:
-  name: sethihomelab
-  subtitle: Studio Mesh Control
+  name: Homelab Control
+  subtitle: Open-Source Mesh Dashboard
   defaultBackdrop: graphite
   showMascots: true
 
@@ -40,7 +40,7 @@ servers:
     ssh:
       host: 100.64.0.10
       port: 22
-      username: ubuntu
+      username: ops
       privateKeyPath: ~/.ssh/id_ed25519
       enabled: true
     metricsMode: local-linux
@@ -48,7 +48,8 @@ servers:
       dozzleUrl: http://100.64.0.10:8888
       beszelUrl: http://100.64.0.10:8090
       portainerUrl: https://100.64.0.10:9443
-      casaosUrl: http://100.64.0.10:8088
+      consoleUrl: http://100.64.0.10:8088
+      consoleLabel: CasaOS
 
   - id: home-node
     name: home-vault
@@ -79,7 +80,8 @@ servers:
     externalLinks:
       dozzleUrl: http://100.64.0.10:8888
       beszelUrl: http://100.64.0.10:8090
-      casaosUrl: http://100.64.0.20:80
+      consoleUrl: http://100.64.0.20:80
+      consoleLabel: Cockpit
 
   - id: edge-node
     name: pocket-node

@@ -13,6 +13,7 @@ import {
   Globe,
   HardDrive,
   HeartPulse,
+  LayoutGrid,
   Lock,
   RefreshCw,
   ScrollText,
@@ -50,6 +51,7 @@ const ICON_MAP: Record<string, React.ComponentType<{ className?: string }>> = {
   shield: Shield,
   cpu: Cpu,
   'hard-drive': HardDrive,
+  'layout-grid': LayoutGrid,
   smartphone: Smartphone,
   server: Server,
 };

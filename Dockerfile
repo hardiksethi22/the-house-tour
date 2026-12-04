@@ -24,7 +24,12 @@ COPY package.json package-lock.json* ./
 RUN npm ci --omit=dev --no-audit --no-fund || npm install --omit=dev --no-audit --no-fund
 
 COPY --from=builder /app/dist ./dist
+COPY config/config.example.yaml ./config/config.example.yaml
 COPY config/homelab.example.yaml ./config/homelab.example.yaml
+
+RUN mkdir -p /app/data /app/config && chown -R node:node /app
+
+USER node
 
 EXPOSE 3000
 

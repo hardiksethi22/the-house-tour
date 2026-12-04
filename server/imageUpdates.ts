@@ -19,7 +19,7 @@ export function parseImageRef(image: string): ParsedImageRef | null {
 
   const parts = namePart.split('/');
   let registry = 'registry-1.docker.io';
-  let repo = namePart;
+  let repo: string;
 
   if (parts.length === 1) {
     repo = `library/${parts[0]}`;
@@ -256,7 +256,7 @@ async function fetchWudUpdates(wudUrl?: string, force = false): Promise<Map<stri
 
     const res = await fetch(`${wudUrl.replace(/\/$/, '')}/api/containers`, {
       headers,
-      signal: AbortSignal.timeout(2500),
+      signal: AbortSignal.timeout(1200),
     });
     if (!res.ok) return map;
 
@@ -297,6 +297,7 @@ export async function enrichContainersWithUpdates(
   containers: ContainerInfo[],
   wudUrl?: string,
   forceRefresh = false,
+  options: { backgroundRegistry?: boolean } = {},
 ): Promise<ContainerInfo[]> {
   const wudMap = await fetchWudUpdates(wudUrl, forceRefresh);
   const nowMs = Date.now();
@@ -311,14 +312,21 @@ export async function enrichContainersWithUpdates(
     }
   }
 
-  await Promise.all(
-    Array.from(uniqueKeys.entries()).map(async ([key, ref]) => {
-      const cached = updateCache.get(key);
-      if (!forceRefresh && cached && cached.expiresAt > nowMs) return;
-      const result = await checkSingleRegistryImage(ref.image, ref.digest);
-      updateCache.set(key, { expiresAt: nowMs + CACHE_TTL_MS, result });
-    }),
-  );
+  const refreshMissingRegistry = () =>
+    Promise.all(
+      Array.from(uniqueKeys.entries()).map(async ([key, ref]) => {
+        const cached = updateCache.get(key);
+        if (!forceRefresh && cached && cached.expiresAt > nowMs) return;
+        const result = await checkSingleRegistryImage(ref.image, ref.digest);
+        updateCache.set(key, { expiresAt: Date.now() + CACHE_TTL_MS, result });
+      }),
+    );
+
+  if (options.backgroundRegistry && !forceRefresh) {
+    void refreshMissingRegistry();
+  } else {
+    await refreshMissingRegistry();
+  }
 
   return containers.map((c) => {
     const fromWud = wudMap.get(c.name);

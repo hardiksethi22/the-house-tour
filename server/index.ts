@@ -3,11 +3,27 @@ import http from 'node:http';
 import path from 'node:path';
 import express, { type Express } from 'express';
 import type { HomelabConfig } from '../shared/types.js';
+import {
+  createSessionToken,
+  evaluateRequestAuth,
+  getAdminPasswordHash,
+  getAuthMode,
+  isReadOnlyMode,
+  SESSION_COOKIE_NAME,
+  verifyPasswordHash,
+} from './auth.js';
 import { createDockerClient, TelemetryService } from './collectors.js';
 import { loadHomelabConfig, sanitizeConfig } from './config.js';
-import { buildDemoLogs } from './demoData.js';
+import { buildDemoLogs, buildDemoOverview } from './demoData.js';
 import { DockerStreamDemuxer } from './dockerDemux.js';
-import { downloadServerFile, listServerFiles, readServerFile } from './files.js';
+import {
+  downloadServerFile,
+  listServerFiles,
+  MAX_UPLOAD_BYTES,
+  readServerFile,
+  uploadServerFile,
+  validateUploadFilename,
+} from './files.js';
 import { getConfiguredSecretKeys, saveSecrets } from './secrets.js';
 import { execSshCommand } from './sshClient.js';
 import { attachWebSockets, CONTAINER_NAME_RE, verifyTerminalPin } from './wsHandlers.js';
@@ -24,13 +40,82 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
   const app = express();
   app.use(express.json());
 
+  const isReqDemo = (req: express.Request): boolean =>
+    telemetry.isDemoMode() || req.query.demo === '1' || req.query.demo === 'true';
+
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, service: 'sethihomelab', demoMode: telemetry.isDemoMode() });
+    res.json({
+      ok: true,
+      service: 'homelab-dashboard',
+      demoMode: telemetry.isDemoMode(),
+      readOnly: isReadOnlyMode(),
+      authMode: getAuthMode(),
+    });
   });
 
-  app.get('/api/config', (_req, res) => {
-    const pinRequired = Boolean(process.env.HOMELAB_TERMINAL_PIN);
-    res.json(sanitizeConfig(config, pinRequired, telemetry.isDemoMode()));
+  app.get('/api/auth/status', (req, res) => {
+    const auth = evaluateRequestAuth(req);
+    res.json({
+      authenticated: auth.authenticated,
+      authMode: getAuthMode(),
+      readOnly: isReadOnlyMode(),
+      user: auth.user,
+    });
+  });
+
+  app.post('/api/auth/login', (req, res) => {
+    const storedHash = getAdminPasswordHash();
+    if (!storedHash) {
+      res.status(400).json({ error: 'Password authentication is not configured' });
+      return;
+    }
+    const { password } = req.body as { password?: string };
+    if (!password || !verifyPasswordHash(password, storedHash)) {
+      res.status(401).json({ error: 'Invalid password' });
+      return;
+    }
+    const token = createSessionToken('admin');
+    const isSecure = req.secure || req.get('x-forwarded-proto') === 'https';
+    res.setHeader(
+      'Set-Cookie',
+      `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=86400${isSecure ? '; Secure' : ''}`,
+    );
+    res.json({ ok: true, user: 'admin' });
+  });
+
+  app.post('/api/auth/logout', (_req, res) => {
+    res.setHeader(
+      'Set-Cookie',
+      `${SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`,
+    );
+    res.json({ ok: true });
+  });
+
+  // Protect all remaining /api endpoints when proxy or password auth is active
+  app.use('/api', (req, res, next) => {
+    if (req.path === '/health' || req.path.startsWith('/auth/')) {
+      next();
+      return;
+    }
+    const auth = evaluateRequestAuth(req);
+    if (!auth.authenticated) {
+      res.status(401).json({ error: auth.reason || 'Unauthorized', authMode: auth.mode });
+      return;
+    }
+    next();
+  });
+
+  app.get('/api/config', (req, res) => {
+    const auth = evaluateRequestAuth(req);
+    const readOnly = isReadOnlyMode();
+    const pinRequired = !readOnly && Boolean(process.env.HOMELAB_TERMINAL_PIN);
+    res.json(
+      sanitizeConfig(config, pinRequired, isReqDemo(req), {
+        readOnly,
+        authMode: getAuthMode(),
+        trustedUser: auth.user,
+      }),
+    );
   });
 
   app.post('/api/mode', (req, res) => {
@@ -63,6 +148,13 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
       res.write(`data: ${JSON.stringify(payload)}\n\n`);
     };
 
+    if (!telemetry.isDemoMode() && isReqDemo(req)) {
+      sendSnapshot(buildDemoOverview(config));
+      const demoTimer = setInterval(() => sendSnapshot(buildDemoOverview(config)), 4000);
+      req.on('close', () => clearInterval(demoTimer));
+      return;
+    }
+
     void telemetry.getOverview().then(sendSnapshot).catch(() => {});
     const unsub = telemetry.subscribe(sendSnapshot);
     const keepAlive = setInterval(() => res.write(': keepalive\n\n'), 15000);
@@ -79,6 +171,10 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
   });
 
   app.post('/api/secrets', async (req, res) => {
+    if (isReadOnlyMode()) {
+      res.status(403).json({ error: 'Mutations disabled in READ_ONLY mode' });
+      return;
+    }
     try {
       const body = req.body as Record<string, string>;
       saveSecrets(body || {});
@@ -91,6 +187,10 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
 
   app.get('/api/overview', async (req, res) => {
     try {
+      if (!telemetry.isDemoMode() && isReqDemo(req)) {
+        res.json(buildDemoOverview(config));
+        return;
+      }
       const refresh = req.query.refresh === '1';
       const data = await telemetry.getOverview(refresh);
       res.json(data);
@@ -118,7 +218,7 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
       return;
     }
 
-    if (telemetry.isDemoMode()) {
+    if (isReqDemo(req)) {
       res.json({ lines: buildDemoLogs(container, serverId), source: 'demo' });
       return;
     }
@@ -182,7 +282,7 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
       return;
     }
     try {
-      const payload = await listServerFiles(config, server, rawPath, telemetry.isDemoMode());
+      const payload = await listServerFiles(config, server, rawPath, isReqDemo(req));
       res.json(payload);
     } catch (err) {
       res.status(502).json({ error: err instanceof Error ? err.message : String(err) });
@@ -199,7 +299,7 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
       return;
     }
     try {
-      const payload = await readServerFile(config, server, rawPath, telemetry.isDemoMode());
+      const payload = await readServerFile(config, server, rawPath, isReqDemo(req));
       res.json(payload);
     } catch (err) {
       res.status(502).json({ error: err instanceof Error ? err.message : String(err) });
@@ -217,7 +317,7 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
       return;
     }
     try {
-      const file = await downloadServerFile(config, server, rawPath, telemetry.isDemoMode());
+      const file = await downloadServerFile(config, server, rawPath, isReqDemo(req));
       const safeName = file.name.replace(/["\r\n]/g, '_');
       res.setHeader('Content-Type', file.mimeType);
       res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -231,14 +331,74 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
     }
   });
 
+  app.post(
+    '/api/files/upload',
+    express.raw({ type: () => true, limit: MAX_UPLOAD_BYTES + 1024 }),
+    async (req, res) => {
+      if (isReadOnlyMode()) {
+        res.status(403).json({ error: 'File uploads disabled in READ_ONLY mode' });
+        return;
+      }
+      if (!requireFilePin(req, res)) return;
+      if (isReqDemo(req)) {
+        res.status(403).json({ error: 'File uploads are disabled in Demo Mode' });
+        return;
+      }
+
+      const serverId = typeof req.query.serverId === 'string' ? req.query.serverId : '';
+      const rawDir = typeof req.query.path === 'string' ? req.query.path : '~';
+      const rawFilename = typeof req.query.filename === 'string' ? req.query.filename : '';
+      const server = config.servers.find((s) => s.id === serverId);
+
+      if (!server || !rawFilename.trim()) {
+        res.status(400).json({ error: 'serverId and filename are required' });
+        return;
+      }
+
+      let safeName: string;
+      try {
+        safeName = validateUploadFilename(rawFilename);
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid filename' });
+        return;
+      }
+
+      const data = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      if (data.length > MAX_UPLOAD_BYTES) {
+        res.status(413).json({
+          error: `File exceeds ${Math.round(MAX_UPLOAD_BYTES / (1024 * 1024))} MB upload limit`,
+        });
+        return;
+      }
+
+      try {
+        const result = await uploadServerFile(config, server, rawDir, safeName, data, false);
+        res.status(201).json({ ok: true, ...result });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const status = msg.toLowerCase().includes('invalid') ? 400 : 502;
+        res.status(status).json({ error: msg });
+      }
+    },
+  );
+
   const clientDist = path.resolve(process.cwd(), 'dist/client');
   if (fs.existsSync(clientDist)) {
-    app.use(express.static(clientDist));
+    app.use(
+      express.static(clientDist, {
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('index.html')) {
+            res.setHeader('Cache-Control', 'no-store');
+          }
+        },
+      }),
+    );
     app.get('/{*splat}', (req, res, next) => {
       if (req.path.startsWith('/api') || req.path.startsWith('/ws')) {
         next();
         return;
       }
+      res.setHeader('Cache-Control', 'no-store');
       res.sendFile(path.join(clientDist, 'index.html'));
     });
   }
@@ -246,10 +406,37 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
   return { app, telemetry, config };
 }
 
+function loadDotEnvIfPresent(envPath = path.resolve(process.cwd(), '.env')): void {
+  if (!fs.existsSync(envPath)) return;
+  try {
+    const raw = fs.readFileSync(envPath, 'utf8');
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const eq = trimmed.indexOf('=');
+      if (eq <= 0) continue;
+      const key = trimmed.slice(0, eq).trim();
+      let val = trimmed.slice(eq + 1).trim();
+      if (
+        (val.startsWith('"') && val.endsWith('"')) ||
+        (val.startsWith("'") && val.endsWith("'"))
+      ) {
+        val = val.slice(1, -1);
+      }
+      if (key && process.env[key] === undefined) {
+        process.env[key] = val;
+      }
+    }
+  } catch {
+    // Ignore unreadable .env
+  }
+}
+
 const isMain =
   process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname);
 
 if (isMain) {
+  loadDotEnvIfPresent();
   const loaded = loadHomelabConfig();
   const { app, telemetry, config } = createAppRuntime(loaded);
   const port = Number(process.env.PORT) || 3000;
@@ -260,7 +447,7 @@ if (isMain) {
 
   server.listen(port, '0.0.0.0', () => {
     console.log(
-      `[sethihomelab] listening on http://0.0.0.0:${port} (config: ${loaded.configPath}, mode: ${telemetry.isDemoMode() ? 'demo' : 'live'})`,
+      `[homelab-dashboard] listening on http://0.0.0.0:${port} (config: ${loaded.configPath}, mode: ${telemetry.isDemoMode() ? 'demo' : 'live'}, readOnly: ${isReadOnlyMode()}, auth: ${getAuthMode()})`,
     );
   });
 

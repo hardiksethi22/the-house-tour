@@ -2,6 +2,8 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUpCircle,
+  Battery,
+  BatteryCharging,
   Box,
   Check,
   CheckCircle2,
@@ -10,22 +12,29 @@ import {
   ExternalLink,
   FolderOpen,
   HardDrive,
-  LayoutGrid,
   Network,
   RefreshCw,
   ScrollText,
   Search,
   Server,
   Terminal,
+  Thermometer,
 } from 'lucide-react';
-import type { ContainerInfo, HostTelemetry, SanitizedServerConfig } from '../../../shared/types';
+import { isContainerMappedToApp } from '../../../shared/autoApps';
+import type { AppConfig, ContainerInfo, HostTelemetry, SanitizedServerConfig } from '../../../shared/types';
+import { AppIcon } from './AppIcon';
+import { DetailSideCard } from './DetailSideCard';
+import { formatMemoryMb } from '../utils/format';
+import { usePrivacy } from '../utils/privacy';
 
 interface ServersAndDisksProps {
   servers: SanitizedServerConfig[];
   hosts: Record<string, HostTelemetry>;
   containers: ContainerInfo[];
+  apps?: AppConfig[];
   selectedHostFilter: string | null;
   activeTab: 'nodes' | 'containers';
+  readOnly?: boolean;
   dozzleUrl?: string;
   wudUrl?: string;
   onChangeTab: (tab: 'nodes' | 'containers') => void;
@@ -40,8 +49,10 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
   servers,
   hosts,
   containers,
+  apps = [],
   selectedHostFilter,
   activeTab,
+  readOnly = false,
   dozzleUrl,
   wudUrl,
   onChangeTab,
@@ -51,10 +62,14 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
   onBrowseFiles,
   onCheckUpdates,
 }) => {
+  const privacy = usePrivacy();
   const [query, setQuery] = useState('');
   const [onlyUpgrades, setOnlyUpgrades] = useState(false);
+  const [hideAppLinked, setHideAppLinked] = useState(false);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [inspectServerId, setInspectServerId] = useState<string | null>(null);
+  const [inspectContainer, setInspectContainer] = useState<ContainerInfo | null>(null);
 
   const upgradeableContainers = useMemo(
     () =>
@@ -71,6 +86,7 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
     return containers.filter((c) => {
       if (selectedHostFilter && c.serverId !== selectedHostFilter) return false;
       if (onlyUpgrades && c.imageUpdate?.status !== 'update-available') return false;
+      if (hideAppLinked && isContainerMappedToApp(c, apps)) return false;
       if (
         q &&
         !c.name.toLowerCase().includes(q) &&
@@ -81,7 +97,22 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
       }
       return true;
     });
-  }, [containers, selectedHostFilter, onlyUpgrades, query]);
+  }, [containers, apps, selectedHostFilter, onlyUpgrades, hideAppLinked, query]);
+
+  const stackGroups = useMemo(() => {
+    const groups = new Map<string, { id: string; stack: string; serverId: string; items: ContainerInfo[] }>();
+    for (const c of filteredContainers) {
+      const stack = c.project || 'standalone';
+      const key = `${c.serverId}:${stack}`;
+      const existing = groups.get(key);
+      if (existing) {
+        existing.items.push(c);
+      } else {
+        groups.set(key, { id: key, stack, serverId: c.serverId, items: [c] });
+      }
+    }
+    return Array.from(groups.values());
+  }, [filteredContainers]);
 
   const handleCheckUpdates = async () => {
     setCheckingUpdates(true);
@@ -152,7 +183,43 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
           {servers.map((srv) => {
             const telemetry = hosts[srv.id];
             const disks = telemetry?.disks || [];
+            const localDisks = disks.filter((d) => !d.isNetworkMount);
+            const totalLocalCap = localDisks.reduce((acc, d) => acc + d.totalGb, 0);
+            const totalLocalUsed = localDisks.reduce((acc, d) => acc + d.usedGb, 0);
+            const storagePercent =
+              totalLocalCap > 0 ? Math.round((totalLocalUsed / totalLocalCap) * 100) : telemetry?.diskPercent;
+            const smartSummary =
+              localDisks.find((d) => d.smartStatus === 'FAILED')?.smartStatus ||
+              localDisks.find((d) => d.smartStatus === 'PASSED')?.smartStatus;
+            const tailnetUp = Boolean(telemetry?.tailnetOnline);
+            const probeUnavailable = Boolean(
+              telemetry?.error && telemetry.memoryUsedGb === 0 && !telemetry.loadAvg,
+            );
+            const hasLiveHostMetrics = Boolean(telemetry?.online && !probeUnavailable);
             const isFiltered = selectedHostFilter === srv.id;
+
+            const cpuBarColor =
+              (telemetry?.cpuPercent ?? 0) >= 85
+                ? 'bg-rose-400'
+                : (telemetry?.cpuPercent ?? 0) >= 65
+                  ? 'bg-amber-400'
+                  : 'bg-sky-400';
+
+            const memBarColor =
+              (telemetry?.memoryPercent ?? 0) >= 88
+                ? 'bg-rose-400'
+                : (telemetry?.memoryPercent ?? 0) >= 75
+                  ? 'bg-amber-400'
+                  : 'bg-emerald-400';
+
+            const tempTone =
+              telemetry?.temperatureC === undefined
+                ? 'ink-2'
+                : telemetry.temperatureC >= 80
+                  ? 'text-rose-400'
+                  : telemetry.temperatureC >= 65
+                    ? 'text-amber-300'
+                    : 'text-emerald-300';
 
             return (
               <div
@@ -162,49 +229,69 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                   isFiltered ? 'ring-1 ring-white/45 border-white/35' : 'hover:border-white/20'
                 }`}
               >
-                {/* Host Storage Header */}
+                {/* Host Storage & Health Header */}
                 <div className="flex flex-wrap items-center justify-between gap-2.5">
-                  <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2 min-w-0">
                     <span
-                      title={telemetry?.online ? 'Online' : 'Offline'}
+                      title={
+                        hasLiveHostMetrics
+                          ? 'Online'
+                          : telemetry?.online && probeUnavailable
+                            ? telemetry?.error || 'Host probe unavailable'
+                            : tailnetUp
+                              ? 'Tailnet online · SSH unavailable'
+                              : 'Offline'
+                      }
                       className={`h-2 w-2 rounded-full shrink-0 ${
-                        telemetry?.online ? 'bg-emerald-400' : 'bg-rose-400'
+                        hasLiveHostMetrics
+                          ? 'bg-emerald-400'
+                          : telemetry?.online || tailnetUp
+                            ? 'bg-amber-400 animate-pulse'
+                            : 'bg-rose-400'
                       }`}
                     />
                     <Server className="w-4 h-4 ink-2 shrink-0" />
-                    <span className="text-sm font-semibold ink-1">{srv.name}</span>
+                    <span className="text-sm font-semibold ink-1">
+                      {privacy.redactHostName(srv.id, srv.name)}
+                    </span>
                     <span
                       className="surface-chip rounded-lg px-2 py-0.5 font-mono text-[11px] ink-2"
-                      title={srv.hostname}
+                      title={privacy.redactHostName(srv.id, srv.hostname)}
                     >
-                      {srv.tailscaleIp}
+                      {privacy.redactIp(srv.tailscaleIp)}
                     </span>
-                    <span
-                      className="hidden sm:inline-flex items-center gap-1 text-[11px] ink-3"
-                      title={`${srv.os} · ${srv.arch}`}
-                    >
-                      <Cpu className="w-3 h-3" />
-                      {srv.specs.cpuModel} ({srv.specs.cores}C · {srv.specs.memoryGb}G)
+                    <span className="hidden sm:inline text-[11px] ink-3 truncate">
+                      {srv.os} · {srv.arch}
                     </span>
-                    {telemetry?.loadAvg && (
-                      <span className="hidden md:inline font-mono text-[10.5px] ink-3" title="1m / 5m / 15m load average">
-                        load {telemetry.loadAvg[0]}
+                    {telemetry?.batteryPercent !== undefined && (
+                      <span
+                        title={`Battery: ${telemetry.batteryPercent}% (${telemetry.batteryStatus || 'Status'})`}
+                        className="pill-ok inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10.5px]"
+                      >
+                        {telemetry.batteryStatus?.toLowerCase().includes('discharg') ? (
+                          <Battery className="w-3 h-3" />
+                        ) : (
+                          <BatteryCharging className="w-3 h-3" />
+                        )}
+                        {telemetry.batteryPercent}%{telemetry.batteryStatus ? ` · ${telemetry.batteryStatus}` : ''}
                       </span>
                     )}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                    {srv.externalLinks?.casaosUrl && (
+                    {(srv.externalLinks?.consoleUrl || srv.externalLinks?.casaosUrl) && (
                       <a
-                        href={srv.externalLinks.casaosUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        onClick={(e) => e.stopPropagation()}
+                        {...privacy.linkProps(
+                          srv.externalLinks.consoleUrl || srv.externalLinks.casaosUrl,
+                          (e) => e.stopPropagation(),
+                        )}
                         className="badge-sky inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium hover:brightness-110 transition"
-                        title={`Open CasaOS on ${srv.name}`}
+                        title={`Open ${
+                          srv.externalLinks.consoleLabel || (srv.externalLinks.casaosUrl ? 'CasaOS' : 'Console')
+                        } on ${privacy.redactHostName(srv.id, srv.name)}`}
                       >
-                        <LayoutGrid className="w-3 h-3" />
-                        CasaOS
+                        <AppIcon name={srv.externalLinks.consoleIcon || 'layout-grid'} className="w-3 h-3" />
+                        {srv.externalLinks.consoleLabel || (srv.externalLinks.casaosUrl ? 'CasaOS' : 'Console')}
                         <ExternalLink className="w-2.5 h-2.5 opacity-75" />
                       </a>
                     )}
@@ -219,7 +306,7 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                     >
                       <FolderOpen className="w-3 h-3 ink-2" /> Files
                     </button>
-                    {srv.sshEnabled && (
+                    {srv.sshEnabled && !readOnly && (
                       <button
                         type="button"
                         onClick={(e) => {
@@ -227,13 +314,125 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                           onOpenTerminal(srv);
                         }}
                         className="liquid-pill inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium cursor-pointer"
-                        title={`SSH into ${srv.name}`}
+                        title={`SSH into ${privacy.redactHostName(srv.id, srv.name)}`}
                       >
                         <Terminal className="w-3 h-3 ink-2" /> SSH
                       </button>
                     )}
                   </div>
                 </div>
+
+                {/* Clean 4-Metric Telemetry Strip (readable sizing; click card for full specs) */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  <div className="surface-chip rounded-xl px-3 py-2.5 space-y-1">
+                    <div className="flex items-center justify-between text-xs ink-3">
+                      <span className="inline-flex items-center gap-1 font-medium">
+                        <Cpu className="w-3.5 h-3.5" /> Compute
+                      </span>
+                      <span className="font-mono">{srv.specs.cores}C</span>
+                    </div>
+                    <div className="font-mono text-sm font-semibold ink-1 tabular-nums">
+                      {hasLiveHostMetrics && telemetry ? `${telemetry.cpuPercent}%` : '—'}
+                    </div>
+                    <div className="h-1 w-full overflow-hidden rounded-full bg-white/[0.06]">
+                      <div
+                        className={`h-full rounded-full ${cpuBarColor} transition-all duration-500`}
+                        style={{
+                          width: `${hasLiveHostMetrics && telemetry ? Math.min(100, telemetry.cpuPercent) : 0}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="surface-chip rounded-xl px-3 py-2.5 space-y-1">
+                    <div className="flex items-center justify-between text-xs ink-3">
+                      <span className="font-medium">Memory</span>
+                      <span className="font-mono tabular-nums">
+                        {hasLiveHostMetrics && telemetry ? `${telemetry.memoryPercent}%` : `${srv.specs.memoryGb}G`}
+                      </span>
+                    </div>
+                    <div className="font-mono text-sm font-semibold ink-1 tabular-nums">
+                      {hasLiveHostMetrics && telemetry
+                        ? `${telemetry.memoryUsedGb}/${telemetry.memoryTotalGb}G`
+                        : '—'}
+                    </div>
+                    <div className="h-1 w-full overflow-hidden rounded-full bg-white/[0.06]">
+                      <div
+                        className={`h-full rounded-full ${memBarColor} transition-all duration-500`}
+                        style={{
+                          width: `${hasLiveHostMetrics && telemetry ? Math.min(100, telemetry.memoryPercent) : 0}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="surface-chip rounded-xl px-3 py-2.5 space-y-0.5">
+                    <div className="flex items-center justify-between text-xs ink-3">
+                      <span className="inline-flex items-center gap-1 font-medium">
+                        <Thermometer className="w-3.5 h-3.5" /> Thermal & Batt
+                      </span>
+                    </div>
+                    <div className={`font-mono text-sm font-semibold tabular-nums ${tempTone}`}>
+                      {telemetry?.temperatureC !== undefined ? `${telemetry.temperatureC}°C` : 'Temp n/a'}
+                    </div>
+                    <div className="truncate font-mono text-xs ink-3">
+                      {telemetry?.batteryPercent !== undefined
+                        ? `${telemetry.batteryPercent}% ${telemetry.batteryStatus || 'Batt'}`
+                        : telemetry?.uptime || 'Mains'}
+                    </div>
+                  </div>
+
+                  <div className="surface-chip rounded-xl px-3 py-2.5 space-y-0.5">
+                    <div className="flex items-center justify-between text-xs ink-3">
+                      <span className="font-medium">Storage</span>
+                      {smartSummary && (
+                        <span
+                          className={`font-mono font-medium ${smartSummary === 'FAILED' ? 'text-rose-400' : 'text-emerald-400'}`}
+                        >
+                          {smartSummary === 'PASSED' ? 'SMART OK' : 'FAIL'}
+                        </span>
+                      )}
+                    </div>
+                    <div className="font-mono text-sm font-semibold ink-1 tabular-nums">
+                      {totalLocalCap > 0
+                        ? `${totalLocalUsed.toFixed(1)}/${totalLocalCap.toFixed(0)} GB`
+                        : telemetry?.diskTotalGb !== undefined
+                          ? `${telemetry.diskUsedGb}/${telemetry.diskTotalGb} GB`
+                          : `${disks.length} mounts`}
+                    </div>
+                    <div className="flex items-center justify-between gap-2 font-mono text-xs ink-3">
+                      <span className="truncate">
+                        {srv.dockerEnabled
+                          ? `${telemetry?.containersRunning ?? 0}/${telemetry?.containersTotal ?? 0} ct`
+                          : storagePercent !== undefined
+                            ? `${storagePercent}% used`
+                            : 'Host'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setInspectServerId(srv.id);
+                        }}
+                        className="text-zinc-200 hover:underline cursor-pointer shrink-0 font-sans font-medium"
+                      >
+                        Details
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {telemetry?.error && !telemetry.online && (
+                  <p
+                    className={`truncate rounded-xl border px-3 py-1.5 text-xs font-mono ${
+                      tailnetUp ? 'pill-warn' : 'pill-err'
+                    }`}
+                    title={privacy.redactText(telemetry.error)}
+                  >
+                    {tailnetUp ? 'Tailnet active · ' : ''}
+                    {privacy.redactText(telemetry.error)}
+                  </p>
+                )}
 
                 {/* Disks & Network Mounts Grid */}
                 {disks.length === 0 ? (
@@ -260,7 +459,7 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                       return (
                         <div
                           key={`${srv.id}-${disk.mountpoint}`}
-                          title={`${disk.filesystem} (${disk.fsType || 'block'})`}
+                          title={`${privacy.redactText(disk.filesystem)} (${disk.fsType || 'block'})`}
                           className="surface-chip rounded-xl p-3 space-y-2"
                         >
                           <div className="flex items-center justify-between gap-2">
@@ -276,21 +475,21 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                                   e.stopPropagation();
                                   onBrowseFiles(srv.id, disk.mountpoint);
                                 }}
-                                title={`Browse ${disk.mountpoint} in Files`}
+                                title={`Browse ${privacy.redactPath(disk.mountpoint)} in Files`}
                                 className="truncate font-mono text-xs font-semibold ink-1 hover:underline cursor-pointer text-left"
                               >
-                                {disk.mountpoint}
+                                {privacy.redactPath(disk.mountpoint)}
                               </button>
                             </div>
 
                             <span
                               title={`Disk health: ${disk.smartStatus || disk.health}`}
-                              className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium border ${healthClass}`}
+                              className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium border ${healthClass}`}
                             >
                               {disk.health === 'healthy' ? (
-                                <CheckCircle2 className="w-2.5 h-2.5" />
+                                <CheckCircle2 className="w-3 h-3" />
                               ) : (
-                                <AlertTriangle className="w-2.5 h-2.5" />
+                                <AlertTriangle className="w-3 h-3" />
                               )}
                               {disk.smartStatus === 'PASSED'
                                 ? 'SMART OK'
@@ -309,8 +508,8 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                             />
                           </div>
 
-                          <div className="flex items-center justify-between gap-2 text-[10.5px] font-mono ink-3">
-                            <span className="truncate">{disk.filesystem}</span>
+                          <div className="flex items-center justify-between gap-2 text-xs font-mono ink-3">
+                            <span className="truncate">{privacy.redactText(disk.filesystem)}</span>
                             <span className="shrink-0 ink-2">
                               {disk.usedGb}/{disk.totalGb} GB ({disk.usedPercent}%)
                             </span>
@@ -351,7 +550,7 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                       selectedHostFilter === s.id ? 'liquid-pill ink-1' : 'ink-2 hover:ink-1'
                     }`}
                   >
-                    {s.name}
+                    {privacy.redactHostName(s.id, s.name)}
                   </button>
                 ))}
               <button
@@ -366,17 +565,31 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                 <ArrowUpCircle className="w-3 h-3" />
                 Updates ({upgradeableContainers.length})
               </button>
+              {apps.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setHideAppLinked((h) => !h)}
+                  title="Hide containers that already have cards in Apps"
+                  className={`inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-xs font-medium cursor-pointer transition border ${
+                    hideAppLinked
+                      ? 'liquid-pill ink-1 border-white/25'
+                      : 'border-transparent ink-2 hover:ink-1 hover:bg-white/[0.04]'
+                  }`}
+                >
+                  Infra Only
+                </button>
+              )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative">
+            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+              <div className="relative flex-1 sm:flex-initial sm:w-48">
                 <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 ink-3" />
                 <input
                   type="text"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Filter containers..."
-                  className="surface-chip rounded-2xl pl-8 pr-3 py-1.5 text-xs ink-1 placeholder:text-zinc-500 focus:outline-none focus:border-white/30"
+                  placeholder="Filter runtimes..."
+                  className="surface-chip w-full rounded-2xl pl-8 pr-3 py-1.5 text-xs ink-1 placeholder:text-zinc-500 focus:outline-none focus:border-white/30"
                 />
               </div>
 
@@ -393,9 +606,8 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
 
               {wudUrl && (
                 <a
-                  href={wudUrl}
-                  target="_blank"
-                  rel="noreferrer"
+                  {...privacy.linkProps(wudUrl)}
+                  title={privacy.enabled ? privacy.redactUrl(wudUrl) : wudUrl}
                   className="liquid-pill inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-medium"
                 >
                   WUD <ExternalLink className="w-3 h-3" />
@@ -404,9 +616,8 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
 
               {dozzleUrl && (
                 <a
-                  href={dozzleUrl}
-                  target="_blank"
-                  rel="noreferrer"
+                  {...privacy.linkProps(dozzleUrl)}
+                  title={privacy.enabled ? privacy.redactUrl(dozzleUrl) : dozzleUrl}
                   className="liquid-pill inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-medium"
                 >
                   Dozzle <ExternalLink className="w-3 h-3" />
@@ -437,7 +648,7 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                       key={`up-${c.id}`}
                       type="button"
                       onClick={() => void copyPullCmd(c)}
-                      title={`Copy: docker pull ${c.image}`}
+                      title={`Copy: docker pull ${privacy.redactText(c.image)}`}
                       className="surface-chip inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1 text-[11px] ink-1 cursor-pointer"
                     >
                       <span className="font-semibold">{c.name}</span>
@@ -457,12 +668,13 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
           {filteredContainers.length === 0 ? (
             <div className="surface-chip rounded-2xl p-8 text-center text-xs ink-3 space-y-2.5">
               <p>No containers match the current filters.</p>
-              {(selectedHostFilter || onlyUpgrades || query.trim()) && (
+              {(selectedHostFilter || onlyUpgrades || hideAppLinked || query.trim()) && (
                 <button
                   type="button"
                   onClick={() => {
                     onSelectHostFilter(null);
                     setOnlyUpgrades(false);
+                    setHideAppLinked(false);
                     setQuery('');
                   }}
                   className="liquid-pill rounded-full px-3 py-1 text-xs font-medium cursor-pointer"
@@ -472,71 +684,297 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
               )}
             </div>
           ) : (
-            <div className="grid grid-cols-1 @md:grid-cols-2 @[820px]:grid-cols-3 gap-2.5 max-h-[calc(100vh-290px)] min-h-[360px] overflow-y-auto pr-1">
-              {filteredContainers.map((c) => {
-                const running = c.state === 'running';
-                const upd = c.imageUpdate;
-                const containerTooltip = `${c.image}\n${c.status}${c.ports.length ? `\nPorts: ${c.ports.slice(0, 4).join(', ')}` : ''}`;
-                return (
-                  <div
-                    key={c.id}
-                    title={containerTooltip}
-                    className="liquid-glass-subtle flex items-center justify-between gap-2.5 rounded-2xl px-3.5 py-2.5 hover:border-white/20"
-                  >
-                    <div className="min-w-0 flex-1 space-y-1.5">
-                      <div className="flex items-center gap-1.5">
-                        <span
-                          className={`h-2 w-2 shrink-0 rounded-full ${
-                            running ? 'bg-emerald-400' : 'bg-rose-400'
-                          }`}
-                        />
-                        <span className="truncate text-xs font-semibold ink-1">{c.name}</span>
-                        <span className="surface-chip rounded-md px-1.5 py-0.5 font-mono text-[10px] ink-3 shrink-0">
-                          {c.serverId}
-                        </span>
-                        {upd?.status === 'update-available' && (
-                          <span
-                            title="Newer image available"
-                            className="pill-warn inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[9.5px] font-medium border shrink-0"
-                          >
-                            <ArrowUpCircle className="w-2.5 h-2.5" />
-                          </span>
-                        )}
-                      </div>
-
-                      <p className="truncate font-mono text-[10px] ink-3">{c.image}</p>
-
-                      {/* Compact Visual CPU & RAM Mini-Bars */}
-                      <div className="flex items-center gap-3 text-[10px] font-mono ink-2">
-                        <div className="flex items-center gap-1.5 flex-1">
-                          <span className="ink-3">CPU</span>
-                          <div className="h-1 flex-1 overflow-hidden rounded-full bg-white/[0.08]">
-                            <div
-                              className="h-full rounded-full bg-zinc-300 transition-all duration-500"
-                              style={{ width: `${Math.min(100, c.cpuPercent ?? 0)}%` }}
-                            />
-                          </div>
-                          <span>{c.cpuPercent ?? '—'}%</span>
-                        </div>
-                        <span className="shrink-0 ink-3">{c.memoryUsedMb ?? '—'} MiB</span>
-                      </div>
+            <div className="space-y-3 lg:max-h-[calc(100vh-290px)] lg:overflow-y-auto pr-0.5">
+              {stackGroups.map((group) => (
+                <div key={group.id} className="surface-chip overflow-hidden rounded-2xl border border-white/[0.07]">
+                  <div className="flex items-center justify-between gap-2 border-b border-white/[0.07] bg-white/[0.025] px-3.5 py-2.5">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Box className="w-3.5 h-3.5 ink-3 shrink-0" />
+                      <span className="truncate font-mono text-xs font-semibold uppercase tracking-wider ink-2">
+                        {group.stack}
+                      </span>
+                      <span className="surface-chip rounded-md px-2 py-0.5 font-mono text-[11px] ink-3 shrink-0">
+                        {privacy.redactHostName(group.serverId, group.serverId)}
+                      </span>
                     </div>
-
-                    <button
-                      type="button"
-                      onClick={() => onOpenLogs(c.serverId, c.name)}
-                      title="Stream container logs"
-                      className="liquid-pill inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-[11px] font-medium shrink-0 cursor-pointer"
-                    >
-                      <ScrollText className="w-3 h-3 ink-2" />
-                    </button>
+                    <span className="font-mono text-xs ink-3 shrink-0">
+                      {group.items.filter((i) => i.state === 'running').length}/{group.items.length} running
+                    </span>
                   </div>
-                );
-              })}
+
+                  <div className="divide-y divide-white/[0.06]">
+                    {group.items.map((c) => {
+                      const running = c.state === 'running';
+                      const upd = c.imageUpdate;
+                      const mappedApp = isContainerMappedToApp(c, apps);
+
+                      return (
+                        <div
+                          key={c.id}
+                          onClick={() => setInspectContainer(c)}
+                          className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-3.5 py-2.5 hover:bg-white/[0.03] transition cursor-pointer"
+                        >
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span
+                                className={`h-2 w-2 shrink-0 rounded-full ${
+                                  running ? 'bg-emerald-400' : 'bg-rose-400'
+                                }`}
+                              />
+                              <span className="truncate text-sm font-semibold ink-1">{c.name}</span>
+                              {mappedApp && (
+                                <span
+                                  className="surface-chip rounded-full px-2 py-0.5 text-[11px] font-mono ink-2"
+                                  title="Managed web app card is in Apps"
+                                >
+                                  app
+                                </span>
+                              )}
+                              {upd?.status === 'update-available' && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void copyPullCmd(c);
+                                  }}
+                                  title={`Copy: docker pull ${privacy.redactText(c.image)}`}
+                                  className="pill-warn inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium border cursor-pointer shrink-0"
+                                >
+                                  <ArrowUpCircle className="w-3 h-3" />
+                                  {copiedId === c.id ? 'copied pull' : 'update'}
+                                </button>
+                              )}
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2 font-mono text-xs ink-3 pl-4">
+                              <span className="truncate max-w-[260px] sm:max-w-sm">
+                                {privacy.redactText(c.image)}
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center justify-between sm:justify-end gap-3 pl-4 sm:pl-0 shrink-0">
+                            <div className="flex items-center gap-2.5 font-mono text-xs ink-2 w-44 sm:w-48">
+                              <div className="flex items-center gap-1.5 flex-1">
+                                <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-white/[0.08]">
+                                  <div
+                                    className="h-full rounded-full bg-zinc-300 transition-all duration-500"
+                                    style={{ width: `${Math.min(100, c.cpuPercent ?? 0)}%` }}
+                                  />
+                                </div>
+                                <span className="tabular-nums w-10 text-right">{c.cpuPercent ?? '—'}%</span>
+                              </div>
+                              <span className="tabular-nums ink-3 shrink-0 w-16 text-right">
+                                {formatMemoryMb(c.memoryUsedMb)}
+                              </span>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onOpenLogs(c.serverId, c.name);
+                              }}
+                              title="Stream container logs"
+                              className="surface-chip inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium ink-2 hover:ink-1 cursor-pointer"
+                            >
+                              <ScrollText className="w-3.5 h-3.5" />
+                              Logs
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
             </div>
           )}
         </section>
       )}
+      {/* Host Health Side Card */}
+      {(() => {
+        const srv = inspectServerId ? servers.find((s) => s.id === inspectServerId) : undefined;
+        const telemetry = srv ? hosts[srv.id] : undefined;
+        return (
+          <DetailSideCard
+            open={Boolean(srv)}
+            onClose={() => setInspectServerId(null)}
+            title={srv ? privacy.redactHostName(srv.id, srv.name) : ''}
+            subtitle={srv ? `${srv.role} · ${srv.os} (${srv.arch})` : ''}
+            footer={
+              srv && (
+                <>
+                  {!readOnly && srv.sshEnabled && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setInspectServerId(null);
+                        onOpenTerminal(srv);
+                      }}
+                      className="liquid-pill inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium cursor-pointer"
+                    >
+                      <Terminal className="w-3.5 h-3.5" /> Open SSH
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInspectServerId(null);
+                      onBrowseFiles(srv.id);
+                    }}
+                    className="surface-chip inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium ink-1 cursor-pointer"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5" /> Files
+                  </button>
+                </>
+              )
+            }
+          >
+            {srv && (
+              <>
+                <div className="grid grid-cols-2 gap-2.5 text-xs">
+                  <div className="surface-chip rounded-xl p-3 space-y-1">
+                    <span className="text-[11px] uppercase tracking-wider ink-3">Uptime & Load</span>
+                    <p className="font-mono font-semibold ink-1">{telemetry?.uptime || 'Offline'}</p>
+                    <p className="font-mono ink-2">
+                      {telemetry?.loadAvg ? telemetry.loadAvg.map((v) => v.toFixed(2)).join(' ') : '—'}
+                    </p>
+                  </div>
+                  <div className="surface-chip rounded-xl p-3 space-y-1">
+                    <span className="text-[11px] uppercase tracking-wider ink-3">Memory & Swap</span>
+                    <p className="font-mono font-semibold ink-1">
+                      {telemetry ? `${telemetry.memoryUsedGb}/${telemetry.memoryTotalGb} GiB` : '—'}
+                    </p>
+                    <p className="font-mono ink-2">
+                      {telemetry?.swapTotalGb ? `Swap ${telemetry.swapUsedGb ?? 0}/${telemetry.swapTotalGb} GiB` : 'No swap'}
+                    </p>
+                  </div>
+                  <div className="surface-chip rounded-xl p-3 space-y-1">
+                    <span className="text-[11px] uppercase tracking-wider ink-3">Power & Thermal</span>
+                    <p className="font-mono font-semibold ink-1">
+                      {telemetry?.temperatureC !== undefined ? `${telemetry.temperatureC}°C` : 'Temp n/a'}
+                    </p>
+                    <p className="font-mono ink-2">
+                      {telemetry?.batteryPercent !== undefined
+                        ? `${telemetry.batteryPercent}% (${telemetry.batteryStatus || 'Batt'})`
+                        : srv.metricsMode === 'ssh-termux'
+                          ? 'Android battery n/a'
+                          : 'Mains'}
+                    </p>
+                  </div>
+                  <div className="surface-chip rounded-xl p-3 space-y-1">
+                    <span className="text-[11px] uppercase tracking-wider ink-3">Mesh & CPU</span>
+                    <p className="font-mono font-semibold ink-1">
+                      {telemetry?.tailnetEndpoint
+                        ? privacy.redactText(telemetry.tailnetEndpoint)
+                        : telemetry?.tailnetOnline
+                          ? 'Tailnet active'
+                          : 'Host'}
+                    </p>
+                    <p className="truncate font-mono ink-2">{srv.specs.cpuModel}</p>
+                  </div>
+                </div>
+                {telemetry?.error && !telemetry.online && (
+                  <div className="pill-err rounded-xl border p-3 text-xs font-mono">
+                    {privacy.redactText(telemetry.error)}
+                  </div>
+                )}
+              </>
+            )}
+          </DetailSideCard>
+        );
+      })()}
+
+      {/* Container Runtime Side Card */}
+      <DetailSideCard
+        open={Boolean(inspectContainer)}
+        onClose={() => setInspectContainer(null)}
+        title={inspectContainer?.name || ''}
+        subtitle={
+          inspectContainer
+            ? `${privacy.redactHostName(inspectContainer.serverId, inspectContainer.serverId)} · ${
+                inspectContainer.project || 'standalone'
+              }`
+            : ''
+        }
+        footer={
+          inspectContainer && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  onOpenLogs(inspectContainer.serverId, inspectContainer.name);
+                  setInspectContainer(null);
+                }}
+                className="liquid-pill inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium cursor-pointer"
+              >
+                <ScrollText className="w-3.5 h-3.5" /> Stream Logs
+              </button>
+              <button
+                type="button"
+                onClick={() => void copyPullCmd(inspectContainer)}
+                className="surface-chip inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium ink-1 cursor-pointer"
+              >
+                {copiedId === inspectContainer.id ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-400" /> Copied Pull
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5" /> Copy Pull Command
+                  </>
+                )}
+              </button>
+            </>
+          )
+        }
+      >
+        {inspectContainer && (
+          <div className="space-y-3 text-xs">
+            <div className="surface-chip rounded-xl p-3.5 space-y-2">
+              <div className="flex justify-between gap-2">
+                <span className="ink-3">State</span>
+                <span className="font-mono ink-1">{inspectContainer.status}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="ink-3">CPU / RAM</span>
+                <span className="font-mono ink-1">
+                  {inspectContainer.cpuPercent ?? '—'}% · {formatMemoryMb(inspectContainer.memoryUsedMb)}
+                </span>
+              </div>
+              <div className="space-y-1 pt-1 border-t border-white/[0.07]">
+                <span className="ink-3 block">Image</span>
+                <p className="break-all font-mono ink-1">{privacy.redactText(inspectContainer.image)}</p>
+              </div>
+            </div>
+
+            {inspectContainer.ports.length > 0 && (
+              <div className="surface-chip rounded-xl p-3.5 space-y-1.5">
+                <span className="text-[11px] uppercase tracking-wider ink-3 block">Ports</span>
+                <div className="flex flex-wrap gap-1.5">
+                  {inspectContainer.ports.map((p) => (
+                    <span key={p} className="surface-chip rounded-md px-2 py-0.5 font-mono ink-1">
+                      {p}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {inspectContainer.mounts.length > 0 && (
+              <div className="surface-chip rounded-xl p-3.5 space-y-1.5">
+                <span className="text-[11px] uppercase tracking-wider ink-3 block">Volume Mounts</span>
+                <div className="space-y-1 font-mono text-[11px] ink-2">
+                  {inspectContainer.mounts.slice(0, 8).map((m) => (
+                    <p key={m} className="truncate">{privacy.redactText(m)}</p>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </DetailSideCard>
     </div>
   );
 };

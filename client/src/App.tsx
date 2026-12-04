@@ -1,13 +1,21 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   Box,
   Command,
+  Eye,
+  EyeOff,
+  Lock,
+  LogOut,
   Menu,
+  Network,
   PanelRight,
   RefreshCw,
   Server,
+  Shield,
   SlidersHorizontal,
 } from 'lucide-react';
+import { buildAutoDiscoveredApps } from '../../shared/autoApps';
 import type {
   OverviewPayload,
   SanitizedHomelabConfig,
@@ -19,13 +27,15 @@ import { CozyBackdrop, normalizeBackdropTheme } from './components/CozyBackdrop'
 import { FileExplorer } from './components/FileExplorer';
 import { FlowTopology } from './components/FlowTopology';
 import { GoblinDiagramModal } from './components/GoblinDiagramModal';
-import { LeftNavRail } from './components/LeftNavRail';
+import { LeftNavRail, WORKSPACE_NAV_ITEMS } from './components/LeftNavRail';
 import { OverviewClusterStrip, OverviewInsights } from './components/OverviewInsights';
 import { RightLiveRail } from './components/RightLiveRail';
 import { ServerCard } from './components/ServerCard';
 import { ServersAndDisks } from './components/ServersAndDisks';
 import { SlidersPopover, type AppearanceSettings } from './components/SlidersPopover';
 import { WorkspaceDrawer, type DrawerTab } from './components/WorkspaceDrawer';
+import { PrivacyProvider, usePrivacy } from './utils/privacy';
+import { buildStaticDemoOverview, STATIC_DEMO_CONFIG } from './utils/staticDemo';
 
 export type NavPage = 'overview' | 'apps' | 'flows' | 'servers' | 'files' | 'terminals';
 
@@ -36,13 +46,15 @@ function parsePageFromHash(): NavPage {
   return VALID_PAGES.has(raw) ? raw : 'overview';
 }
 
-const APPEARANCE_STORAGE_KEY = 'sethihomelab_appearance_v6';
+const APPEARANCE_STORAGE_KEY = 'homelab_appearance_v1';
+const LEFT_COLLAPSED_KEY = 'homelab_left_collapsed';
+const RIGHT_OPEN_KEY = 'homelab_right_open';
 
 const DEFAULT_APPEARANCE: AppearanceSettings = {
   theme: 'graphite',
   backdropDim: 0,
   flowSpeedSec: 2.0,
-  refreshIntervalSec: 8,
+  refreshIntervalSec: 15,
   compactCards: false,
   showMascots: true,
 };
@@ -73,30 +85,65 @@ const PAGE_TITLES: Record<NavPage, string> = {
   terminals: 'Interactive Terminals & Logs',
 };
 
-const LEFT_COLLAPSED_KEY = 'sethihomelab_left_collapsed';
-const RIGHT_OPEN_KEY = 'sethihomelab_right_open';
+function isUrlDemoRequested(): boolean {
+  try {
+    const val = new URLSearchParams(window.location.search).get('demo');
+    return val === '1' || val === 'true';
+  } catch {
+    return false;
+  }
+}
 
-export const App: React.FC = () => {
-  const [config, setConfig] = useState<SanitizedHomelabConfig | null>(null);
-  const [overview, setOverview] = useState<OverviewPayload | null>(null);
-  const [cpuHistory, setCpuHistory] = useState<Record<string, number[]>>({});
-  const [loadError, setLoadError] = useState<string | null>(null);
+interface WorkspaceShellProps {
+  config: SanitizedHomelabConfig;
+  overview: OverviewPayload | null;
+  cpuHistory: Record<string, number[]>;
+  loadError: string | null;
+  staticDemo: boolean;
+  refreshing: boolean;
+  lastTickAgeSec: number;
+  appearance: AppearanceSettings;
+  setAppearance: React.Dispatch<React.SetStateAction<AppearanceSettings>>;
+  onRefresh: () => Promise<void>;
+  onToggleDemoMode: () => Promise<void>;
+  onCheckUpdates: () => Promise<void>;
+  onLogout?: () => Promise<void>;
+}
+
+const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
+  config,
+  overview,
+  cpuHistory,
+  loadError,
+  staticDemo,
+  refreshing,
+  lastTickAgeSec,
+  appearance,
+  setAppearance,
+  onRefresh,
+  onToggleDemoMode,
+  onCheckUpdates,
+  onLogout,
+}) => {
+  const privacy = usePrivacy();
+
   const [page, setPage] = useState<NavPage>(parsePageFromHash);
   const [appsHostFilter, setAppsHostFilter] = useState<string | null>(null);
   const [serversHostFilter, setServersHostFilter] = useState<string | null>(null);
   const [serversSectionTab, setServersSectionTab] = useState<'nodes' | 'containers'>('nodes');
-  const [filesTarget, setFilesTarget] = useState<{ serverId: string; path?: string; nonce: number }>({
-    serverId: '',
+  const [filesTarget, setFilesTarget] = useState<{ serverId: string; path?: string; nonce: number }>(() => ({
+    serverId: config.servers[0]?.id || '',
     nonce: 0,
-  });
-  const [activeFlowId, setActiveFlowId] = useState<string>('');
+  }));
+  const [activeFlowId, setActiveFlowId] = useState<string>(() => config.flows[0]?.id || '');
   const [searchQuery, setSearchQuery] = useState('');
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [slidersOpen, setSlidersOpen] = useState(false);
   const [goblinOpen, setGoblinOpen] = useState(false);
   const [leftCollapsed, setLeftCollapsed] = useState(() => {
     try {
-      return localStorage.getItem(LEFT_COLLAPSED_KEY) === 'true';
+      const saved = localStorage.getItem(LEFT_COLLAPSED_KEY);
+      return saved === 'true';
     } catch {
       return false;
     }
@@ -112,30 +159,32 @@ export const App: React.FC = () => {
   });
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
-  const [lastTickAgeSec, setLastTickAgeSec] = useState(0);
-  const brandClicksRef = useRef<{ count: number; timer?: number }>({ count: 0 });
 
-  const hasSavedAppearanceRef = useRef<boolean>((() => {
-    try {
-      return Boolean(localStorage.getItem(APPEARANCE_STORAGE_KEY));
-    } catch {
-      return false;
-    }
-  })());
-  const [appearance, setAppearance] = useState<AppearanceSettings>(loadSavedAppearance);
-
+  const mainRef = useRef<HTMLElement | null>(null);
   const [tabs, setTabs] = useState<DrawerTab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
 
   const navigate = useCallback((nextPage: NavPage) => {
     setPage(nextPage);
+    mainRef.current?.scrollTo({ top: 0, behavior: 'auto' });
+    window.scrollTo({ top: 0, behavior: 'auto' });
     const targetHash = `#${nextPage}`;
     if (window.location.hash !== targetHash) {
       window.history.pushState(null, '', targetHash);
     }
   }, []);
+
+  useEffect(() => {
+    mainRef.current?.scrollTo({ top: 0, behavior: 'auto' });
+  }, [page, activeFlowId]);
+
+  useEffect(() => {
+    const brandDisplay = privacy.enabled
+      ? privacy.redactBrandName(config.brand.name)
+      : config.brand.name;
+    document.title = `${brandDisplay} — ${PAGE_TITLES[page]}`;
+  }, [privacy, config.brand.name, page]);
 
   useEffect(() => {
     const onHashChange = () => setPage(parsePageFromHash());
@@ -144,12 +193,13 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    const root = document.documentElement;
-    root.setAttribute('data-theme', normalizeBackdropTheme(appearance.theme));
-    root.style.setProperty('--bg-dim', String(appearance.backdropDim));
-    root.style.setProperty('--flow-speed', `${appearance.flowSpeedSec}s`);
-    localStorage.setItem(APPEARANCE_STORAGE_KEY, JSON.stringify(appearance));
-  }, [appearance]);
+    if (!filesTarget.serverId && config.servers[0]?.id) {
+      setFilesTarget((cur) => ({ ...cur, serverId: config.servers[0].id }));
+    }
+    if (!activeFlowId && config.flows[0]?.id) {
+      setActiveFlowId(config.flows[0].id);
+    }
+  }, [config, filesTarget.serverId, activeFlowId]);
 
   useEffect(() => {
     try {
@@ -166,85 +216,6 @@ export const App: React.FC = () => {
       // ignore
     }
   }, [rightOpen]);
-
-  const applyOverviewSnapshot = useCallback((data: OverviewPayload) => {
-    setOverview(data);
-    setLoadError(null);
-    setLastTickAgeSec(0);
-    setCpuHistory((prev) => {
-      const next: Record<string, number[]> = { ...prev };
-      for (const [id, host] of Object.entries(data.hosts)) {
-        const list = next[id] ? [...next[id], host.cpuPercent] : [host.cpuPercent];
-        next[id] = list.slice(-24);
-      }
-      return next;
-    });
-  }, []);
-
-  const fetchConfig = useCallback(async () => {
-    const res = await fetch('/api/config');
-    if (!res.ok) throw new Error(`Failed to load config (${res.status})`);
-    const cfg = (await res.json()) as SanitizedHomelabConfig;
-    setConfig(cfg);
-    document.title = cfg.brand.subtitle ? `${cfg.brand.name} — ${cfg.brand.subtitle}` : cfg.brand.name;
-    setActiveFlowId((cur) => cur || cfg.flows[0]?.id || '');
-    setFilesTarget((cur) => (cur.serverId ? cur : { ...cur, serverId: cfg.servers[0]?.id || '' }));
-    if (!hasSavedAppearanceRef.current) {
-      hasSavedAppearanceRef.current = true;
-      setAppearance((cur) => ({
-        ...cur,
-        theme: normalizeBackdropTheme(cfg.brand.defaultBackdrop),
-        showMascots: cfg.brand.showMascots,
-      }));
-    }
-  }, []);
-
-  const fetchOverview = useCallback(
-    async (force = false) => {
-      if (force) setRefreshing(true);
-      try {
-        const res = await fetch(`/api/overview${force ? '?refresh=1' : ''}`);
-        if (!res.ok) throw new Error(`Overview error (${res.status})`);
-        const data = (await res.json()) as OverviewPayload;
-        applyOverviewSnapshot(data);
-      } catch (err) {
-        setLoadError(err instanceof Error ? err.message : String(err));
-      } finally {
-        if (force) setRefreshing(false);
-      }
-    },
-    [applyOverviewSnapshot],
-  );
-
-  useEffect(() => {
-    void fetchConfig()
-      .then(() => fetchOverview())
-      .catch((err) => setLoadError(err instanceof Error ? err.message : String(err)));
-
-    const es = new EventSource('/api/stream');
-    es.onmessage = (ev) => {
-      try {
-        const payload = JSON.parse(ev.data) as OverviewPayload;
-        applyOverviewSnapshot(payload);
-      } catch {
-        // ignore keepalive
-      }
-    };
-
-    const ageTimer = setInterval(() => setLastTickAgeSec((s) => s + 1), 1000);
-    return () => {
-      es.close();
-      clearInterval(ageTimer);
-    };
-  }, [fetchConfig, fetchOverview, applyOverviewSnapshot]);
-
-  useEffect(() => {
-    void fetch('/api/poll-interval', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ intervalMs: appearance.refreshIntervalSec * 1000 }),
-    }).catch(() => {});
-  }, [appearance.refreshIntervalSec]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -268,6 +239,7 @@ export const App: React.FC = () => {
 
   const openTerminal = useCallback(
     (server: SanitizedServerConfig) => {
+      if (config.readOnly) return;
       const tabId = `ssh-${server.id}-${Date.now()}`;
       setTabs((prev) => [
         ...prev,
@@ -283,7 +255,7 @@ export const App: React.FC = () => {
       setDrawerOpen(false);
       navigate('terminals');
     },
-    [navigate],
+    [config.readOnly, navigate],
   );
 
   const openLogs = useCallback(
@@ -328,47 +300,24 @@ export const App: React.FC = () => {
     [navigate],
   );
 
-  const handleBrandIconClick = () => {
-    const state = brandClicksRef.current;
-    state.count += 1;
-    if (state.timer) window.clearTimeout(state.timer);
-    if (state.count >= 3) {
-      state.count = 0;
-      setGoblinOpen(true);
-      return;
-    }
-    state.timer = window.setTimeout(() => {
-      state.count = 0;
-    }, 650);
-  };
-
-  const toggleDemoMode = async () => {
-    if (!config) return;
-    const nextDemo = !config.demoMode;
-    await fetch('/api/mode', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ demoMode: nextDemo }),
-    });
-    await fetchConfig();
-    await fetchOverview(true);
-  };
-
-  if (!config) {
-    return (
-      <div className="min-h-screen flex items-center justify-center p-6 ink-1">
-        <CozyBackdrop theme={appearance.theme} />
-        <div className="liquid-glass rounded-3xl px-6 py-5 text-sm">
-          {loadError ? `Failed to load dashboard: ${loadError}` : 'Loading dashboard...'}
-        </div>
-      </div>
-    );
-  }
+  const handleBrandIconClick = useCallback(() => {
+    navigate('overview');
+  }, [navigate]);
 
   const hosts = overview?.hosts || {};
   const containers = overview?.containers || [];
   const appHealth = overview?.appHealth || {};
   const appInsights = overview?.appInsights || {};
+  const discoveredApps = useMemo(() => {
+    if (overview?.discoveredApps) return overview.discoveredApps;
+    return buildAutoDiscoveredApps(config.apps, containers, config.servers, {
+      selfPort:
+        typeof window !== 'undefined' && window.location.port !== '5173'
+          ? window.location.port
+          : undefined,
+    });
+  }, [overview?.discoveredApps, config.apps, containers, config.servers]);
+  const combinedApps = useMemo(() => [...config.apps, ...discoveredApps], [config.apps, discoveredApps]);
   const onlineHostsCount = config.servers.filter((s) => hosts[s.id]?.online).length;
   const runningContainersCount = containers.filter((c) => c.state === 'running').length;
   const upgradesCount = containers.filter((c) => c.imageUpdate?.status === 'update-available').length;
@@ -378,22 +327,16 @@ export const App: React.FC = () => {
       ? 'grid-cols-1 max-w-xl'
       : config.servers.length === 2 || config.servers.length === 4
         ? 'grid-cols-1 @lg:grid-cols-2'
-        : 'grid-cols-1 @lg:grid-cols-2 @[820px]:grid-cols-3';
-
-  const checkUpdatesNow = async () => {
-    const res = await fetch('/api/updates/check', { method: 'POST' });
-    if (res.ok) {
-      const data = (await res.json()) as OverviewPayload;
-      applyOverviewSnapshot(data);
-    }
-  };
+        : config.servers.length === 3
+          ? 'grid-cols-1 sm:grid-cols-2 xl:grid-cols-3'
+          : 'grid-cols-1 @lg:grid-cols-2 @[820px]:grid-cols-3';
 
   const bottomPaddingClass =
     page === 'terminals' || tabs.length === 0
-      ? 'pb-6'
+      ? 'pb-20 lg:pb-6'
       : drawerOpen
-        ? 'pb-[300px] lg:pb-4'
-        : 'pb-16 lg:pb-4';
+        ? 'pb-[310px] lg:pb-4'
+        : 'pb-24 lg:pb-4';
 
   return (
     <div className="min-h-screen lg:h-screen lg:overflow-hidden ink-1 flex flex-col lg:flex-row">
@@ -403,7 +346,8 @@ export const App: React.FC = () => {
       <LeftNavRail
         brand={config.brand}
         demoMode={config.demoMode}
-        appsCount={config.apps.length}
+        readOnly={config.readOnly}
+        appsCount={combinedApps.length}
         upgradesCount={upgradesCount}
         tabsCount={tabs.length}
         activePage={page}
@@ -413,7 +357,7 @@ export const App: React.FC = () => {
         onCloseMobile={() => setMobileNavOpen(false)}
         onToggleCollapse={() => setLeftCollapsed((c) => !c)}
         onNavigate={navigate}
-        onToggleDemoMode={() => void toggleDemoMode()}
+        onToggleDemoMode={() => void onToggleDemoMode()}
         onBrandClick={handleBrandIconClick}
         onOpenSearch={() => setPaletteOpen(true)}
         onOpenSettings={() => setSlidersOpen((s) => !s)}
@@ -423,20 +367,41 @@ export const App: React.FC = () => {
       {/* Center Fluid Workspace */}
       <div className="flex-1 min-w-0 flex flex-col lg:h-full lg:overflow-hidden">
         {/* Slim Contextual Topbar */}
-        <header className="shrink-0 h-14 px-3 sm:px-6 border-b border-white/[0.07] bg-[#0b0b0e]/85 backdrop-blur-md flex items-center justify-between gap-3 z-20">
-          <div className="flex items-center gap-2.5 min-w-0">
+        <header className="sticky top-0 lg:static shrink-0 h-14 px-2.5 sm:px-6 border-b border-white/[0.07] bg-[#0b0b0e]/85 backdrop-blur-md flex items-center justify-between gap-2 z-20">
+          <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
               onClick={() => setMobileNavOpen(true)}
-              className="lg:hidden surface-chip rounded-xl p-1.5 ink-2 hover:ink-1 cursor-pointer"
+              className="lg:hidden surface-chip rounded-xl p-1.5 ink-2 hover:ink-1 cursor-pointer shrink-0"
               aria-label="Open navigation drawer"
             >
               <Menu className="w-4 h-4" />
             </button>
 
-            <h1 className="truncate text-sm sm:text-base font-semibold tracking-tight ink-1">
+            <button
+              type="button"
+              onClick={handleBrandIconClick}
+              title={`${privacy.redactBrandName(config.brand.name)} · Go to Home`}
+              className="lg:hidden inline-flex items-center gap-1.5 min-w-0 rounded-xl px-1.5 py-1 text-left cursor-pointer hover:bg-white/[0.04] transition"
+            >
+              <Network className="w-3.5 h-3.5 shrink-0 ink-2" />
+              <span className="truncate text-xs sm:text-sm font-semibold tracking-tight ink-1">
+                {privacy.redactBrandName(config.brand.name)}
+              </span>
+            </button>
+
+            <h1 className="hidden lg:block truncate text-sm sm:text-base font-semibold tracking-tight ink-1">
               {PAGE_TITLES[page]}
             </h1>
+
+            {config.readOnly && (
+              <span
+                className="pill-warn hidden sm:inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium"
+                title="SSH terminals & mutations disabled by READ_ONLY=true"
+              >
+                <Shield className="w-2.5 h-2.5" /> Read-Only
+              </span>
+            )}
 
             <div className="hidden md:flex items-center gap-2.5 pl-2.5 border-l border-white/10 text-[11px] font-mono ink-3">
               <span className="inline-flex items-center gap-1" title="Online servers">
@@ -466,6 +431,21 @@ export const App: React.FC = () => {
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
+              onClick={privacy.toggle}
+              title="Privacy / Screenshot Redaction Mode (⌘⇧P / Ctrl+Shift+P)"
+              aria-label="Toggle privacy redaction mode"
+              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs font-medium border cursor-pointer transition ${
+                privacy.enabled
+                  ? 'pill-ok'
+                  : 'surface-chip ink-2 hover:ink-1'
+              }`}
+            >
+              {privacy.enabled ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+              <span className="hidden sm:inline">{privacy.enabled ? 'Masked' : 'Privacy'}</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setPaletteOpen(true)}
               className="liquid-pill inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs cursor-pointer"
               title="Quick Jump (Cmd+K or /)"
@@ -489,13 +469,25 @@ export const App: React.FC = () => {
 
             <button
               type="button"
-              onClick={() => void fetchOverview(true)}
+              onClick={() => void onRefresh()}
               className="liquid-pill rounded-full p-2 cursor-pointer"
               title="Refresh metrics now"
               aria-label="Refresh metrics"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
             </button>
+
+            {config.authMode === 'password' && onLogout && (
+              <button
+                type="button"
+                onClick={() => void onLogout()}
+                className="surface-chip rounded-full p-2 ink-2 hover:ink-1 cursor-pointer"
+                title="Sign out"
+                aria-label="Sign out"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+              </button>
+            )}
 
             <button
               type="button"
@@ -520,7 +512,7 @@ export const App: React.FC = () => {
         </header>
 
         {/* Scrollable Workspace Content */}
-        <main className={`flex-1 min-h-0 overflow-y-auto px-3 sm:px-6 py-4 space-y-4 ${bottomPaddingClass}`}>
+        <main ref={mainRef} className={`flex-1 min-h-0 overflow-y-auto px-3 sm:px-6 pt-5 pb-4 sm:py-5 space-y-4 ${bottomPaddingClass}`}>
           {loadError && (
             <div className="pill-err rounded-2xl border px-4 py-2.5 text-xs">
               {loadError}
@@ -528,14 +520,14 @@ export const App: React.FC = () => {
           )}
 
           <div key={page} className="animate-panel-in space-y-4">
-            {/* PAGE: OVERVIEW (Bento Telemetry + Node Grid + Key Services) */}
+            {/* PAGE: OVERVIEW */}
             {page === 'overview' && (
               <>
                 <OverviewClusterStrip
                   servers={config.servers}
                   hosts={hosts}
                   containers={containers}
-                  apps={config.apps}
+                  apps={combinedApps}
                   appHealth={appHealth}
                   onNavigateServers={() => {
                     setServersSectionTab('nodes');
@@ -554,6 +546,7 @@ export const App: React.FC = () => {
                         cpuHistory={cpuHistory[server.id] || []}
                         showMascots={appearance.showMascots}
                         compact={appearance.compactCards}
+                        readOnly={config.readOnly}
                         onOpenTerminal={openTerminal}
                         onBrowseFiles={(srv) => openFiles(srv.id)}
                         onInspectDisks={(id) => {
@@ -563,11 +556,41 @@ export const App: React.FC = () => {
                         }}
                       />
                     ))}
+
+                    {config.servers.length === 3 && (
+                      <button
+                        type="button"
+                        onClick={() => navigate('flows')}
+                        className="hidden sm:flex xl:hidden liquid-glass rounded-3xl p-4 sm:p-5 flex-col justify-between text-left hover:border-white/20 transition cursor-pointer"
+                      >
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider ink-3">
+                              <Activity className="w-3.5 h-3.5 text-[#7ac4a5]" />
+                              Mesh Pulse
+                            </span>
+                            <span className="pill-ok rounded-full border px-2 py-0.5 text-[11px] font-mono">
+                              {(overview?.tailscalePeers || []).filter((p) => p.online).length}/
+                              {Math.max(config.servers.length, (overview?.tailscalePeers || []).length)} peers
+                            </span>
+                          </div>
+                          <h3 className="text-sm font-semibold ink-1">Tailnet Mesh & Flows</h3>
+                          <p className="text-xs ink-2 leading-relaxed">
+                            {onlineHostsCount}/{config.servers.length} servers reporting live telemetry ·{' '}
+                            {runningContainersCount}/{containers.length} running containers across cluster.
+                          </p>
+                        </div>
+                        <div className="pt-3 border-t border-white/10 flex items-center justify-between text-xs ink-2">
+                          <span>Inspect live topology</span>
+                          <span className="font-mono ink-1">{config.flows.length} flows →</span>
+                        </div>
+                      </button>
+                    )}
                   </div>
                 </section>
 
                 <OverviewInsights
-                  apps={config.apps}
+                  apps={combinedApps}
                   servers={config.servers}
                   appHealth={appHealth}
                   appInsights={appInsights}
@@ -580,7 +603,9 @@ export const App: React.FC = () => {
             {page === 'apps' && (
               <AppsAndInsights
                 apps={config.apps}
+                discoveredApps={discoveredApps}
                 servers={config.servers}
+                hosts={hosts}
                 containers={containers}
                 appHealth={appHealth}
                 appInsights={appInsights}
@@ -604,6 +629,7 @@ export const App: React.FC = () => {
                 appInsights={appInsights}
                 hosts={hosts}
                 servers={config.servers}
+                readOnly={config.readOnly}
                 dozzleUrl={config.integrations.dozzleUrl}
                 onOpenLogs={openLogs}
                 onOpenTerminal={openTerminal}
@@ -617,8 +643,10 @@ export const App: React.FC = () => {
                 servers={config.servers}
                 hosts={hosts}
                 containers={containers}
+                apps={combinedApps}
                 selectedHostFilter={serversHostFilter}
                 activeTab={serversSectionTab}
+                readOnly={config.readOnly}
                 onChangeTab={setServersSectionTab}
                 dozzleUrl={config.integrations.dozzleUrl}
                 wudUrl={config.integrations.wudUrl}
@@ -626,7 +654,7 @@ export const App: React.FC = () => {
                 onOpenLogs={openLogs}
                 onOpenTerminal={openTerminal}
                 onBrowseFiles={(serverId, path) => openFiles(serverId, path)}
-                onCheckUpdates={checkUpdatesNow}
+                onCheckUpdates={onCheckUpdates}
               />
             )}
 
@@ -639,19 +667,23 @@ export const App: React.FC = () => {
                 initialPath={filesTarget.path || '~'}
                 navigationNonce={filesTarget.nonce}
                 pinRequired={config.terminalPinRequired}
+                demoMode={config.demoMode}
+                staticMode={staticDemo}
+                readOnly={config.readOnly}
                 onSelectServer={(serverId) =>
                   setFilesTarget((prev) => ({ serverId, path: '~', nonce: prev.nonce + 1 }))
                 }
               />
             )}
 
-            {/* PAGE: TERMINALS */}
+            {/* PAGE: TERMINALS / LOGS */}
             {page === 'terminals' && (
               <WorkspaceDrawer
                 tabs={tabs}
                 activeTabId={activeTabId}
                 open={true}
                 fullPage={true}
+                readOnly={config.readOnly}
                 servers={config.servers}
                 pinRequired={config.terminalPinRequired}
                 dozzleUrl={config.integrations.dozzleUrl}
@@ -664,13 +696,13 @@ export const App: React.FC = () => {
           </div>
         </main>
 
-        {/* Compact Slide-up Log / Tab Drawer Docked to Center Column on Desktop */}
         {page !== 'terminals' && (
           <WorkspaceDrawer
             tabs={tabs}
             activeTabId={activeTabId}
             open={drawerOpen}
             embeddedDocked={true}
+            readOnly={config.readOnly}
             servers={config.servers}
             pinRequired={config.terminalPinRequired}
             dozzleUrl={config.integrations.dozzleUrl}
@@ -688,7 +720,7 @@ export const App: React.FC = () => {
         mobileOpen={mobileInspectorOpen}
         servers={config.servers}
         hosts={hosts}
-        apps={config.apps}
+        apps={combinedApps}
         appHealth={appHealth}
         containers={containers}
         integrations={config.integrations}
@@ -709,6 +741,40 @@ export const App: React.FC = () => {
         onNavigateApps={() => navigate('apps')}
       />
 
+      {/* Mobile Bottom Navigation Bar */}
+      <nav
+        aria-label="Mobile quick navigation"
+        className="fixed bottom-0 inset-x-0 z-30 flex lg:hidden items-center justify-around border-t border-white/[0.08] bg-[#0c0c0f]/95 backdrop-blur-xl px-1 py-1.5"
+      >
+        {WORKSPACE_NAV_ITEMS.map((item) => {
+          const Icon = item.icon;
+          const active = page === item.id;
+          const shortLabel =
+            item.id === 'servers'
+              ? 'Nodes'
+              : item.id === 'terminals'
+                ? config.readOnly
+                  ? 'Logs'
+                  : 'Shell'
+                : item.id === 'overview'
+                  ? 'Home'
+                  : item.label;
+          return (
+            <button
+              key={`mob-${item.id}`}
+              type="button"
+              onClick={() => navigate(item.id)}
+              className={`flex flex-1 flex-col items-center justify-center gap-0.5 rounded-xl py-1 px-1 text-[10px] font-medium transition cursor-pointer ${
+                active ? 'liquid-pill ink-1' : 'ink-3 hover:ink-1'
+              }`}
+            >
+              <Icon className="w-4 h-4 shrink-0" />
+              <span className="truncate max-w-[54px]">{shortLabel}</span>
+            </button>
+          );
+        })}
+      </nav>
+
       {/* Appearance & Telemetry Popover */}
       <SlidersPopover
         open={slidersOpen}
@@ -721,8 +787,9 @@ export const App: React.FC = () => {
       {/* Command Palette */}
       <CommandPalette
         open={paletteOpen}
+        readOnly={config.readOnly}
         servers={config.servers}
-        apps={config.apps}
+        apps={combinedApps}
         containers={containers}
         flows={config.flows}
         integrations={config.integrations}
@@ -735,7 +802,7 @@ export const App: React.FC = () => {
         onOpenGoblinEasterEgg={() => setGoblinOpen(true)}
       />
 
-      {/* Easter Egg: Goblinmine/homelab-diagram Full Interactive Blueprint */}
+      {/* Easter Egg Blueprint */}
       <GoblinDiagramModal
         open={goblinOpen}
         onClose={() => setGoblinOpen(false)}
@@ -745,5 +812,345 @@ export const App: React.FC = () => {
         appHealth={appHealth}
       />
     </div>
+  );
+};
+
+export const App: React.FC = () => {
+  const [config, setConfig] = useState<SanitizedHomelabConfig | null>(null);
+  const [overview, setOverview] = useState<OverviewPayload | null>(null);
+  const [cpuHistory, setCpuHistory] = useState<Record<string, number[]>>({});
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [staticDemo, setStaticDemo] = useState(false);
+  const [authRequired, setAuthRequired] = useState<{ mode: 'proxy' | 'password'; reason?: string } | null>(null);
+  const [passwordInput, setPasswordInput] = useState('');
+  const [loginError, setLoginError] = useState('');
+  const [loggingIn, setLoggingIn] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [lastTickAgeSec, setLastTickAgeSec] = useState(0);
+
+  const hasSavedAppearanceRef = useRef<boolean>((() => {
+    try {
+      return Boolean(localStorage.getItem(APPEARANCE_STORAGE_KEY));
+    } catch {
+      return false;
+    }
+  })());
+  const [appearance, setAppearance] = useState<AppearanceSettings>(loadSavedAppearance);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.setAttribute('data-theme', normalizeBackdropTheme(appearance.theme));
+    root.style.setProperty('--bg-dim', String(appearance.backdropDim));
+    root.style.setProperty('--flow-speed', `${appearance.flowSpeedSec}s`);
+    localStorage.setItem(APPEARANCE_STORAGE_KEY, JSON.stringify(appearance));
+  }, [appearance]);
+
+  const applyOverviewSnapshot = useCallback((data: OverviewPayload) => {
+    setOverview(data);
+    setLoadError(null);
+    setLastTickAgeSec(0);
+    setCpuHistory((prev) => {
+      const next: Record<string, number[]> = { ...prev };
+      for (const [id, host] of Object.entries(data.hosts)) {
+        const list = next[id] ? [...next[id], host.cpuPercent] : [host.cpuPercent];
+        next[id] = list.slice(-24);
+      }
+      return next;
+    });
+  }, []);
+
+  const urlDemo = isUrlDemoRequested();
+  const demoSuffix = urlDemo ? '?demo=1' : '';
+
+  const fetchConfig = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/config${demoSuffix}`);
+      if (res.status === 401) {
+        const body = (await res.json().catch(() => ({}))) as { authMode?: 'proxy' | 'password'; error?: string };
+        setAuthRequired({ mode: body.authMode || 'password', reason: body.error });
+        setConfig(null);
+        return false;
+      }
+      const ctype = res.headers.get('content-type') || '';
+      if (!res.ok || !ctype.includes('application/json')) {
+        if (urlDemo) {
+          setStaticDemo(true);
+          setConfig(STATIC_DEMO_CONFIG);
+          applyOverviewSnapshot(buildStaticDemoOverview(STATIC_DEMO_CONFIG));
+          return true;
+        }
+        throw new Error(`Failed to load config (${res.status})`);
+      }
+
+      const cfg = (await res.json()) as SanitizedHomelabConfig;
+      setAuthRequired(null);
+      setStaticDemo(false);
+      setConfig(cfg);
+      document.title = cfg.brand.subtitle ? `${cfg.brand.name} — ${cfg.brand.subtitle}` : cfg.brand.name;
+      if (!hasSavedAppearanceRef.current) {
+        hasSavedAppearanceRef.current = true;
+        setAppearance((cur) => ({
+          ...cur,
+          theme: normalizeBackdropTheme(cfg.brand.defaultBackdrop),
+          showMascots: cfg.brand.showMascots,
+        }));
+      }
+      return true;
+    } catch (err) {
+      if (urlDemo) {
+        setStaticDemo(true);
+        setConfig(STATIC_DEMO_CONFIG);
+        applyOverviewSnapshot(buildStaticDemoOverview(STATIC_DEMO_CONFIG));
+        return true;
+      }
+      setLoadError(err instanceof Error ? err.message : String(err));
+      return false;
+    }
+  }, [demoSuffix, urlDemo, applyOverviewSnapshot]);
+
+  const fetchOverview = useCallback(
+    async (force = false) => {
+      if (staticDemo) {
+        applyOverviewSnapshot(buildStaticDemoOverview(STATIC_DEMO_CONFIG));
+        return;
+      }
+      if (force) setRefreshing(true);
+      try {
+        const params = new URLSearchParams();
+        if (force) params.set('refresh', '1');
+        if (urlDemo) params.set('demo', '1');
+        const qs = params.toString();
+        const res = await fetch(`/api/overview${qs ? `?${qs}` : ''}`);
+        if (res.status === 401) {
+          const body = (await res.json().catch(() => ({}))) as { authMode?: 'proxy' | 'password'; error?: string };
+          setAuthRequired({ mode: body.authMode || 'password', reason: body.error });
+          return;
+        }
+        if (!res.ok) throw new Error(`Overview error (${res.status})`);
+        const data = (await res.json()) as OverviewPayload;
+        applyOverviewSnapshot(data);
+      } catch (err) {
+        setLoadError(err instanceof Error ? err.message : String(err));
+      } finally {
+        if (force) setRefreshing(false);
+      }
+    },
+    [staticDemo, urlDemo, applyOverviewSnapshot],
+  );
+
+  useEffect(() => {
+    let es: EventSource | null = null;
+    let hideTimer: number | null = null;
+    let mounted = true;
+    let serverReady = false;
+
+    const connectStream = () => {
+      if (!mounted || staticDemo || !serverReady || es) return;
+      es = new EventSource(`/api/stream${demoSuffix}`);
+      es.onmessage = (ev) => {
+        try {
+          const payload = JSON.parse(ev.data) as OverviewPayload;
+          applyOverviewSnapshot(payload);
+        } catch {
+          // ignore keepalive
+        }
+      };
+    };
+
+    const closeStream = () => {
+      if (es) {
+        es.close();
+        es = null;
+      }
+    };
+
+    void fetchConfig().then((ok) => {
+      if (!mounted || !ok || staticDemo) return;
+      serverReady = true;
+      void fetchOverview();
+      if (document.visibilityState !== 'hidden') {
+        connectStream();
+      }
+    });
+
+    const onVisibilityChange = () => {
+      if (!serverReady || staticDemo) return;
+      if (document.visibilityState === 'hidden') {
+        if (hideTimer !== null) window.clearTimeout(hideTimer);
+        // Disconnect SSE shortly after hiding the tab so server stops SSH/Docker polling while idle
+        hideTimer = window.setTimeout(() => {
+          closeStream();
+        }, 5000);
+      } else {
+        if (hideTimer !== null) {
+          window.clearTimeout(hideTimer);
+          hideTimer = null;
+        }
+        if (!es) {
+          void fetchOverview();
+          connectStream();
+        }
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    const ageTimer = setInterval(() => setLastTickAgeSec((s) => s + 1), 1000);
+    return () => {
+      mounted = false;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      if (hideTimer !== null) window.clearTimeout(hideTimer);
+      closeStream();
+      clearInterval(ageTimer);
+    };
+  }, [fetchConfig, fetchOverview, applyOverviewSnapshot, demoSuffix, staticDemo]);
+
+  useEffect(() => {
+    if (!staticDemo) return;
+    const t = setInterval(() => {
+      applyOverviewSnapshot(buildStaticDemoOverview(STATIC_DEMO_CONFIG));
+    }, appearance.refreshIntervalSec * 1000);
+    return () => clearInterval(t);
+  }, [staticDemo, appearance.refreshIntervalSec, applyOverviewSnapshot]);
+
+  useEffect(() => {
+    if (staticDemo || authRequired) return;
+    void fetch('/api/poll-interval', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ intervalMs: appearance.refreshIntervalSec * 1000 }),
+    }).catch(() => {});
+  }, [appearance.refreshIntervalSec, staticDemo, authRequired]);
+
+  const handleLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoggingIn(true);
+    setLoginError('');
+    try {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: passwordInput }),
+      });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        setLoginError(body.error || 'Authentication failed');
+        return;
+      }
+      setPasswordInput('');
+      setAuthRequired(null);
+      await fetchConfig();
+      await fetchOverview(true);
+    } catch {
+      setLoginError('Network error while authenticating');
+    } finally {
+      setLoggingIn(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    await fetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
+    setConfig(null);
+    setOverview(null);
+    setAuthRequired({ mode: 'password' });
+  };
+
+  const toggleDemoMode = async () => {
+    if (!config || staticDemo) return;
+    const nextDemo = !config.demoMode;
+    await fetch('/api/mode', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ demoMode: nextDemo }),
+    });
+    await fetchConfig();
+    await fetchOverview(true);
+  };
+
+  const checkUpdatesNow = async () => {
+    if (staticDemo) return;
+    const res = await fetch('/api/updates/check', { method: 'POST' });
+    if (res.ok) {
+      const data = (await res.json()) as OverviewPayload;
+      applyOverviewSnapshot(data);
+    }
+  };
+
+  if (authRequired) {
+    return (
+      <div className="min-h-screen flex items-center justify-center p-6 ink-1">
+        <CozyBackdrop theme={appearance.theme} />
+        <div className="liquid-glass animate-modal-in w-full max-w-sm rounded-3xl p-6 space-y-4 shadow-2xl">
+          <div className="flex items-center gap-2.5">
+            <div className="surface-chip flex h-9 w-9 items-center justify-center rounded-xl">
+              <Lock className="w-4 h-4 ink-1" />
+            </div>
+            <div>
+              <h1 className="text-sm font-semibold ink-1">Homelab Control</h1>
+              <p className="text-[11px] ink-3">
+                {authRequired.mode === 'proxy'
+                  ? 'Reverse-Proxy Authentication Required'
+                  : 'Sign in to access live infrastructure telemetry'}
+              </p>
+            </div>
+          </div>
+
+          {authRequired.mode === 'proxy' ? (
+            <div className="pill-err rounded-2xl border p-3 text-xs">
+              {authRequired.reason || 'Missing ForwardAuth user header (Remote-User / Tailscale-User-Login).'}
+            </div>
+          ) : (
+            <form onSubmit={handleLogin} className="space-y-3">
+              <input
+                type="password"
+                value={passwordInput}
+                onChange={(e) => setPasswordInput(e.target.value)}
+                placeholder="Admin password"
+                autoFocus
+                className="surface-chip w-full rounded-xl px-3 py-2 text-sm ink-1 placeholder:text-zinc-500 focus:outline-none focus:border-white/35"
+              />
+              {loginError && <p className="text-xs text-rose-300">{loginError}</p>}
+              <button
+                type="submit"
+                disabled={loggingIn || !passwordInput}
+                className="liquid-pill w-full rounded-xl py-2 text-xs font-semibold ink-1 cursor-pointer disabled:opacity-50"
+              >
+                {loggingIn ? 'Signing in...' : 'Sign In'}
+              </button>
+            </form>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (!config) {
+    return (
+      <div className="min-h-screen flex items-center justify-center p-6 ink-1">
+        <CozyBackdrop theme={appearance.theme} />
+        <div className="liquid-glass rounded-3xl px-6 py-5 text-sm">
+          {loadError ? `Failed to load dashboard: ${loadError}` : 'Loading dashboard...'}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <PrivacyProvider config={config}>
+      <WorkspaceShell
+        config={config}
+        overview={overview}
+        cpuHistory={cpuHistory}
+        loadError={loadError}
+        staticDemo={staticDemo}
+        refreshing={refreshing}
+        lastTickAgeSec={lastTickAgeSec}
+        appearance={appearance}
+        setAppearance={setAppearance}
+        onRefresh={() => fetchOverview(true)}
+        onToggleDemoMode={toggleDemoMode}
+        onCheckUpdates={checkUpdatesNow}
+        onLogout={handleLogout}
+      />
+    </PrivacyProvider>
   );
 };

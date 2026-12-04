@@ -4,14 +4,22 @@ services:
     build: .
     container_name: the-house-tour
     restart: unless-stopped
-    # Host networking lets the dashboard reach Tailscale (100.x) and LAN hosts directly
+    # Host networking lets the dashboard reach Tailscale (100.x), LAN hosts, and 127.0.0.1:2375 directly
     network_mode: host
     environment:
       - PORT=${PORT:-3000}
-      - HOMELAB_CONFIG=/app/config/homelab.yaml
-      - HOMELAB_SECRETS=/app/data/secrets.json
-      - HOMELAB_DEMO=${HOMELAB_DEMO:-false}
+      - CONFIG_PATH=${CONFIG_PATH:-/app/config/config.yaml}
+      - HOMELAB_SECRETS=${HOMELAB_SECRETS:-/app/data/secrets.json}
+      # Set DEMO_MODE=true for an instant zero-dependency mock preview
+      - DEMO_MODE=${DEMO_MODE:-false}
+      - READ_ONLY=${READ_ONLY:-false}
+      - TRUST_PROXY_AUTH=${TRUST_PROXY_AUTH:-false}
+      - ADMIN_PASSWORD_HASH=${ADMIN_PASSWORD_HASH:-}
+      - SESSION_SECRET=${SESSION_SECRET:-}
+      - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:-}
+      - SSH_IDLE_TIMEOUT_MS=${SSH_IDLE_TIMEOUT_MS:-900000}
       - HOMELAB_TERMINAL_PIN=${HOMELAB_TERMINAL_PIN:-}
+      - DOCKER_HOST=${DOCKER_HOST:-}
       - IMMICH_API_KEY=${IMMICH_API_KEY:-}
       - JELLYFIN_API_KEY=${JELLYFIN_API_KEY:-}
       - RADARR_API_KEY=${RADARR_API_KEY:-}
@@ -19,11 +27,37 @@ services:
       - PROWLARR_API_KEY=${PROWLARR_API_KEY:-}
       - SEERR_API_KEY=${SEERR_API_KEY:-}
     volumes:
-      - ./config/homelab.yaml:/app/config/homelab.yaml:ro
+      - ./config/config.yaml:/app/config/config.yaml:ro
       - ./data:/app/data
-      - /var/run/docker.sock:/var/run/docker.sock:ro
       # Host proc & rootfs (read-only) for local host telemetry & disk health
       - /proc:/host/proc:ro
       - /:/hostfs:ro
       # Mount your ~/.ssh folder read-only so sshClient picks up keys & config automatically
       - ${HOMELAB_SSH_DIR:-${HOME}/.ssh}:/app/keys:ro
+      # Prefer docker-socket-proxy below instead of mounting raw /var/run/docker.sock into the non-root container:
+      # - /var/run/docker.sock:/var/run/docker.sock:ro
+
+  # Optional hardened Docker Socket Proxy (recommended over raw /var/run/docker.sock).
+  # Enable with: docker compose --profile docker-proxy up -d
+  # and set DOCKER_HOST=tcp://127.0.0.1:2375 (or dockerEndpoint: tcp://127.0.0.1:2375 in config.yaml).
+  docker-socket-proxy:
+    image: lscr.io/linuxserver/socket-proxy:latest
+    container_name: the-house-tour-docker-proxy
+    profiles: ["docker-proxy"]
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /run
+    ports:
+      - "127.0.0.1:2375:2375"
+    environment:
+      - CONTAINERS=1
+      - IMAGES=1
+      - INFO=1
+      - VERSION=1
+      - POST=0
+      - ALLOW_START=0
+      - ALLOW_STOP=0
+      - ALLOW_RESTARTS=0
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro

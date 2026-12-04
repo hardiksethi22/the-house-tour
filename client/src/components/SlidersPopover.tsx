@@ -31,6 +31,47 @@ function sliderFillStyle(value: number, min: number, max: number): React.CSSProp
   return { '--slider-fill': `${pct.toFixed(1)}%` } as React.CSSProperties;
 }
 
+function DarkSwitch({
+  checked,
+  onChange,
+  label,
+  icon,
+}: {
+  checked: boolean;
+  onChange: (next: boolean) => void;
+  label: string;
+  icon?: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      onClick={() => onChange(!checked)}
+      className="flex w-full items-center justify-between gap-3 rounded-xl px-1 py-1 text-left cursor-pointer group"
+    >
+      <span className="inline-flex items-center gap-1.5 ink-1 group-hover:text-white transition">
+        {icon}
+        {label}
+      </span>
+      <span
+        aria-hidden="true"
+        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-200 ${
+          checked
+            ? 'bg-emerald-500/25 border-emerald-400/45'
+            : 'bg-white/[0.07] border-white/[0.14]'
+        }`}
+      >
+        <span
+          className={`inline-block h-3.5 w-3.5 rounded-full shadow-sm transition-transform duration-200 ${
+            checked ? 'translate-x-4 bg-emerald-300' : 'translate-x-0.5 bg-zinc-400'
+          }`}
+        />
+      </span>
+    </button>
+  );
+}
+
 export const SlidersPopover: React.FC<SlidersPopoverProps> = ({
   open,
   settings,
@@ -95,7 +136,7 @@ export const SlidersPopover: React.FC<SlidersPopoverProps> = ({
         <div className="space-y-4 text-xs">
           <label className="block space-y-1.5">
             <div className="flex justify-between ink-2">
-              <span>Canvas Dim</span>
+              <span>Background Dim</span>
               <span className="font-mono ink-1">{Math.round(settings.backdropDim * 100)}%</span>
             </div>
             <input
@@ -145,29 +186,18 @@ export const SlidersPopover: React.FC<SlidersPopoverProps> = ({
           </label>
         </div>
 
-        <div className="mt-4 pt-3.5 border-t border-white/10 space-y-2.5 text-xs">
-          <label className="flex items-center justify-between cursor-pointer">
-            <span className="inline-flex items-center gap-1.5 ink-1">
-              <Bot className="w-3.5 h-3.5 ink-2" />
-              Node Mascots
-            </span>
-            <input
-              type="checkbox"
-              checked={settings.showMascots}
-              onChange={(e) => update('showMascots', e.target.checked)}
-              className="accent-zinc-200 h-4 w-4 rounded cursor-pointer"
-            />
-          </label>
-
-          <label className="flex items-center justify-between cursor-pointer">
-            <span className="ink-1">Compact Card Density</span>
-            <input
-              type="checkbox"
-              checked={settings.compactCards}
-              onChange={(e) => update('compactCards', e.target.checked)}
-              className="accent-zinc-200 h-4 w-4 rounded cursor-pointer"
-            />
-          </label>
+        <div className="mt-4 pt-3.5 border-t border-white/10 space-y-2 text-xs">
+          <DarkSwitch
+            label="Node Mascots"
+            icon={<Bot className="w-3.5 h-3.5 ink-2" />}
+            checked={settings.showMascots}
+            onChange={(next) => update('showMascots', next)}
+          />
+          <DarkSwitch
+            label="Compact Card Density"
+            checked={settings.compactCards}
+            onChange={(next) => update('compactCards', next)}
+          />
         </div>
 
         <button

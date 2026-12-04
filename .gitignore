@@ -38,6 +38,8 @@ dist/
 .env.local
 
 ### Personal homelab inventory, secrets & SSH keys (keep out of open-source git!) ###
+config/config.yaml
+config.yaml
 config/homelab.yaml
 config/secrets.json
 /src/

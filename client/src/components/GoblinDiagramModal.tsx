@@ -22,6 +22,7 @@ import type {
   HostTelemetry,
   SanitizedHomelabConfig,
 } from '../../../shared/types';
+import { usePrivacy } from '../utils/privacy';
 
 interface GoblinDiagramModalProps {
   open: boolean;
@@ -440,6 +441,7 @@ const LiveMeshBlueprint: React.FC<{
   containers: ContainerInfo[];
   appHealth: Record<string, AppHealthStatus>;
 }> = ({ config, hosts, containers, appHealth }) => {
+  const privacy = usePrivacy();
   const meshColors = ['#58a6ff', '#f0883e', '#3fb950', '#bc8cff', '#39c5cf'];
   const reachableApps = config.apps.filter((a) => appHealth[a.id]?.reachable).length;
 
@@ -464,11 +466,13 @@ const LiveMeshBlueprint: React.FC<{
                       className="rounded px-1.5 py-0.5 font-mono text-[9.5px] font-semibold"
                       style={{ backgroundColor: `${c}22`, color: c, border: `1px solid ${c}55` }}
                     >
-                      {srv.name}
+                      {privacy.redactHostName(srv.id, srv.name)}
                     </span>
                     <span className="text-[#8b949e] truncate max-w-[140px]">{srv.os}</span>
                   </div>
-                  <span className="font-mono text-[10.5px] text-[#c9d1d9]">{srv.tailscaleIp}</span>
+                  <span className="font-mono text-[10.5px] text-[#c9d1d9]">
+                    {privacy.redactIp(srv.tailscaleIp)}
+                  </span>
                 </div>
               );
             })}
@@ -529,9 +533,11 @@ const LiveMeshBlueprint: React.FC<{
                 <div className="flex items-center gap-2 min-w-0">
                   <Server className="w-4 h-4 shrink-0" style={{ color }} />
                   <div className="min-w-0">
-                    <div className="truncate text-sm font-bold text-white">{srv.name}</div>
+                    <div className="truncate text-sm font-bold text-white">
+                      {privacy.redactHostName(srv.id, srv.name)}
+                    </div>
                     <div className="truncate font-mono text-[10px] text-[#8b949e]">
-                      {srv.tailscaleIp} · {srv.hostname}
+                      {privacy.redactIp(srv.tailscaleIp)} · {privacy.redactHostName(srv.id, srv.hostname)}
                     </div>
                   </div>
                 </div>

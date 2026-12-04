@@ -5,33 +5,40 @@ import Docker from 'dockerode';
 import type {
   AppConfig,
   AppHealthStatus,
+  AppInsight,
   ContainerInfo,
   DiskMountHealth,
   HomelabConfig,
   HostTelemetry,
   OverviewPayload,
   ServerConfig,
+  ServiceHealthState,
   TailscaleLivePeer,
 } from '../shared/types.js';
+import { buildAutoDiscoveredApps } from '../shared/autoApps.js';
 import { collectAllAppInsights } from './appInsights.js';
 import { buildDemoOverview } from './demoData.js';
+import { probeHttpEndpoint } from './httpProbe.js';
 import { enrichContainersWithUpdates } from './imageUpdates.js';
-import { execSshCommand } from './sshClient.js';
+import { closeAllPooledSshClients, execSshCommand } from './sshClient.js';
 
 const execFileAsync = promisify(execFile);
 
 interface CpuSample {
   total: number;
   idle: number;
+  percent?: number;
 }
 
 const prevCpuByServer = new Map<string, CpuSample>();
 
 const SMART_CACHE_TTL_MS = 10 * 60 * 1000;
-const DOCKER_STATS_CACHE_TTL_MS = 30 * 1000;
-const SSH_DOCKER_CACHE_TTL_MS = 30 * 1000;
-const TERMUX_CACHE_TTL_MS = 20 * 1000;
-const TAILSCALE_CACHE_TTL_MS = 30 * 1000;
+const DISK_PROBE_CACHE_TTL_MS = 60 * 1000;
+const DOCKER_STATS_CACHE_TTL_MS = 60 * 1000;
+const SSH_DOCKER_CACHE_TTL_MS = 90 * 1000;
+const SSH_DOCKER_STATS_FALLBACK_TTL_MS = 120 * 1000;
+const TERMUX_CACHE_TTL_MS = 25 * 1000;
+const TAILSCALE_CACHE_TTL_MS = 15 * 1000;
 const APP_PROBE_CACHE_TTL_MS = 20 * 1000;
 const PROXY_NO_STATS_TTL_MS = 5 * 60 * 1000;
 
@@ -43,14 +50,20 @@ interface CachedDockerStats {
 }
 
 const smartCache = new Map<string, { raw: string; fetchedAt: number }>();
+const diskCache = new Map<string, { raw: string; fetchedAt: number }>();
+const prevContainerCpuSamples = new Map<string, { totalUsage: number; systemCpuUsage: number }>();
+const containerEnvPortCache = new Map<string, number | null>();
 const dockerStatsCache = new Map<string, CachedDockerStats>();
 const sshDockerCache = new Map<string, { containers: ContainerInfo[]; fetchedAt: number }>();
 const proxyNoStatsUntil = new Map<string, number>();
 const termuxCache = new Map<string, { result: { host: HostTelemetry; containers: ContainerInfo[] }; fetchedAt: number }>();
+const prevTailnetOnline = new Map<string, boolean>();
 let tailscaleCache: { peers: TailscaleLivePeer[]; fetchedAt: number } | null = null;
 let appProbeCache: {
   appHealth: Record<string, AppHealthStatus>;
   appInsights: OverviewPayload['appInsights'];
+  discoveredApps: AppConfig[];
+  discoveredSig: string;
   fetchedAt: number;
 } | null = null;
 
@@ -66,33 +79,70 @@ async function mapLimit<T>(items: T[], limit: number, fn: (item: T) => Promise<v
   await Promise.all(workers);
 }
 
-const FAST_PROBE_SCRIPT = [
+const LINUX_FAST_PROBE_SCRIPT = [
   'P=/proc; [ -d /host/proc ] && P=/host/proc',
   'echo "__UPTIME__"; cat $P/uptime 2>/dev/null || uptime || true',
   'echo "__LOAD__"; cat $P/loadavg 2>/dev/null || true',
   'echo "__STAT__"; head -n 1 $P/stat 2>/dev/null || true',
   'echo "__MEM__"; cat $P/meminfo 2>/dev/null || true',
-  'echo "__DISK__"; df -kP -T -x tmpfs -x devtmpfs -x squashfs -x overlay -x efivarfs 2>/dev/null || df -k / /hostfs 2>/dev/null || true',
-  'echo "__TEMP__"; cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null || true',
-  'echo "__BATT__"; termux-battery-status 2>/dev/null || true',
+  'echo "__TEMP__"; cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null || cat /sys/class/thermal/thermal_zone1/temp 2>/dev/null || true',
+  'echo "__BATT__"; for b in /sys/class/power_supply/BAT*; do if [ -r "$b/capacity" ]; then c=$(cat "$b/capacity" 2>/dev/null); s=$(cat "$b/status" 2>/dev/null); if [ -n "$c" ]; then printf "{\\"percentage\\":%s,\\"status\\":\\"%s\\"}\\n" "$c" "${s:-UNKNOWN}"; break; fi; fi; done; true',
 ].join('; ');
+
+const TERMUX_FAST_PROBE_SCRIPT = [
+  'echo "__UPTIME__"; cat /proc/uptime 2>/dev/null || uptime || true',
+  'echo "__LOAD__"; cat /proc/loadavg 2>/dev/null || true',
+  'echo "__STAT__"; head -n 1 /proc/stat 2>/dev/null || (if command -v su >/dev/null; then if command -v timeout >/dev/null; then timeout 2 su -c "head -n 1 /proc/stat" </dev/null 2>/dev/null; else su -c "head -n 1 /proc/stat" </dev/null 2>/dev/null; fi; else false; fi) || (top -n 1 -b 2>/dev/null | grep -m1 "%cpu") || true',
+  'echo "__MEM__"; cat /proc/meminfo 2>/dev/null || true',
+  'echo "__TEMP__"; cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null || cat /sys/class/thermal/thermal_zone1/temp 2>/dev/null || true',
+  'echo "__BATT__"; termux-battery-status 2>/dev/null || (for b in /sys/class/power_supply/battery /sys/class/power_supply/bms /sys/class/power_supply/BAT*; do if [ -r "$b/capacity" ]; then c=$(cat "$b/capacity" 2>/dev/null); s=$(cat "$b/status" 2>/dev/null); [ -n "$c" ] && printf "{\\"percentage\\":%s,\\"status\\":\\"%s\\"}\\n" "$c" "${s:-UNKNOWN}" && exit 0; fi; done; dumpsys battery 2>/dev/null || (if command -v su >/dev/null; then if command -v timeout >/dev/null; then timeout 2 su -c "dumpsys battery" </dev/null 2>/dev/null; else su -c "dumpsys battery" </dev/null 2>/dev/null; fi; fi)) || true',
+].join('; ');
+
+export function buildFastProbeScript(metricsMode?: ServerConfig['metricsMode']): string {
+  return metricsMode === 'ssh-termux' ? TERMUX_FAST_PROBE_SCRIPT : LINUX_FAST_PROBE_SCRIPT;
+}
+
+const DISK_PROBE_SCRIPT =
+  'df -kP -T -x tmpfs -x devtmpfs -x squashfs -x overlay -x efivarfs 2>/dev/null || df -k /data /storage/emulated /storage/emulated/0 / /hostfs 2>/dev/null || df -k 2>/dev/null || true';
 
 const SMART_PROBE_SCRIPT =
   'for d in /dev/sd? /dev/nvme?n?; do [ -e "$d" ] && (sudo -n smartctl -H "$d" 2>/dev/null || smartctl -H "$d" 2>/dev/null || true); done; true';
 
-export function parseCpuPercent(serverId: string, statLine: string, fallbackLoadRatio: number): number {
+export function parseCpuPercent(
+  serverId: string,
+  statLine: string,
+  fallbackLoadRatio: number,
+  metricsMode?: ServerConfig['metricsMode'],
+): number {
+  const topMatch = statLine.match(/(\d+(?:\.\d+)?)%cpu.*?(\d+(?:\.\d+)?)%idle/i);
+  if (topMatch) {
+    const totalCpu = Number(topMatch[1]);
+    const idleCpu = Number(topMatch[2]);
+    if (totalCpu > 0) {
+      return Math.max(0, Math.min(100, Number((((totalCpu - idleCpu) / totalCpu) * 100).toFixed(1))));
+    }
+  }
+
   const parts = statLine.trim().split(/\s+/);
   if (parts[0] === 'cpu' && parts.length >= 5) {
     const nums = parts.slice(1).map((n) => Number(n) || 0);
     const total = nums.reduce((a, b) => a + b, 0);
     const idle = (nums[3] || 0) + (nums[4] || 0);
     const prev = prevCpuByServer.get(serverId);
-    prevCpuByServer.set(serverId, { total, idle });
 
     if (prev && total > prev.total) {
       const deltaTotal = total - prev.total;
       const deltaIdle = idle - prev.idle;
-      return Math.max(0, Math.min(100, Number((((deltaTotal - deltaIdle) / deltaTotal) * 100).toFixed(1))));
+      const pct = Math.max(0, Math.min(100, Number((((deltaTotal - deltaIdle) / deltaTotal) * 100).toFixed(1))));
+      prevCpuByServer.set(serverId, { total, idle, percent: pct });
+      return pct;
+    }
+    if (prev && total === prev.total && prev.percent !== undefined) {
+      return prev.percent;
+    }
+    prevCpuByServer.set(serverId, { total, idle, percent: prev?.percent });
+    if (total > 0 && metricsMode === 'ssh-termux') {
+      return Math.max(0, Math.min(100, Number((((total - idle) / total) * 100).toFixed(1))));
     }
   }
   return Math.max(0, Math.min(100, Number((fallbackLoadRatio * 100).toFixed(1))));
@@ -109,7 +159,7 @@ function formatDurationSeconds(sec: number): string {
   return `up ${parts.join(' ')}`;
 }
 
-function parseDiskHealth(diskRaw: string, smartRaw: string): DiskMountHealth[] {
+function parseDiskHealth(diskRaw: string, smartRaw: string, server?: ServerConfig): DiskMountHealth[] {
   let smartStatus: DiskMountHealth['smartStatus'] = 'UNKNOWN';
   if (/SMART overall-health self-assessment test result:\s*PASSED|SMART Health Status:\s*OK/i.test(smartRaw)) {
     smartStatus = 'PASSED';
@@ -119,15 +169,16 @@ function parseDiskHealth(diskRaw: string, smartRaw: string): DiskMountHealth[] {
 
   const mounts: DiskMountHealth[] = [];
   const seen = new Set<string>();
+  const isTermux = server?.metricsMode === 'ssh-termux';
 
   for (const line of diskRaw.split(/\r?\n/)) {
     if (!line.trim() || line.startsWith('Filesystem')) continue;
     const cols = line.trim().split(/\s+/);
-    let fsName = cols[0];
+    const fsName = cols[0];
     let fsType: string | undefined;
-    let totalKb = 0;
-    let usedKb = 0;
-    let mountpoint = '';
+    let totalKb: number;
+    let usedKb: number;
+    let mountpoint: string;
 
     if (cols.length >= 7 && cols[5].endsWith('%')) {
       fsType = cols[1];
@@ -143,6 +194,7 @@ function parseDiskHealth(diskRaw: string, smartRaw: string): DiskMountHealth[] {
     }
 
     if (totalKb < 500_000 || !mountpoint) continue;
+    if (fsName === 'tmpfs' || fsName === 'magisk' || fsName.startsWith('overlay')) continue;
     if (
       mountpoint.startsWith('/boot') ||
       mountpoint.startsWith('/hostfs/boot') ||
@@ -154,12 +206,23 @@ function parseDiskHealth(diskRaw: string, smartRaw: string): DiskMountHealth[] {
       mountpoint.startsWith('/apex') ||
       mountpoint.startsWith('/product') ||
       mountpoint.startsWith('/odm') ||
+      mountpoint.startsWith('/my_') ||
       fsType === 'efivarfs'
     ) {
       continue;
     }
-    if (seen.has(mountpoint)) continue;
-    seen.add(mountpoint);
+    if (isTermux && mountpoint === '/' && totalKb < 2_000_000) {
+      continue;
+    }
+
+    const displayMount =
+      isTermux && mountpoint === '/data/user/0' ? '/data' : mountpoint;
+
+    // Android mirrors /data and /storage/emulated with identical blocks; keep primary mount once
+    if (seen.has(displayMount) || (isTermux && mountpoint === '/storage/emulated' && seen.has('/data'))) {
+      continue;
+    }
+    seen.add(displayMount);
 
     const totalGb = Number((totalKb / 1024 / 1024).toFixed(1));
     const usedGb = Number((usedKb / 1024 / 1024).toFixed(1));
@@ -174,12 +237,12 @@ function parseDiskHealth(diskRaw: string, smartRaw: string): DiskMountHealth[] {
 
     mounts.push({
       filesystem: fsName,
-      mountpoint,
+      mountpoint: displayMount,
       fsType,
       usedGb,
       totalGb,
       usedPercent,
-      smartStatus: isNetworkMount ? undefined : smartStatus,
+      smartStatus: isNetworkMount || isTermux ? undefined : smartStatus,
       health,
       isNetworkMount,
     });
@@ -206,17 +269,23 @@ export function parseProbeOutput(
   }
 
   let uptime = 'online';
-  const uptimeVal = Number((sections.UPTIME || '').trim().split(/\s+/)[0]);
+  const rawUptime = (sections.UPTIME || '').trim();
+  const uptimeVal = Number(rawUptime.split(/\s+/)[0]);
   if (!Number.isNaN(uptimeVal) && uptimeVal > 0) {
     uptime = formatDurationSeconds(uptimeVal);
-  } else if (sections.UPTIME?.trim()) {
-    uptime = sections.UPTIME.trim();
+  } else if (rawUptime) {
+    uptime = rawUptime.replace(/,?\s*load average:.*$/i, '').replace(/^\d{1,2}:\d{2}:\d{2}\s+/, '').trim() || rawUptime;
   }
 
   let loadAvg: [number, number, number] | undefined;
   const loadParts = (sections.LOAD || '').trim().split(/\s+/);
-  if (loadParts.length >= 3) {
+  if (loadParts.length >= 3 && !Number.isNaN(Number(loadParts[0]))) {
     loadAvg = [Number(loadParts[0]) || 0, Number(loadParts[1]) || 0, Number(loadParts[2]) || 0];
+  } else {
+    const m = rawUptime.match(/load average:\s*([\d.]+),\s*([\d.]+),\s*([\d.]+)/i);
+    if (m) {
+      loadAvg = [Number(m[1]) || 0, Number(m[2]) || 0, Number(m[3]) || 0];
+    }
   }
 
   const memMap: Record<string, number> = {};
@@ -231,7 +300,13 @@ export function parseProbeOutput(
   const memoryUsedGb = Number((memUsedKb / 1024 / 1024).toFixed(2));
   const memoryPercent = memTotalKb > 0 ? Math.round((memUsedKb / memTotalKb) * 100) : 0;
 
-  const disks = parseDiskHealth(sections.DISK || '', sections.SMART || '');
+  const swapTotalKb = memMap.SwapTotal || 0;
+  const swapFreeKb = memMap.SwapFree ?? swapTotalKb;
+  const swapUsedKb = Math.max(0, swapTotalKb - swapFreeKb);
+  const swapTotalGb = swapTotalKb > 0 ? Number((swapTotalKb / 1024 / 1024).toFixed(2)) : undefined;
+  const swapUsedGb = swapTotalKb > 0 ? Number((swapUsedKb / 1024 / 1024).toFixed(2)) : undefined;
+
+  const disks = parseDiskHealth(sections.DISK || '', sections.SMART || '', server);
   const primaryDisk =
     disks.find((d) => d.mountpoint === '/' || d.mountpoint === '/hostfs' || d.mountpoint === '/data') ||
     disks[0];
@@ -244,9 +319,10 @@ export function parseProbeOutput(
 
   let batteryPercent: number | undefined;
   let batteryStatus: string | undefined;
-  if (sections.BATT?.trim().startsWith('{')) {
+  const battRaw = (sections.BATT || '').trim();
+  if (battRaw.startsWith('{')) {
     try {
-      const batt = JSON.parse(sections.BATT.trim()) as {
+      const batt = JSON.parse(battRaw) as {
         percentage?: number;
         status?: string;
         temperature?: number;
@@ -259,12 +335,27 @@ export function parseProbeOutput(
     } catch {
       // Ignore partial Termux battery JSON
     }
+  } else if (battRaw.includes('level:')) {
+    const levelMatch = battRaw.match(/level:\s*(\d+)/i);
+    if (levelMatch) batteryPercent = Number(levelMatch[1]);
+    const acMatch = battRaw.match(/(AC|USB|Wireless)\s+powered:\s*true/i);
+    const statusCodeMatch = battRaw.match(/status:\s*(\d+)/i);
+    if (batteryPercent === 100 && acMatch) batteryStatus = 'Full';
+    else if (acMatch || statusCodeMatch?.[1] === '2') batteryStatus = 'Charging';
+    else if (statusCodeMatch?.[1] === '5') batteryStatus = 'Full';
+    else batteryStatus = 'Discharging';
+    const tempMatch = battRaw.match(/\btemperature:\s*(\d+)/i);
+    if (tempMatch && !temperatureC) {
+      const deciC = Number(tempMatch[1]);
+      if (deciC > 50 && deciC < 1000) temperatureC = Number((deciC / 10).toFixed(1));
+    }
   }
 
   const cpuPercent = parseCpuPercent(
     server.id,
     sections.STAT || '',
     loadAvg ? loadAvg[0] / Math.max(1, server.specs.cores) : 0.1,
+    server.metricsMode,
   );
 
   return {
@@ -278,6 +369,8 @@ export function parseProbeOutput(
     memoryUsedGb,
     memoryTotalGb,
     memoryPercent,
+    swapUsedGb,
+    swapTotalGb,
     diskUsedGb: primaryDisk?.usedGb,
     diskTotalGb: primaryDisk?.totalGb,
     diskPercent: primaryDisk?.usedPercent,
@@ -291,6 +384,31 @@ export function parseProbeOutput(
 }
 
 export function createDockerClient(server: ServerConfig): Docker | null {
+  if (server.metricsMode === 'local-linux') {
+    const envDockerHost = process.env.DOCKER_HOST?.trim();
+    if (envDockerHost) {
+      if (envDockerHost.startsWith('unix://') || envDockerHost.startsWith('/')) {
+        const socketPath = envDockerHost.replace(/^unix:\/\//, '');
+        if (fs.existsSync(socketPath)) {
+          return new Docker({ socketPath });
+        }
+      } else {
+        try {
+          const normalized = envDockerHost.includes('://') ? envDockerHost : `tcp://${envDockerHost}`;
+          const parsed = new URL(normalized);
+          if (parsed.hostname) {
+            return new Docker({
+              host: parsed.hostname,
+              port: Number(parsed.port) || 2375,
+              protocol: parsed.protocol === 'https:' ? 'https' : 'http',
+            });
+          }
+        } catch {
+          // Ignore malformed DOCKER_HOST and fall back to server.docker config
+        }
+      }
+    }
+  }
   if (server.docker.mode === 'socket') {
     const socketPath = server.docker.socketPath || '/var/run/docker.sock';
     if (fs.existsSync(socketPath)) {
@@ -308,16 +426,33 @@ export function createDockerClient(server: ServerConfig): Docker | null {
   return null;
 }
 
-function calcDockerCpuPercent(stats: Docker.ContainerStats): number | null {
+function calcDockerCpuPercent(containerId: string, stats: Docker.ContainerStats): number | null {
   try {
-    const cpuDelta =
-      stats.cpu_stats.cpu_usage.total_usage - (stats.precpu_stats?.cpu_usage?.total_usage ?? 0);
-    const systemDelta =
-      (stats.cpu_stats.system_cpu_usage ?? 0) - (stats.precpu_stats?.system_cpu_usage ?? 0);
+    const totalUsage = stats.cpu_stats?.cpu_usage?.total_usage ?? 0;
+    const systemCpu = stats.cpu_stats?.system_cpu_usage ?? 0;
     const onlineCpus =
-      stats.cpu_stats.online_cpus || stats.cpu_stats.cpu_usage.percpu_usage?.length || 1;
-    if (systemDelta > 0 && cpuDelta >= 0) {
-      return Number(((cpuDelta / systemDelta) * onlineCpus * 100).toFixed(2));
+      stats.cpu_stats?.online_cpus || stats.cpu_stats?.cpu_usage?.percpu_usage?.length || 1;
+
+    const prev = prevContainerCpuSamples.get(containerId);
+    if (totalUsage > 0 && systemCpu > 0) {
+      prevContainerCpuSamples.set(containerId, { totalUsage, systemCpuUsage: systemCpu });
+    }
+
+    const preTotal = stats.precpu_stats?.cpu_usage?.total_usage ?? 0;
+    const preSystem = stats.precpu_stats?.system_cpu_usage ?? 0;
+
+    if (preSystem > 0 && systemCpu > preSystem && totalUsage >= preTotal) {
+      return Number((((totalUsage - preTotal) / (systemCpu - preSystem)) * onlineCpus * 100).toFixed(2));
+    }
+
+    if (prev && systemCpu > prev.systemCpuUsage && totalUsage >= prev.totalUsage) {
+      return Number(
+        (
+          ((totalUsage - prev.totalUsage) / (systemCpu - prev.systemCpuUsage)) *
+          onlineCpus *
+          100
+        ).toFixed(2),
+      );
     }
   } catch {
     // ignore
@@ -369,18 +504,18 @@ async function collectContainersViaDockerApi(server: ServerConfig, docker: Docke
     const skipProxyStats = now < noStatsUntil;
 
     if (!skipProxyStats && runningIds.length > 0) {
-      // Bound concurrent /stats calls so dockerd does not spike computing cgroup deltas for every container at once.
-      await mapLimit(runningIds, 3, async (id) => {
+      // Use ?one-shot=true so dockerd returns instant cgroup snapshots instead of blocking 1s per container.
+      await mapLimit(runningIds, 4, async (id) => {
         try {
-          const rawStats = (await Promise.race([
-            docker.getContainer(id).stats({ stream: false }),
+          const rawStats = await Promise.race([
+            docker.getContainer(id).stats({ stream: false, 'one-shot': true } as unknown as { stream: false }),
             new Promise<never>((_, rej) => setTimeout(() => rej(new Error('stats timeout')), 2200)),
-          ])) as Docker.ContainerStats;
+          ]);
           const cache = rawStats.memory_stats?.stats?.cache ?? rawStats.memory_stats?.stats?.inactive_file ?? 0;
           const usedBytes = Math.max(0, (rawStats.memory_stats?.usage ?? 0) - cache);
           const limitBytes = rawStats.memory_stats?.limit ?? 0;
           statsMap.set(id, {
-            cpu: calcDockerCpuPercent(rawStats),
+            cpu: calcDockerCpuPercent(id, rawStats),
             memMb: usedBytes > 0 ? Math.round(usedBytes / 1024 / 1024) : null,
             limitMb: limitBytes > 0 ? Math.round(limitBytes / 1024 / 1024) : null,
           });
@@ -404,6 +539,35 @@ async function collectContainersViaDockerApi(server: ServerConfig, docker: Docke
     });
   }
 
+  // Inspect host-networked dashboard/web containers once to read their true PORT= env (e.g. PORT=3003)
+  await mapLimit(
+    list.filter(
+      (item) =>
+        item.State === 'running' &&
+        (item.Ports || []).length === 0 &&
+        item.HostConfig?.NetworkMode === 'host' &&
+        !containerEnvPortCache.has(item.Id) &&
+        ((item.Names?.[0] || '').toLowerCase().includes('house-tour') ||
+          item.Image.toLowerCase().includes('the-house-tour')),
+    ),
+    2,
+    async (item) => {
+      try {
+        const info = await Promise.race([
+          docker.getContainer(item.Id).inspect(),
+          new Promise<never>((_, rej) => setTimeout(() => rej(new Error('inspect timeout')), 1500)),
+        ]);
+        const portEnv = (info.Config?.Env || [])
+          .map((e) => e.match(/^PORT=(\d+)$/))
+          .find((m) => Boolean(m));
+        const portNum = portEnv ? Number(portEnv[1]) : null;
+        containerEnvPortCache.set(item.Id, portNum && portNum > 0 ? portNum : null);
+      } catch {
+        containerEnvPortCache.set(item.Id, null);
+      }
+    },
+  );
+
   return list.map((item) => {
     const cleanName = (item.Names?.[0] || item.Id.slice(0, 12)).replace(/^\//, '');
     const st = statsMap.get(item.Id);
@@ -414,6 +578,17 @@ async function collectContainersViaDockerApi(server: ServerConfig, docker: Docke
           .map((p) => `${p.PublicPort ? `${p.PublicPort}:` : ''}${p.PrivatePort}/${p.Type}`),
       ),
     );
+    if (
+      ports.length === 0 &&
+      (cleanName.toLowerCase().includes('house-tour') || item.Image.toLowerCase().includes('the-house-tour'))
+    ) {
+      const inspectedPort = containerEnvPortCache.get(item.Id);
+      const runtimePort =
+        inspectedPort || (server.metricsMode === 'local-linux' ? Number(process.env.PORT) || undefined : undefined);
+      if (runtimePort) {
+        ports.push(`${runtimePort}:${runtimePort}/tcp`);
+      }
+    }
     const state = (['running', 'exited', 'paused', 'restarting', 'dead'].includes(item.State)
       ? item.State
       : 'unknown') as ContainerInfo['state'];
@@ -452,12 +627,23 @@ function parseMemSizeMb(token: string): number | null {
 
 async function collectContainersViaSsh(server: ServerConfig): Promise<ContainerInfo[]> {
   const cmd =
-    'docker ps -a --format "{{.ID}}\\t{{.Names}}\\t{{.Image}}\\t{{.State}}\\t{{.Status}}\\t{{.Ports}}\\t{{.Label \\"com.docker.compose.project\\"}}"; echo "__STATS__"; docker stats --no-stream --format "{{.Name}}\\t{{.CPUPerc}}\\t{{.MemUsage}}"; echo "__DIGESTS__"; docker image ls --digests --no-trunc --format "{{.Repository}}:{{.Tag}}\\t{{.Digest}}"';
+    'docker ps -a --format "{{.ID}}\\t{{.Names}}\\t{{.Image}}\\t{{.State}}\\t{{.Status}}\\t{{.Ports}}\\t{{.Label \\"com.docker.compose.project\\"}}"; echo "__STATS__"; docker stats --no-stream --format "{{.Name}}\\t{{.CPUPerc}}\\t{{.MemUsage}}"; echo "__DIGESTS__"; docker image ls --digests --no-trunc --format "{{.Repository}}:{{.Tag}}\\t{{.Digest}}"; echo "__HOSTPORTS__"; docker inspect --format "{{.Name}}\\t{{range .Config.Env}}{{.}} {{end}}" the-house-tour 2>/dev/null || true';
   const raw = await execSshCommand(server, cmd, 8000);
   const [psPart, restPart = ''] = raw.split('__STATS__');
-  const [statsPart, digestsPart = ''] = restPart.split('__DIGESTS__');
+  const [statsPart, tailPart = ''] = restPart.split('__DIGESTS__');
+  const [digestsPart, hostPortsPart = ''] = tailPart.split('__HOSTPORTS__');
   const statsMap = new Map<string, { cpu: number | null; memMb: number | null; limitMb: number | null }>();
   const digestMap = new Map<string, string>();
+  const envPortByName = new Map<string, number>();
+
+  for (const line of hostPortsPart.split(/\r?\n/)) {
+    const [rawName, envStr = ''] = line.split('\t');
+    const clean = (rawName || '').replace(/^\//, '').trim();
+    const portMatch = envStr.match(/\bPORT=(\d+)\b/);
+    if (clean && portMatch) {
+      envPortByName.set(clean, Number(portMatch[1]));
+    }
+  }
 
   for (const line of digestsPart.split(/\r?\n/)) {
     const [repoTag, digest] = line.split('\t');
@@ -483,13 +669,19 @@ async function collectContainersViaSsh(server: ServerConfig): Promise<ContainerI
     if (!line.trim()) continue;
     const [id, name, image, stateRaw, status, portsRaw, project] = line.split('\t');
     if (!name) continue;
-    const st = statsMap.get(name.trim());
+    const cleanName = name.trim();
+    const st = statsMap.get(cleanName);
+    const ports = portsRaw ? portsRaw.split(',').map((p) => p.trim()).filter(Boolean) : [];
+    const envPort = envPortByName.get(cleanName);
+    if (ports.length === 0 && envPort) {
+      ports.push(`${envPort}:${envPort}/tcp`);
+    }
     const state = (['running', 'exited', 'paused', 'restarting', 'dead'].includes(stateRaw)
       ? stateRaw
       : 'unknown') as ContainerInfo['state'];
     out.push({
       id: `${server.id}-${id}`,
-      name: name.trim(),
+      name: cleanName,
       serverId: server.id,
       image: image || '',
       imageDigest: digestMap.get((image || '').trim()) || digestMap.get(`${(image || '').trim()}:latest`),
@@ -497,7 +689,7 @@ async function collectContainersViaSsh(server: ServerConfig): Promise<ContainerI
       status: status || state,
       health: parseHealthFromStatus(status || ''),
       project: project || undefined,
-      ports: portsRaw ? portsRaw.split(',').map((p) => p.trim()).filter(Boolean) : [],
+      ports,
       networks: [],
       mounts: [],
       cpuPercent: st?.cpu ?? null,
@@ -508,10 +700,10 @@ async function collectContainersViaSsh(server: ServerConfig): Promise<ContainerI
   return out;
 }
 
-async function collectContainersViaSshCached(server: ServerConfig): Promise<ContainerInfo[]> {
+async function collectContainersViaSshCached(server: ServerConfig, ttlMs = SSH_DOCKER_CACHE_TTL_MS): Promise<ContainerInfo[]> {
   const now = Date.now();
   const cached = sshDockerCache.get(server.id);
-  if (cached && now - cached.fetchedAt < SSH_DOCKER_CACHE_TTL_MS) {
+  if (cached && now - cached.fetchedAt < ttlMs) {
     return cached.containers;
   }
   const fresh = await collectContainersViaSsh(server);
@@ -519,10 +711,13 @@ async function collectContainersViaSshCached(server: ServerConfig): Promise<Cont
   return fresh;
 }
 
-async function collectServerLive(server: ServerConfig): Promise<{ host: HostTelemetry; containers: ContainerInfo[] }> {
-  if (server.metricsMode === 'ssh-termux') {
+async function collectServerLive(
+  server: ServerConfig,
+  bypassProbeCaches = false,
+): Promise<{ host: HostTelemetry; containers: ContainerInfo[] }> {
+  if (server.metricsMode === 'ssh-termux' && !bypassProbeCaches) {
     const cached = termuxCache.get(server.id);
-    if (cached && Date.now() - cached.fetchedAt < TERMUX_CACHE_TTL_MS) {
+    if (cached && cached.result.host.online && Date.now() - cached.fetchedAt < TERMUX_CACHE_TTL_MS) {
       return cached.result;
     }
   }
@@ -538,7 +733,11 @@ async function collectServerLive(server: ServerConfig): Promise<{ host: HostTele
         const missingStats = containers.some((c) => c.state === 'running' && c.cpuPercent === null);
         if (missingStats && server.ssh?.enabled) {
           try {
-            const sshContainers = await collectContainersViaSshCached(server);
+            // When socket-proxy blocks /stats, only sample `docker stats --no-stream` over SSH every 2 minutes
+            const sshContainers = await collectContainersViaSshCached(
+              server,
+              bypassProbeCaches ? 0 : SSH_DOCKER_STATS_FALLBACK_TTL_MS,
+            );
             const sshByName = new Map(sshContainers.map((c) => [c.name, c]));
             containers = containers.map((c) => {
               const match = sshByName.get(c.name);
@@ -562,7 +761,7 @@ async function collectServerLive(server: ServerConfig): Promise<{ host: HostTele
     }
     if (containers.length === 0 && server.ssh?.enabled) {
       try {
-        containers = await collectContainersViaSshCached(server);
+        containers = await collectContainersViaSshCached(server, bypassProbeCaches ? 0 : SSH_DOCKER_CACHE_TTL_MS);
         dockerError = undefined;
       } catch (err) {
         dockerError = dockerError || (err instanceof Error ? err.message : String(err));
@@ -572,17 +771,37 @@ async function collectServerLive(server: ServerConfig): Promise<{ host: HostTele
 
   try {
     let probeRaw = '';
+    const fastProbeScript = buildFastProbeScript(server.metricsMode);
     if (server.metricsMode === 'local-linux' && process.platform === 'linux') {
-      const { stdout } = await execFileAsync('sh', ['-c', FAST_PROBE_SCRIPT], { timeout: 4500 });
+      const { stdout } = await execFileAsync('sh', ['-c', fastProbeScript], { timeout: 4000 });
       probeRaw = stdout;
     } else if (server.ssh?.enabled) {
-      probeRaw = await execSshCommand(server, FAST_PROBE_SCRIPT, 7000);
+      probeRaw = await execSshCommand(server, fastProbeScript, 4500);
     } else {
       throw new Error('No local Linux procfs or SSH metrics transport configured');
     }
 
+    const now = Date.now();
+    const cachedDisk = diskCache.get(server.id);
+    let diskRaw = cachedDisk?.raw ?? '';
+    if (bypassProbeCaches || !cachedDisk || now - cachedDisk.fetchedAt >= DISK_PROBE_CACHE_TTL_MS) {
+      try {
+        if (server.metricsMode === 'local-linux' && process.platform === 'linux') {
+          const { stdout } = await execFileAsync('sh', ['-c', DISK_PROBE_SCRIPT], { timeout: 4500 });
+          diskRaw = stdout;
+        } else if (server.ssh?.enabled) {
+          diskRaw = await execSshCommand(server, DISK_PROBE_SCRIPT, 4500);
+        }
+        diskCache.set(server.id, { raw: diskRaw, fetchedAt: now });
+      } catch {
+        // Keep last cached disk stats if a mount temporarily stalls
+      }
+    }
+    if (diskRaw) {
+      probeRaw = `${probeRaw}\n__DISK__\n${diskRaw}`;
+    }
+
     if (server.metricsMode !== 'ssh-termux') {
-      const now = Date.now();
       const cachedSmart = smartCache.get(server.id);
       let smartRaw = cachedSmart?.raw ?? '';
       if (!cachedSmart || now - cachedSmart.fetchedAt >= SMART_CACHE_TTL_MS) {
@@ -591,7 +810,7 @@ async function collectServerLive(server: ServerConfig): Promise<{ host: HostTele
             const { stdout } = await execFileAsync('sh', ['-c', SMART_PROBE_SCRIPT], { timeout: 5000 });
             smartRaw = stdout;
           } else if (server.ssh?.enabled) {
-            smartRaw = await execSshCommand(server, SMART_PROBE_SCRIPT, 6000);
+            smartRaw = await execSshCommand(server, SMART_PROBE_SCRIPT, 5000);
           }
           smartCache.set(server.id, { raw: smartRaw, fetchedAt: now });
         } catch {
@@ -605,7 +824,7 @@ async function collectServerLive(server: ServerConfig): Promise<{ host: HostTele
 
     const host = parseProbeOutput(server, probeRaw, containers);
     const result = { host, containers };
-    if (server.metricsMode === 'ssh-termux') {
+    if (server.metricsMode === 'ssh-termux' && host.online) {
       termuxCache.set(server.id, { result, fetchedAt: Date.now() });
     }
     return result;
@@ -630,36 +849,104 @@ async function collectServerLive(server: ServerConfig): Promise<{ host: HostTele
       containers,
     };
     if (server.metricsMode === 'ssh-termux') {
-      termuxCache.set(server.id, { result, fetchedAt: Date.now() });
+      termuxCache.delete(server.id);
     }
     return result;
   }
 }
 
-async function probeAppHealth(app: AppConfig): Promise<AppHealthStatus> {
-  const target = app.healthUrl || app.url;
-  const started = Date.now();
-  const checkedAt = new Date().toISOString();
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 2200);
-    const res = await fetch(target, { method: 'GET', signal: controller.signal, redirect: 'manual' });
-    clearTimeout(timer);
+export function reconcileServiceHealth(
+  app: AppConfig,
+  health: AppHealthStatus,
+  insight?: AppInsight,
+  hostOnline?: boolean,
+): AppHealthStatus {
+  if (hostOnline === false && !health.reachable) {
     return {
-      appId: app.id,
-      reachable: res.status < 500,
-      statusCode: res.status,
-      latencyMs: Date.now() - started,
-      checkedAt,
-    };
-  } catch {
-    return {
-      appId: app.id,
-      reachable: false,
-      latencyMs: Date.now() - started,
-      checkedAt,
+      ...health,
+      state: 'offline',
+      reason: health.reason || 'Host offline',
     };
   }
+  if (!health.reachable) {
+    return {
+      ...health,
+      state: 'unreachable',
+      reason: health.reason || 'Endpoint unreachable',
+    };
+  }
+  if (insight?.status === 'auth-needed') {
+    return {
+      ...health,
+      state: 'basic',
+      reason: insight.summary || (health.statusCode ? `HTTP ${health.statusCode} · Basic probe` : 'Healthy (Basic probe)'),
+    };
+  }
+  if (
+    insight?.status === 'degraded' ||
+    (app.insightConfig?.type && insight?.status !== 'ok')
+  ) {
+    return {
+      ...health,
+      state: 'degraded',
+      reason: insight?.summary || 'Awaiting telemetry response',
+    };
+  }
+  return {
+    ...health,
+    state: 'healthy',
+    reason: health.statusCode ? `HTTP ${health.statusCode}` : 'Healthy',
+  };
+}
+
+export async function probeAppHealth(app: AppConfig, hostOnline?: boolean): Promise<AppHealthStatus> {
+  const candidates = Array.from(
+    new Set([app.healthUrl || app.url, app.altUrl].filter((u): u is string => Boolean(u))),
+  );
+  const started = Date.now();
+  const checkedAt = new Date().toISOString();
+
+  let lastFailureReason = 'Connection failed';
+  for (const target of candidates) {
+    const res = await probeHttpEndpoint(target, {
+      timeoutMs: 2200,
+      readBody: false,
+      allowSelfSignedFallback: true,
+    });
+    if (res.status > 0) {
+      const reachable = res.status < 500;
+      const state: ServiceHealthState = reachable
+        ? 'healthy'
+        : hostOnline === false
+          ? 'offline'
+          : 'unreachable';
+      return {
+        appId: app.id,
+        state,
+        reachable,
+        statusCode: res.status,
+        latencyMs: Date.now() - started,
+        reason: res.selfSigned ? `HTTP ${res.status} (self-signed TLS)` : `HTTP ${res.status}`,
+        checkedAt,
+      };
+    }
+    if (res.errorCode === 'ABORT_ERR') {
+      lastFailureReason = 'Connection timeout (2.2s)';
+    } else if (res.errorCode === 'ECONNREFUSED') {
+      lastFailureReason = 'Connection refused';
+    } else if (res.errorMessage) {
+      lastFailureReason = res.errorMessage;
+    }
+  }
+
+  return {
+    appId: app.id,
+    state: hostOnline === false ? 'offline' : 'unreachable',
+    reachable: false,
+    latencyMs: Date.now() - started,
+    reason: hostOnline === false ? 'Host offline' : lastFailureReason,
+    checkedAt,
+  };
 }
 
 export function parseTailscaleStatusJson(raw: string): TailscaleLivePeer[] {
@@ -699,6 +986,7 @@ export function parseTailscaleStatusJson(raw: string): TailscaleLivePeer[] {
         tailscaleIp: parsed.Self.TailscaleIPs?.[0] || '',
         os: parsed.Self.OS || 'linux',
         online: parsed.Self.Online ?? true,
+        isSelf: true,
         rxBytes: parsed.Self.RxBytes,
         txBytes: parsed.Self.TxBytes,
       });
@@ -725,15 +1013,15 @@ export function parseTailscaleStatusJson(raw: string): TailscaleLivePeer[] {
   }
 }
 
-async function collectTailscaleLive(config: HomelabConfig): Promise<TailscaleLivePeer[]> {
+async function collectTailscaleLive(config: HomelabConfig, bypassCache = false): Promise<TailscaleLivePeer[]> {
   const now = Date.now();
-  if (tailscaleCache && now - tailscaleCache.fetchedAt < TAILSCALE_CACHE_TTL_MS) {
+  if (!bypassCache && tailscaleCache && now - tailscaleCache.fetchedAt < TAILSCALE_CACHE_TTL_MS) {
     return tailscaleCache.peers;
   }
 
   let peers: TailscaleLivePeer[] = [];
   try {
-    const { stdout } = await execFileAsync('tailscale', ['status', '--json'], { timeout: 2500 });
+    const { stdout } = await execFileAsync('tailscale', ['status', '--json'], { timeout: 2000 });
     const parsed = parseTailscaleStatusJson(stdout);
     if (parsed.length > 0) peers = parsed;
   } catch {
@@ -741,7 +1029,7 @@ async function collectTailscaleLive(config: HomelabConfig): Promise<TailscaleLiv
     const sshHost = config.servers.find((s) => s.ssh?.enabled && s.metricsMode !== 'ssh-termux');
     if (sshHost) {
       try {
-        const out = await execSshCommand(sshHost, 'tailscale status --json', 4000);
+        const out = await execSshCommand(sshHost, 'tailscale status --json', 3000);
         peers = parseTailscaleStatusJson(out);
       } catch {
         // Ignore if unavailable
@@ -752,19 +1040,57 @@ async function collectTailscaleLive(config: HomelabConfig): Promise<TailscaleLiv
   return peers;
 }
 
+function findMatchingTailnetPeer(
+  server: ServerConfig,
+  peers: TailscaleLivePeer[],
+): TailscaleLivePeer | undefined {
+  const hLow = server.hostname.toLowerCase();
+  const nLow = server.name.toLowerCase();
+  return peers.find(
+    (p) =>
+      p.tailscaleIp === server.tailscaleIp ||
+      p.hostName.toLowerCase() === hLow ||
+      p.hostName.toLowerCase() === nLow ||
+      p.dnsName.toLowerCase().startsWith(`${hLow}.`),
+  );
+}
+
 export async function collectLiveOverview(
   config: HomelabConfig,
   forceImageCheck = false,
+  bypassProbeCaches = false,
 ): Promise<OverviewPayload> {
-  const [hostResults, tailscalePeers] = await Promise.all([
-    Promise.all(config.servers.map((srv) => collectServerLive(srv))),
-    collectTailscaleLive(config),
-  ]);
+  const tailscalePeers = await collectTailscaleLive(config, bypassProbeCaches);
+
+  // If a peer just transitioned online on Tailnet, bust any cached host/docker state immediately
+  for (const srv of config.servers) {
+    const peer = findMatchingTailnetPeer(srv, tailscalePeers);
+    if (peer) {
+      const prev = prevTailnetOnline.get(srv.id);
+      if (prev === false && peer.online) {
+        termuxCache.delete(srv.id);
+        sshDockerCache.delete(srv.id);
+      }
+      prevTailnetOnline.set(srv.id, peer.online);
+    }
+  }
+
+  const hostResults = await Promise.all(
+    config.servers.map((srv) => collectServerLive(srv, bypassProbeCaches)),
+  );
   const hosts: Record<string, HostTelemetry> = {};
   const rawContainers: ContainerInfo[] = [];
 
   for (const res of hostResults) {
-    hosts[res.host.serverId] = res.host;
+    const srv = config.servers.find((s) => s.id === res.host.serverId);
+    const peer = srv ? findMatchingTailnetPeer(srv, tailscalePeers) : undefined;
+    hosts[res.host.serverId] = peer
+      ? {
+          ...res.host,
+          tailnetOnline: peer.online,
+          tailnetEndpoint: peer.relay ? `DERP ${peer.relay}` : peer.curAddr ? 'Direct' : undefined,
+        }
+      : res.host;
     rawContainers.push(...res.containers);
   }
 
@@ -772,23 +1098,54 @@ export async function collectLiveOverview(
     rawContainers,
     config.integrations.wudUrl,
     forceImageCheck,
+    { backgroundRegistry: !forceImageCheck },
   );
+
+  const discoveredApps = buildAutoDiscoveredApps(config.apps, containers, config.servers, {
+    selfPort: Number(process.env.PORT) || 3000,
+  });
+  const discoveredSig = discoveredApps.map((a) => `${a.id}:${a.url}`).join('|');
 
   const now = Date.now();
   let appHealth: Record<string, AppHealthStatus>;
   let appInsights: OverviewPayload['appInsights'];
-  if (!forceImageCheck && appProbeCache && now - appProbeCache.fetchedAt < APP_PROBE_CACHE_TTL_MS) {
+  if (
+    !forceImageCheck &&
+    !bypassProbeCaches &&
+    appProbeCache &&
+    appProbeCache.discoveredSig === discoveredSig &&
+    now - appProbeCache.fetchedAt < APP_PROBE_CACHE_TTL_MS
+  ) {
     appHealth = appProbeCache.appHealth;
     appInsights = appProbeCache.appInsights;
   } else {
-    const healthResults = await Promise.all(config.apps.map(probeAppHealth));
+    const allAppsToProbe = [...config.apps, ...discoveredApps];
+    const healthResults = await Promise.all(
+      allAppsToProbe.map((app) => probeAppHealth(app, hosts[app.serverId]?.online)),
+    );
     appHealth = {};
     for (const hr of healthResults) {
       appHealth[hr.appId] = hr;
     }
 
     appInsights = await collectAllAppInsights(config.apps, containers, hosts, appHealth);
-    appProbeCache = { appHealth, appInsights, fetchedAt: Date.now() };
+    for (const app of allAppsToProbe) {
+      if (appHealth[app.id]) {
+        appHealth[app.id] = reconcileServiceHealth(
+          app,
+          appHealth[app.id],
+          appInsights[app.id],
+          hosts[app.serverId]?.online,
+        );
+      }
+    }
+    appProbeCache = {
+      appHealth,
+      appInsights,
+      discoveredApps,
+      discoveredSig,
+      fetchedAt: Date.now(),
+    };
   }
 
   return {
@@ -796,6 +1153,7 @@ export async function collectLiveOverview(
     timestamp: new Date().toISOString(),
     hosts,
     containers,
+    discoveredApps,
     appHealth,
     appInsights,
     tailscalePeers,
@@ -814,7 +1172,7 @@ export class TelemetryService {
 
   constructor(private config: HomelabConfig) {
     this.demoMode = Boolean(config.demoMode);
-    this.pollIntervalMs = Math.max(3000, config.pollIntervalMs ?? 8000);
+    this.pollIntervalMs = Math.max(3000, config.pollIntervalMs ?? 15000);
   }
 
   isDemoMode(): boolean {
@@ -864,22 +1222,22 @@ export class TelemetryService {
     }, this.pollIntervalMs);
   }
 
-  private async runCollection(forceImageCheck = false): Promise<OverviewPayload> {
+  private async runCollection(forceImageCheck = false, bypassProbeCaches = false): Promise<OverviewPayload> {
     if (this.demoMode) {
       const data = buildDemoOverview(this.config);
       this.latest = data;
       this.lastCollectedAt = Date.now();
       return data;
     }
-    if (!forceImageCheck && this.inFlight) {
+    if (!forceImageCheck && !bypassProbeCaches && this.inFlight) {
       return this.inFlight;
     }
-    const task = collectLiveOverview(this.config, forceImageCheck).then((data) => {
+    const task = collectLiveOverview(this.config, forceImageCheck, bypassProbeCaches).then((data) => {
       this.latest = data;
       this.lastCollectedAt = Date.now();
       return data;
     });
-    if (!forceImageCheck) {
+    if (!forceImageCheck && !bypassProbeCaches) {
       this.inFlight = task;
       try {
         return await task;
@@ -896,7 +1254,7 @@ export class TelemetryService {
       this.timer = null;
     }
     try {
-      const data = await this.runCollection(false);
+      const data = await this.runCollection(false, false);
       for (const listener of this.listeners) {
         listener(data);
       }
@@ -911,15 +1269,25 @@ export class TelemetryService {
     if (this.demoMode) {
       return buildDemoOverview(this.config);
     }
-    const freshEnough = this.latest && Date.now() - this.lastCollectedAt < this.pollIntervalMs;
-    if (forceRefresh || !freshEnough) {
-      return this.runCollection(false);
+    if (forceRefresh) {
+      const data = await this.runCollection(false, true);
+      for (const listener of this.listeners) {
+        listener(data);
+      }
+      return data;
     }
-    return this.latest!;
+    if (this.latest) {
+      // Stale-while-revalidate: serve instant cached snapshot and refresh asynchronously when stale
+      if (!this.inFlight && Date.now() - this.lastCollectedAt >= this.pollIntervalMs) {
+        void this.tickAndNotify();
+      }
+      return this.latest;
+    }
+    return this.runCollection(false, false);
   }
 
   async refreshUpdates(): Promise<OverviewPayload> {
-    const data = await this.runCollection(true);
+    const data = await this.runCollection(true, true);
     for (const listener of this.listeners) {
       listener(data);
     }
@@ -940,5 +1308,6 @@ export class TelemetryService {
       this.timer = null;
     }
     this.listeners.clear();
+    closeAllPooledSshClients();
   }
 }

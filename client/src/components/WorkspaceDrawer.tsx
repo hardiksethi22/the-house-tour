@@ -17,12 +17,14 @@ import {
   Plus,
   RotateCw,
   ScrollText,
+  ShieldAlert,
   Shrink,
   Terminal,
   Trash2,
   X,
 } from 'lucide-react';
 import type { SanitizedServerConfig } from '../../../shared/types';
+import { usePrivacy } from '../utils/privacy';
 
 export type DrawerTab =
   | {
@@ -42,6 +44,10 @@ export type DrawerTab =
 function buildWsUrl(pathname: string, params: Record<string, string | number | undefined>): string {
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   const url = new URL(`${proto}//${window.location.host}${pathname}`);
+  const demoParam = new URLSearchParams(window.location.search).get('demo');
+  if (demoParam === '1') {
+    url.searchParams.set('demo', '1');
+  }
   for (const [k, v] of Object.entries(params)) {
     if (v !== undefined && v !== '') {
       url.searchParams.set(k, String(v));
@@ -56,6 +62,13 @@ export const SshTerminalPane: React.FC<{
   pin: string;
   layoutKey: string;
 }> = ({ tab, active, pin, layoutKey }) => {
+  const privacy = usePrivacy();
+  const [maskOutput, setMaskOutput] = useState(true);
+  const privacyRef = useRef(privacy);
+  const maskOutputRef = useRef(maskOutput);
+  privacyRef.current = privacy;
+  maskOutputRef.current = maskOutput;
+
   const containerRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<XTerm | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
@@ -149,7 +162,9 @@ export const SshTerminalPane: React.FC<{
             message?: string;
           };
           if (msg.type === 'data' && msg.data) {
-            term.write(msg.data);
+            const p = privacyRef.current;
+            const safeData = p.enabled && maskOutputRef.current ? p.redactText(msg.data) : msg.data;
+            term.write(safeData);
           } else if (msg.type === 'status') {
             if (msg.status === 'connected') {
               setStatus('connected');
@@ -238,11 +253,29 @@ export const SshTerminalPane: React.FC<{
                   : 'bg-rose-400'
             }`}
           />
-          <span className="font-mono text-white/95">{tab.sshTarget || tab.serverName}</span>
+          <span className="font-mono text-white/95">
+            {privacy.enabled
+              ? privacy.redactText(tab.sshTarget || privacy.redactHostName(tab.serverId, tab.serverName))
+              : tab.sshTarget || tab.serverName}
+          </span>
           <span className="text-white/45">({status})</span>
         </div>
 
         <div className="flex items-center gap-1.5">
+          {privacy.enabled && (
+            <button
+              type="button"
+              onClick={() => setMaskOutput((m) => !m)}
+              className={`inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[10.5px] border cursor-pointer ${
+                maskOutput
+                  ? 'pill-warn'
+                  : 'bg-white/10 border-white/15 text-zinc-300'
+              }`}
+              title="Mask IPv4/IPv6 addresses and hostnames in streamed terminal output"
+            >
+              IP Mask: {maskOutput ? 'On' : 'Off'}
+            </button>
+          )}
           <div className="flex items-center gap-0.5 rounded-lg bg-white/8 px-1 py-0.5 border border-white/10">
             <button
               type="button"
@@ -271,6 +304,14 @@ export const SshTerminalPane: React.FC<{
           </button>
         </div>
       </div>
+      {privacy.enabled && (
+        <div className="flex items-center gap-2 border-b border-amber-400/20 bg-amber-500/10 px-3 py-1 text-[10.5px] text-amber-200">
+          <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+          <span>
+            Privacy Mode active ({maskOutput ? 'IPv4/IPv6 output masking on' : 'IP output masking paused'}): live shell MOTD or command output may still reveal unredacted text.
+          </span>
+        </div>
+      )}
       <div ref={containerRef} className="flex-1 min-h-0 overflow-hidden px-3 py-2 bg-[#0c0c0e]" />
     </div>
   );
@@ -281,6 +322,7 @@ export const ContainerLogsPane: React.FC<{
   active: boolean;
   dozzleUrl?: string;
 }> = ({ tab, active, dozzleUrl }) => {
+  const privacy = usePrivacy();
   const [lines, setLines] = useState<string[]>([]);
   const [paused, setPaused] = useState(false);
   const [filter, setFilter] = useState('');
@@ -371,7 +413,7 @@ export const ContainerLogsPane: React.FC<{
       <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 text-[11px] border-b border-white/10 bg-[#121215]">
         <div className="flex items-center gap-2">
           <span className="font-mono text-zinc-100">
-            {tab.serverId} / {tab.containerName}
+            {privacy.redactHostName(tab.serverId, tab.serverId)} / {tab.containerName}
           </span>
           <span className="rounded-md bg-white/8 px-1.5 py-0.5 text-[10px] text-zinc-300">{source}</span>
         </div>
@@ -417,9 +459,8 @@ export const ContainerLogsPane: React.FC<{
           </button>
           {dozzleUrl && (
             <a
-              href={dozzleUrl}
-              target="_blank"
-              rel="noreferrer"
+              {...privacy.linkProps(dozzleUrl)}
+              title={privacy.enabled ? privacy.redactUrl(dozzleUrl) : dozzleUrl}
               className="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2 py-0.5 text-zinc-200 border border-white/15 hover:bg-white/15"
             >
               Dozzle <ExternalLink className="w-3 h-3" />
@@ -444,7 +485,7 @@ export const ContainerLogsPane: React.FC<{
                     : 'text-zinc-200';
             return (
               <div key={idx} className={`whitespace-pre-wrap break-all ${colorClass}`}>
-                {line}
+                {privacy.enabled ? privacy.redactText(line) : line}
               </div>
             );
           })
@@ -461,6 +502,7 @@ interface WorkspaceDrawerProps {
   open: boolean;
   fullPage?: boolean;
   embeddedDocked?: boolean;
+  readOnly?: boolean;
   servers: SanitizedServerConfig[];
   pinRequired: boolean;
   dozzleUrl?: string;
@@ -476,6 +518,7 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
   open,
   fullPage = false,
   embeddedDocked = false,
+  readOnly = false,
   servers,
   pinRequired,
   dozzleUrl,
@@ -484,14 +527,15 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
   onToggleOpen,
   onOpenTerminal,
 }) => {
+  const privacy = usePrivacy();
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [pin, setPin] = useState(() => sessionStorage.getItem('sethihomelab_pin') || '');
+  const [pin, setPin] = useState(() => sessionStorage.getItem('homelab_pin') || '');
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState('');
   const [unlocked, setUnlocked] = useState(
-    () => !pinRequired || Boolean(sessionStorage.getItem('sethihomelab_pin')),
+    () => !pinRequired || Boolean(sessionStorage.getItem('homelab_pin')),
   );
 
   useEffect(() => {
@@ -529,7 +573,7 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
       });
       const data = (await res.json()) as { valid: boolean };
       if (data.valid) {
-        sessionStorage.setItem('sethihomelab_pin', pinInput);
+        sessionStorage.setItem('homelab_pin', pinInput);
         setPin(pinInput);
         setUnlocked(true);
       } else {
@@ -547,7 +591,7 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
   const heightClass = isFullscreen
     ? 'flex-1 min-h-0'
     : fullPage
-      ? 'h-[calc(100vh-120px)] min-h-[460px]'
+      ? 'h-[calc(100dvh-200px)] sm:h-[calc(100vh-120px)] min-h-[320px]'
       : expanded
         ? 'h-[48vh] max-h-[48vh]'
         : 'h-[260px] max-h-[260px]';
@@ -587,7 +631,9 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
                   <ScrollText className="w-3.5 h-3.5 text-zinc-400" />
                 )}
                 <span className="font-medium">
-                  {tab.kind === 'ssh' ? `ssh:${tab.serverName}` : `logs:${tab.containerName}`}
+                  {tab.kind === 'ssh'
+                    ? `ssh:${privacy.redactHostName(tab.serverId, tab.serverName)}`
+                    : `logs:${tab.containerName}`}
                 </span>
                 <button
                   type="button"
@@ -604,7 +650,7 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
             );
           })}
 
-          {(fullPage || isFullscreen) && (
+          {(fullPage || isFullscreen) && !readOnly && (
             <div className="flex items-center gap-1 pl-1">
               {servers
                 .filter((s) => s.sshEnabled)
@@ -615,7 +661,7 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
                     onClick={() => onOpenTerminal(s)}
                     className="surface-chip rounded-xl px-2.5 py-1 text-[11px] font-medium ink-2 hover:ink-1 cursor-pointer"
                   >
-                    + {s.name}
+                    + {privacy.redactHostName(s.id, s.name)}
                   </button>
                 ))}
             </div>
@@ -665,31 +711,37 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
               <Terminal className="w-9 h-9 text-zinc-400" />
               <div>
                 <p className="text-sm font-semibold ink-1">
-                  {servers.some((s) => s.sshEnabled)
-                    ? 'Open an Interactive SSH Session'
-                    : 'No SSH Hosts Enabled'}
+                  {readOnly
+                    ? 'Interactive SSH Disabled (Read-Only Mode)'
+                    : servers.some((s) => s.sshEnabled)
+                      ? 'Open an Interactive SSH Session'
+                      : 'No SSH Hosts Enabled'}
                 </p>
                 <p className="text-xs ink-2 mt-1">
-                  {servers.some((s) => s.sshEnabled)
-                    ? `Connect directly to any of your ${servers.filter((s) => s.sshEnabled).length} configured SSH hosts, or stream container logs from Apps / Servers & Disks.`
-                    : 'Enable ssh.enabled: true on a server in config/homelab.yaml to launch browser SSH sessions, or open container logs from Apps / Servers & Disks.'}
+                  {readOnly
+                    ? 'SSH terminals are disabled by READ_ONLY=true. You can still stream live container logs from Apps or Servers & Disks.'
+                    : servers.some((s) => s.sshEnabled)
+                      ? `Connect directly to any of your ${servers.filter((s) => s.sshEnabled).length} configured SSH hosts, or stream container logs from Apps / Servers & Disks.`
+                      : 'Enable ssh.enabled: true on a server in config.yaml to launch browser SSH sessions, or open container logs from Apps / Servers & Disks.'}
                 </p>
               </div>
-              <div className="flex flex-wrap justify-center gap-2 mt-2">
-                {servers
-                  .filter((s) => s.sshEnabled)
-                  .map((s) => (
-                    <button
-                      key={s.id}
-                      type="button"
-                      onClick={() => onOpenTerminal(s)}
-                      className="liquid-pill inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-medium ink-1 cursor-pointer"
-                    >
-                      <Terminal className="w-3.5 h-3.5 ink-2" />
-                      SSH {s.name} ({s.tailscaleIp})
-                    </button>
-                  ))}
-              </div>
+              {!readOnly && (
+                <div className="flex flex-wrap justify-center gap-2 mt-2">
+                  {servers
+                    .filter((s) => s.sshEnabled)
+                    .map((s) => (
+                      <button
+                        key={s.id}
+                        type="button"
+                        onClick={() => onOpenTerminal(s)}
+                        className="liquid-pill inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-medium ink-1 cursor-pointer"
+                      >
+                        <Terminal className="w-3.5 h-3.5 ink-2" />
+                        SSH {privacy.redactHostName(s.id, s.name)} ({privacy.redactIp(s.tailscaleIp)})
+                      </button>
+                    ))}
+                </div>
+              )}
             </div>
           ) : needsPin ? (
             <form

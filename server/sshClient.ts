@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { Client, type ClientChannel, type ConnectConfig, type SFTPWrapper } from 'ssh2';
@@ -40,7 +41,7 @@ export function parseSshConfig(aliases: string[], configFiles?: string[]): Parse
 
   for (const cfgPath of candidates) {
     if (!fs.existsSync(cfgPath)) continue;
-    let raw = '';
+    let raw: string;
     try {
       raw = fs.readFileSync(cfgPath, 'utf8');
     } catch {
@@ -127,7 +128,13 @@ export function resolveCandidateKeys(server: ServerConfig, sshCfg: ParsedSshConf
   });
 }
 
-function buildConnectConfigs(server: ServerConfig): ConnectConfig[] {
+function resolveConnectionTuple(server: ServerConfig): {
+  key: string;
+  host: string;
+  port: number;
+  username: string;
+  configs: ConnectConfig[];
+} {
   if (!server.ssh || server.ssh.enabled === false) {
     throw new Error(`SSH is not enabled for ${server.id}`);
   }
@@ -155,9 +162,9 @@ function buildConnectConfigs(server: ServerConfig): ConnectConfig[] {
         ...(process.env.HOMELAB_SSH_PASSPHRASE
           ? { passphrase: process.env.HOMELAB_SSH_PASSPHRASE }
           : {}),
-        readyTimeout: 6500,
-        keepaliveInterval: 15000,
-        keepaliveCountMax: 3,
+        readyTimeout: 4500,
+        keepaliveInterval: 30000,
+        keepaliveCountMax: 2,
       });
     } catch {
       // Ignore unreadable key
@@ -171,8 +178,8 @@ function buildConnectConfigs(server: ServerConfig): ConnectConfig[] {
       username,
       agent: process.env.SSH_AUTH_SOCK,
       readyTimeout: 6500,
-      keepaliveInterval: 15000,
-      keepaliveCountMax: 3,
+      keepaliveInterval: 30000,
+      keepaliveCountMax: 2,
     });
   }
 
@@ -182,7 +189,134 @@ function buildConnectConfigs(server: ServerConfig): ConnectConfig[] {
     );
   }
 
-  return configs;
+  return {
+    key: `${server.id}|${host}|${port}|${username}`,
+    host,
+    port,
+    username,
+    configs,
+  };
+}
+
+function buildConnectConfigs(server: ServerConfig): ConnectConfig[] {
+  return resolveConnectionTuple(server).configs;
+}
+
+const SSH_POOL_IDLE_MS = 90_000;
+
+interface PooledSshEntry {
+  key: string;
+  client: Client;
+  activeOps: number;
+  idleTimer?: NodeJS.Timeout;
+  dead: boolean;
+}
+
+const sshPool = new Map<string, PooledSshEntry>();
+const inFlightSshConnects = new Map<string, Promise<PooledSshEntry>>();
+
+function evictPoolEntry(entry: PooledSshEntry): void {
+  if (entry.idleTimer) {
+    clearTimeout(entry.idleTimer);
+    entry.idleTimer = undefined;
+  }
+  if (!entry.dead) {
+    entry.dead = true;
+    try {
+      entry.client.end();
+    } catch {
+      // ignore
+    }
+  }
+  if (sshPool.get(entry.key) === entry) {
+    sshPool.delete(entry.key);
+  }
+}
+
+function schedulePoolIdle(entry: PooledSshEntry): void {
+  if (entry.dead || entry.activeOps > 0) return;
+  if (entry.idleTimer) clearTimeout(entry.idleTimer);
+  entry.idleTimer = setTimeout(() => {
+    if (entry.activeOps === 0) {
+      evictPoolEntry(entry);
+    }
+  }, SSH_POOL_IDLE_MS);
+  entry.idleTimer.unref?.();
+}
+
+async function checkTcpReachable(host: string, port: number, timeoutMs = 1600): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const socket = net.createConnection({ host, port });
+    let done = false;
+    const timer = setTimeout(() => {
+      if (done) return;
+      done = true;
+      socket.destroy();
+      reject(new Error(`TCP timeout after ${timeoutMs}ms (${host}:${port})`));
+    }, timeoutMs);
+
+    socket.once('connect', () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      socket.destroy();
+      resolve();
+    });
+
+    socket.once('error', (err) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      socket.destroy();
+      reject(new Error(`TCP unreachable (${host}:${port}): ${err.message}`));
+    });
+  });
+}
+
+async function acquirePooledClient(server: ServerConfig): Promise<PooledSshEntry> {
+  const { key, host, port, configs } = resolveConnectionTuple(server);
+  const existing = sshPool.get(key);
+  if (existing && !existing.dead) {
+    if (existing.idleTimer) {
+      clearTimeout(existing.idleTimer);
+      existing.idleTimer = undefined;
+    }
+    return existing;
+  }
+
+  const inflight = inFlightSshConnects.get(key);
+  if (inflight) {
+    return inflight;
+  }
+
+  const connectPromise = checkTcpReachable(host, port, 1600)
+    .then(() => connectWithFallback(configs))
+    .then((client) => {
+      const entry: PooledSshEntry = {
+        key,
+        client,
+        activeOps: 0,
+        dead: false,
+      };
+      const markDead = () => evictPoolEntry(entry);
+      client.on('close', markDead);
+      client.on('end', markDead);
+      client.on('error', markDead);
+      sshPool.set(key, entry);
+      return entry;
+    })
+    .finally(() => {
+      inFlightSshConnects.delete(key);
+    });
+
+  inFlightSshConnects.set(key, connectPromise);
+  return connectPromise;
+}
+
+export function closeAllPooledSshClients(): void {
+  for (const entry of Array.from(sshPool.values())) {
+    evictPoolEntry(entry);
+  }
 }
 
 function connectWithFallback(configs: ConnectConfig[]): Promise<Client> {
@@ -236,22 +370,29 @@ export interface SshExecResult {
   exitCode: number | null;
 }
 
-export async function execSshRaw(
-  server: ServerConfig,
+function runExecOnPooledEntry(
+  serverId: string,
+  entry: PooledSshEntry,
   command: string,
-  options: { timeoutMs?: number; stdinData?: string; allowNonZero?: boolean } = {},
+  options: { timeoutMs?: number; stdinData?: string | Buffer; allowNonZero?: boolean },
 ): Promise<SshExecResult> {
   const timeoutMs = options.timeoutMs ?? 7000;
-  const configs = buildConnectConfigs(server);
-  const client = await connectWithFallback(configs);
+  entry.activeOps += 1;
 
   return new Promise((resolve, reject) => {
     let settled = false;
+    let streamRef: ClientChannel | null = null;
     const timer = setTimeout(() => {
       if (!settled) {
         settled = true;
-        client.end();
-        reject(new Error(`SSH command timed out after ${timeoutMs}ms on ${server.id}`));
+        entry.activeOps = Math.max(0, entry.activeOps - 1);
+        try {
+          streamRef?.close();
+        } catch {
+          // ignore
+        }
+        evictPoolEntry(entry);
+        reject(new Error(`SSH command timed out after ${timeoutMs}ms on ${serverId}`));
       }
     }, timeoutMs);
 
@@ -259,19 +400,25 @@ export async function execSshRaw(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      client.end();
+      entry.activeOps = Math.max(0, entry.activeOps - 1);
+      schedulePoolIdle(entry);
       if (err) reject(err);
       else resolve(result!);
     };
 
-    client.exec(command, (err, stream) => {
-      if (err) return finish(err);
+    entry.client.exec(command, (err, stream) => {
+      if (err) {
+        evictPoolEntry(entry);
+        return finish(err);
+      }
+      streamRef = stream;
       const stdoutChunks: Buffer[] = [];
       let stderr = '';
       if (options.stdinData !== undefined) {
         stream.write(options.stdinData);
-        stream.end();
       }
+      // Always close stdin on non-interactive exec so commands never stall waiting for EOF.
+      stream.end();
       stream.on('data', (chunk: Buffer) => {
         stdoutChunks.push(Buffer.from(chunk));
       });
@@ -290,6 +437,24 @@ export async function execSshRaw(
   });
 }
 
+export async function execSshRaw(
+  server: ServerConfig,
+  command: string,
+  options: { timeoutMs?: number; stdinData?: string | Buffer; allowNonZero?: boolean } = {},
+): Promise<SshExecResult> {
+  const entry = await acquirePooledClient(server);
+  try {
+    return await runExecOnPooledEntry(server.id, entry, command, options);
+  } catch (err) {
+    // Reconnect once if pooled socket was closed remotely between polls
+    if (entry.dead && !(err instanceof Error && err.message.includes('timed out'))) {
+      const freshEntry = await acquirePooledClient(server);
+      return await runExecOnPooledEntry(server.id, freshEntry, command, options);
+    }
+    throw err;
+  }
+}
+
 export async function execSshCommand(
   server: ServerConfig,
   command: string,
@@ -305,21 +470,22 @@ export interface SshSessionHandle {
   close: () => void;
 }
 
-export async function withSshSftp<T>(
-  server: ServerConfig,
+async function runSftpOnPooledEntry<T>(
+  serverId: string,
+  entry: PooledSshEntry,
   fn: (sftp: SFTPWrapper) => Promise<T>,
-  timeoutMs = 10000,
+  timeoutMs: number,
 ): Promise<T> {
-  const configs = buildConnectConfigs(server);
-  const client = await connectWithFallback(configs);
+  entry.activeOps += 1;
 
   return new Promise<T>((resolve, reject) => {
     let settled = false;
     const timer = setTimeout(() => {
       if (!settled) {
         settled = true;
-        client.end();
-        reject(new Error(`SFTP operation timed out after ${timeoutMs}ms on ${server.id}`));
+        entry.activeOps = Math.max(0, entry.activeOps - 1);
+        evictPoolEntry(entry);
+        reject(new Error(`SFTP operation timed out after ${timeoutMs}ms on ${serverId}`));
       }
     }, timeoutMs);
 
@@ -327,17 +493,15 @@ export async function withSshSftp<T>(
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      try {
-        client.end();
-      } catch {
-        // ignore
-      }
+      entry.activeOps = Math.max(0, entry.activeOps - 1);
+      schedulePoolIdle(entry);
       if (err) reject(err);
       else resolve(value as T);
     };
 
-    client.sftp((err, sftp) => {
+    entry.client.sftp((err, sftp) => {
       if (err) {
+        evictPoolEntry(entry);
         finish(err);
         return;
       }
@@ -347,6 +511,23 @@ export async function withSshSftp<T>(
       );
     });
   });
+}
+
+export async function withSshSftp<T>(
+  server: ServerConfig,
+  fn: (sftp: SFTPWrapper) => Promise<T>,
+  timeoutMs = 7500,
+): Promise<T> {
+  const entry = await acquirePooledClient(server);
+  try {
+    return await runSftpOnPooledEntry(server.id, entry, fn, timeoutMs);
+  } catch (err) {
+    if (entry.dead && !(err instanceof Error && err.message.includes('timed out'))) {
+      const freshEntry = await acquirePooledClient(server);
+      return await runSftpOnPooledEntry(server.id, freshEntry, fn, timeoutMs);
+    }
+    throw err;
+  }
 }
 
 export async function openSshShell(

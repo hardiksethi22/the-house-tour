@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowUp,
   Check,
   Copy,
@@ -18,6 +19,8 @@ import {
   RefreshCw,
   Search,
   Server,
+  ShieldAlert,
+  Upload,
   WrapText,
 } from 'lucide-react';
 import type {
@@ -27,6 +30,8 @@ import type {
   HostTelemetry,
   SanitizedServerConfig,
 } from '../../../shared/types';
+import { usePrivacy } from '../utils/privacy';
+import { buildStaticDemoFileContent, buildStaticDemoFiles } from '../utils/staticDemo';
 
 interface FileExplorerProps {
   servers: SanitizedServerConfig[];
@@ -35,7 +40,18 @@ interface FileExplorerProps {
   initialPath?: string;
   navigationNonce?: number;
   pinRequired: boolean;
+  demoMode?: boolean;
+  staticMode?: boolean;
+  readOnly?: boolean;
   onSelectServer: (serverId: string) => void;
+}
+
+const SENSITIVE_NAME_RE =
+  /^(?:\.env(?:\..+)?|id_(?:ed25519|rsa|ecdsa|dsa)(?:\..*)?|authorized_keys|shadow|gshadow|master\.key)$/i;
+const SENSITIVE_SUBSTR_RE = /(?:\.pem|\.key|\.p12|\.pfx|\.kdbx|secret|credential|token|\.kubeconfig)$/i;
+
+function isSensitiveFilenameClient(name: string): boolean {
+  return SENSITIVE_NAME_RE.test(name) || SENSITIVE_SUBSTR_RE.test(name);
 }
 
 const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp']);
@@ -64,16 +80,20 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
   initialPath,
   navigationNonce = 0,
   pinRequired,
+  demoMode = false,
+  staticMode = false,
+  readOnly = false,
   onSelectServer,
 }) => {
+  const privacy = usePrivacy();
   const activeServer = servers.find((s) => s.id === selectedServerId) || servers[0];
   const activeServerId = activeServer?.id || '';
 
-  const [pin, setPin] = useState(() => sessionStorage.getItem('sethihomelab_pin') || '');
+  const [pin, setPin] = useState(() => sessionStorage.getItem('homelab_pin') || '');
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState('');
   const [unlocked, setUnlocked] = useState(
-    () => !pinRequired || Boolean(sessionStorage.getItem('sethihomelab_pin')),
+    () => !pinRequired || Boolean(sessionStorage.getItem('homelab_pin')),
   );
 
   const [location, setLocation] = useState<{ serverId: string; path: string }>(() => ({
@@ -96,8 +116,14 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
   const [fileError, setFileError] = useState<string | null>(null);
   const [imageObjectUrl, setImageObjectUrl] = useState<string | null>(null);
   const [wordWrap, setWordWrap] = useState(true);
+  const [revealedPaths, setRevealedPaths] = useState<Set<string>>(() => new Set());
   const [copiedKey, setCopiedKey] = useState<'path' | 'content' | null>(null);
   const [downloading, setDownloading] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [uploadStatus, setUploadStatus] = useState<string | null>(null);
+  const [dragActive, setDragActive] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const canUpload = !readOnly && !staticMode && !demoMode;
 
   useEffect(() => {
     if (!pinRequired) setUnlocked(true);
@@ -125,13 +151,27 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
     if (pinRequired && !unlocked) return;
 
     const controller = new AbortController();
+    let timedOut = false;
+    const timeoutId = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 8500);
+
     const run = async () => {
       setListLoading(true);
       setListError(null);
+      if (staticMode) {
+        const resData = buildStaticDemoFiles(location.serverId, location.path);
+        setListing(resData);
+        setPathDraft(resData.path);
+        setListLoading(false);
+        return;
+      }
       try {
         const params = new URLSearchParams({
           serverId: location.serverId,
           path: location.path,
+          ...(demoMode ? { demo: '1' } : {}),
         });
         const res = await fetch(`/api/files/list?${params.toString()}`, {
           headers: buildHeaders(),
@@ -150,18 +190,28 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
         setListing(data);
         setPathDraft(data.path);
       } catch (err) {
+        if (timedOut) {
+          setListError(
+            `Directory request timed out after 8s (${location.path}) — possible stale mount or SSH host unreachable`,
+          );
+          return;
+        }
         if (controller.signal.aborted) return;
         setListError(err instanceof Error ? err.message : String(err));
       } finally {
-        if (!controller.signal.aborted) {
+        window.clearTimeout(timeoutId);
+        if (!controller.signal.aborted || timedOut) {
           setListLoading(false);
         }
       }
     };
 
     void run();
-    return () => controller.abort();
-  }, [activeServerId, location.serverId, location.path, refreshNonce, pinRequired, unlocked, buildHeaders]);
+    return () => {
+      window.clearTimeout(timeoutId);
+      controller.abort();
+    };
+  }, [activeServerId, location.serverId, location.path, refreshNonce, pinRequired, unlocked, buildHeaders, demoMode, staticMode]);
 
   useEffect(() => {
     let activeUrl: string | null = null;
@@ -213,10 +263,22 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
 
     setFileLoading(true);
     setFileError(null);
+    if (staticMode) {
+      setSelectedFile(buildStaticDemoFileContent(activeServerId, entry.path));
+      setFileLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 9000);
     try {
-      const params = new URLSearchParams({ serverId: activeServerId, path: entry.path });
+      const params = new URLSearchParams({
+        serverId: activeServerId,
+        path: entry.path,
+        ...(demoMode ? { demo: '1' } : {}),
+      });
       const res = await fetch(`/api/files/read?${params.toString()}`, {
         headers: buildHeaders(),
+        signal: controller.signal,
       });
       if (res.status === 401) {
         setUnlocked(false);
@@ -228,8 +290,13 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
       }
       setSelectedFile(data);
     } catch (err) {
-      setFileError(err instanceof Error ? err.message : String(err));
+      if (err instanceof Error && err.name === 'AbortError') {
+        setFileError(`File read timed out after 9s (${entry.path})`);
+      } else {
+        setFileError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
+      window.clearTimeout(timer);
       setFileLoading(false);
     }
   };
@@ -260,6 +327,64 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
     }
   };
 
+  const uploadFiles = async (fileList: FileList | File[]) => {
+    const files = Array.from(fileList);
+    if (!activeServerId || files.length === 0) return;
+    if (!canUpload) {
+      setListError(readOnly ? 'File uploads are disabled in READ_ONLY mode' : 'File uploads are disabled in Demo Mode');
+      return;
+    }
+    const targetDir = listing?.serverId === activeServerId ? listing.path : location.path;
+    setUploading(true);
+    setListError(null);
+    setUploadStatus(null);
+    let uploadedCount = 0;
+
+    try {
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        setUploadStatus(`Uploading ${f.name} (${i + 1}/${files.length})...`);
+        const params = new URLSearchParams({
+          serverId: activeServerId,
+          path: targetDir || '~',
+          filename: f.name,
+        });
+        const res = await fetch(`/api/files/upload?${params.toString()}`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            ...(pin ? { 'x-terminal-pin': pin } : {}),
+          },
+          body: f,
+        });
+        if (res.status === 401) {
+          setUnlocked(false);
+          return;
+        }
+        const payload = (await res.json().catch(() => ({}))) as { error?: string; size?: number };
+        if (!res.ok) {
+          throw new Error(payload.error || `Upload failed for ${f.name} (${res.status})`);
+        }
+        uploadedCount++;
+      }
+      setUploadStatus(
+        uploadedCount === 1
+          ? `Uploaded ${files[0].name} to ${targetDir}`
+          : `Uploaded ${uploadedCount} files to ${targetDir}`,
+      );
+      setRefreshNonce((n) => n + 1);
+      window.setTimeout(() => {
+        setUploadStatus((prev) => (prev?.startsWith('Uploaded ') ? null : prev));
+      }, 3500);
+    } catch (err) {
+      setUploadStatus(null);
+      setListError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setUploading(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
   const verifyPin = async (e: React.FormEvent) => {
     e.preventDefault();
     setPinError('');
@@ -271,7 +396,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
       });
       const data = (await res.json()) as { valid: boolean };
       if (data.valid) {
-        sessionStorage.setItem('sethihomelab_pin', pinInput);
+        sessionStorage.setItem('homelab_pin', pinInput);
         setPin(pinInput);
         setUnlocked(true);
       } else {
@@ -324,9 +449,12 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
     const list: Array<{ label: string; path: string; isMount?: boolean }> = [
       { label: 'Home (~)', path: home },
       { label: 'Root /', path: '/' },
-      { label: '/etc', path: '/etc' },
-      { label: '/var/log', path: '/var/log' },
     ];
+    for (const m of activeServer.mounts || []) {
+      if (m && !list.some((item) => item.path === m)) {
+        list.push({ label: m, path: m, isMount: true });
+      }
+    }
     const disks = hosts[activeServer.id]?.disks || [];
     for (const d of disks) {
       if (d.mountpoint && !list.some((item) => item.path === d.mountpoint)) {
@@ -372,7 +500,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                   }`}
                 />
                 <Server className="w-3.5 h-3.5 opacity-80" />
-                <span>{srv.name}</span>
+                <span>{privacy.redactHostName(srv.id, srv.name)}</span>
               </button>
             );
           })}
@@ -429,7 +557,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                     ) : (
                       <Folder className="w-3 h-3" />
                     )}
-                    <span className="font-mono">{item.label}</span>
+                    <span className="font-mono">{privacy.redactPath(item.label)}</span>
                   </button>
                 );
               })}
@@ -480,7 +608,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                               : 'ink-2 hover:ink-1 hover:bg-white/6'
                           }`}
                         >
-                          {crumb.label}
+                          {privacy.redactPath(crumb.label)}
                         </button>
                       </React.Fragment>
                     ))}
@@ -524,6 +652,32 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                   <span className="hidden sm:inline">Hidden</span>
                 </button>
 
+                {canUpload && (
+                  <>
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      multiple
+                      className="hidden"
+                      onChange={(e) => {
+                        if (e.target.files?.length) {
+                          void uploadFiles(e.target.files);
+                        }
+                      }}
+                    />
+                    <button
+                      type="button"
+                      disabled={uploading || listLoading}
+                      onClick={() => fileInputRef.current?.click()}
+                      title={`Upload file(s) to ${privacy.redactPath(activeResolvedPath)}`}
+                      className="liquid-pill inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-medium cursor-pointer disabled:opacity-50"
+                    >
+                      <Upload className={`w-3.5 h-3.5 ${uploading ? 'animate-pulse' : ''}`} />
+                      <span className="hidden sm:inline">{uploading ? 'Uploading...' : 'Upload'}</span>
+                    </button>
+                  </>
+                )}
+
                 <button
                   type="button"
                   onClick={() => setRefreshNonce((n) => n + 1)}
@@ -536,17 +690,58 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
             </div>
           </div>
 
+          {uploadStatus && (
+            <div className="pill-ok flex items-center gap-2 rounded-2xl border px-3.5 py-2 text-xs">
+              <Upload className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{privacy.redactPath(uploadStatus)}</span>
+            </div>
+          )}
+
           {listError && (
-            <div className="pill-err rounded-2xl border px-3.5 py-2 text-xs">{listError}</div>
+            <div className="pill-err flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-3.5 py-2 text-xs">
+              <span className="inline-flex items-center gap-2 min-w-0">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{listError}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setRefreshNonce((n) => n + 1)}
+                className="liquid-pill inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium cursor-pointer shrink-0"
+              >
+                <RefreshCw className="w-3 h-3" /> Retry
+              </button>
+            </div>
           )}
 
           {/* Dual Pane: Directory Tree + File Preview */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5">
             {/* Directory Listing */}
-            <div className="liquid-glass-subtle lg:col-span-5 flex flex-col overflow-hidden rounded-2xl h-[480px] lg:h-[calc(100vh-250px)] min-h-[440px]">
+            <div
+              onDragOver={(e) => {
+                if (!canUpload || !e.dataTransfer?.types?.includes('Files')) return;
+                e.preventDefault();
+                setDragActive(true);
+              }}
+              onDragLeave={() => setDragActive(false)}
+              onDrop={(e) => {
+                if (!canUpload) return;
+                e.preventDefault();
+                setDragActive(false);
+                if (e.dataTransfer.files?.length) {
+                  void uploadFiles(e.dataTransfer.files);
+                }
+              }}
+              className={`liquid-glass-subtle lg:col-span-5 flex flex-col overflow-hidden rounded-2xl h-[310px] sm:h-[400px] lg:h-[calc(100vh-250px)] lg:min-h-[440px] transition ${
+                dragActive ? 'ring-2 ring-sky-400/70 border-sky-400/50 bg-sky-500/[0.06]' : ''
+              }`}
+            >
               <div className="flex items-center justify-between border-b border-white/10 px-3.5 py-2 text-[11px] ink-3">
                 <span>
-                  {visibleEntries.length} item{visibleEntries.length === 1 ? '' : 's'}
+                  {dragActive
+                    ? 'Drop files here to upload'
+                    : `${visibleEntries.length} item${visibleEntries.length === 1 ? '' : 's'}${
+                        canUpload ? ' · drop to upload' : ''
+                      }`}
                 </span>
                 <span className="font-mono uppercase">
                   {listing?.serverId === activeServerId ? listing.source : 'connecting'}
@@ -615,7 +810,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
             </div>
 
             {/* File Content Viewer */}
-            <div className="liquid-glass-subtle lg:col-span-7 flex flex-col overflow-hidden rounded-2xl h-[480px] lg:h-[calc(100vh-250px)] min-h-[440px]">
+            <div className="liquid-glass-subtle lg:col-span-7 flex flex-col overflow-hidden rounded-2xl h-[360px] sm:h-[440px] lg:h-[calc(100vh-250px)] lg:min-h-[440px]">
               {!selectedFile && !fileLoading && !fileError ? (
                 <div className="flex flex-1 flex-col items-center justify-center p-6 text-center">
                   <FolderOpen className="w-8 h-8 ink-3 mb-2" />
@@ -649,7 +844,9 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                           </span>
                         )}
                       </div>
-                      <p className="truncate font-mono text-[10px] ink-3">{selectedFile.path}</p>
+                      <p className="truncate font-mono text-[10px] ink-3">
+                        {privacy.redactPath(selectedFile.path)}
+                      </p>
                     </div>
 
                     <div className="flex items-center gap-1.5 shrink-0">
@@ -708,7 +905,48 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                   </div>
 
                   <div className="flex-1 min-h-0 overflow-auto bg-[#0c0c0e]">
-                    {selectedFile.isImage ? (
+                    {selectedFile.tooLargeToPreview ? (
+                      <div className="flex h-full flex-col items-center justify-center gap-2.5 p-6 text-center">
+                        <AlertTriangle className="w-8 h-8 text-amber-400" />
+                        <p className="text-xs font-semibold ink-1">
+                          File too large to preview inline ({formatBytes(selectedFile.size)})
+                        </p>
+                        <p className="text-[11px] ink-3">
+                          Preview limit is {formatBytes(selectedFile.previewLimitBytes || 2 * 1024 * 1024)} to keep the browser responsive.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => void handleDownload()}
+                          className="liquid-pill mt-1 inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium cursor-pointer"
+                        >
+                          <Download className="w-3.5 h-3.5" /> Download ({formatBytes(selectedFile.size)})
+                        </button>
+                      </div>
+                    ) : (selectedFile.isSensitive || isSensitiveFilenameClient(selectedFile.name)) &&
+                      !revealedPaths.has(`${activeServerId}:${selectedFile.path}`) ? (
+                      <div className="flex h-full flex-col items-center justify-center gap-2.5 p-6 text-center">
+                        <ShieldAlert className="w-8 h-8 text-amber-400" />
+                        <p className="text-xs font-semibold ink-1">
+                          Sensitive file detected ({selectedFile.name})
+                        </p>
+                        <p className="max-w-sm text-[11px] ink-3">
+                          This file may contain secrets, SSH keys, or credentials. Confirm before rendering its contents on screen.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setRevealedPaths((prev) => {
+                              const next = new Set(prev);
+                              next.add(`${activeServerId}:${selectedFile.path}`);
+                              return next;
+                            })
+                          }
+                          className="liquid-pill mt-1 inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium cursor-pointer"
+                        >
+                          <Eye className="w-3.5 h-3.5" /> Reveal Contents
+                        </button>
+                      </div>
+                    ) : selectedFile.isImage ? (
                       <div className="flex h-full items-center justify-center p-4">
                         {imageObjectUrl ? (
                           <img
@@ -740,7 +978,9 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                           wordWrap ? 'whitespace-pre-wrap break-words' : 'whitespace-pre'
                         }`}
                       >
-                        {selectedFile.content || '(empty file)'}
+                        {privacy.enabled
+                          ? privacy.redactText(selectedFile.content || '(empty file)')
+                          : selectedFile.content || '(empty file)'}
                       </pre>
                     )}
                   </div>

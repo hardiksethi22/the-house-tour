@@ -18,9 +18,11 @@ import type {
   SanitizedServerConfig,
 } from '../../../shared/types';
 import type { NavPage } from '../App';
+import { usePrivacy } from '../utils/privacy';
 
 interface CommandPaletteProps {
   open: boolean;
+  readOnly?: boolean;
   servers: SanitizedServerConfig[];
   apps: AppConfig[];
   containers: ContainerInfo[];
@@ -39,6 +41,7 @@ type PaletteKind = 'nav' | 'flow' | 'files' | 'ssh' | 'app' | 'logs' | 'egg';
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
   open,
+  readOnly = false,
   servers,
   apps,
   containers,
@@ -52,6 +55,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onOpenLogs,
   onOpenGoblinEasterEgg,
 }) => {
+  const privacy = usePrivacy();
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
 
@@ -117,15 +121,21 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     });
 
     servers.forEach((s) => {
-      if (s.externalLinks?.casaosUrl) {
-        const url = s.externalLinks.casaosUrl;
+      const dispName = privacy.redactHostName(s.id, s.name);
+      const dispIp = privacy.redactIp(s.tailscaleIp);
+      const consoleUrl = s.externalLinks?.consoleUrl || s.externalLinks?.casaosUrl;
+      const consoleLabel =
+        s.externalLinks?.consoleLabel || (s.externalLinks?.casaosUrl ? 'CasaOS' : 'Console');
+      if (consoleUrl) {
         list.push({
-          id: `casaos-${s.id}`,
+          id: `console-${s.id}`,
           kind: 'app',
-          title: `Open CasaOS: ${s.name}`,
-          subtitle: `${url} · Host web UI`,
+          title: `Open ${consoleLabel}: ${dispName}`,
+          subtitle: `${privacy.redactUrl(consoleUrl)} · Host web UI`,
           onRun: () => {
-            window.open(url, '_blank', 'noopener,noreferrer');
+            if (!privacy.enabled) {
+              window.open(consoleUrl, '_blank', 'noopener,noreferrer');
+            }
             onClose();
           },
         });
@@ -133,19 +143,19 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       list.push({
         id: `files-${s.id}`,
         kind: 'files',
-        title: `Browse files: ${s.name}`,
-        subtitle: `${s.tailscaleIp} · ${s.os}`,
+        title: `Browse files: ${dispName}`,
+        subtitle: `${dispIp} · ${s.os}`,
         onRun: () => {
           onOpenFiles(s);
           onClose();
         },
       });
-      if (!s.sshEnabled) return;
+      if (!s.sshEnabled || readOnly) return;
       list.push({
         id: `ssh-${s.id}`,
         kind: 'ssh',
-        title: `SSH into ${s.name}`,
-        subtitle: `${s.sshTarget || s.tailscaleIp} · ${s.role}`,
+        title: `SSH into ${dispName}`,
+        subtitle: `${privacy.redactText(s.sshTarget || dispIp)} · ${s.role}`,
         onRun: () => {
           onOpenTerminal(s);
           onClose();
@@ -168,9 +178,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         id: `int-${item.id}`,
         kind: 'app',
         title: `Open ${item.label}`,
-        subtitle: url,
+        subtitle: privacy.redactUrl(url),
         onRun: () => {
-          window.open(url, '_blank', 'noopener,noreferrer');
+          if (!privacy.enabled) {
+            window.open(url, '_blank', 'noopener,noreferrer');
+          }
           onClose();
         },
       });
@@ -180,10 +192,12 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       list.push({
         id: `app-${a.id}`,
         kind: 'app',
-        title: `Open ${a.name}`,
-        subtitle: `${a.url} · ${a.serverId}`,
+        title: `Open ${privacy.redactText(a.name)}`,
+        subtitle: `${privacy.redactUrl(a.url)} · ${privacy.redactHostName(a.serverId, a.serverId)}`,
         onRun: () => {
-          window.open(a.url, '_blank', 'noopener,noreferrer');
+          if (!privacy.enabled) {
+            window.open(a.url, '_blank', 'noopener,noreferrer');
+          }
           onClose();
         },
       });
@@ -194,7 +208,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         id: `logs-${c.id}`,
         kind: 'logs',
         title: `Logs: ${c.name}`,
-        subtitle: `${c.serverId} · ${c.image}`,
+        subtitle: `${privacy.redactHostName(c.serverId, c.serverId)} · ${privacy.redactText(c.image)}`,
         onRun: () => {
           onOpenLogs(c.serverId, c.name);
           onClose();
@@ -228,6 +242,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     containers,
     flows,
     integrations,
+    readOnly,
+    privacy,
     onNavigate,
     onOpenFlow,
     onOpenFiles,

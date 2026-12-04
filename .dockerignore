@@ -3,7 +3,11 @@
 .git
 .idea
 .env
+config/config.yaml
+config.yaml
 config/homelab.yaml
+config/secrets.json
+data
 keys
 /src
 *.log

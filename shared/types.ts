@@ -52,10 +52,14 @@ export interface ServerConfig {
   docker: ServerDockerConfig;
   ssh?: ServerSshConfig;
   metricsMode: 'ssh-linux' | 'ssh-termux' | 'local-linux';
+  mounts?: string[];
   externalLinks?: {
     dozzleUrl?: string;
     beszelUrl?: string;
     portainerUrl?: string;
+    consoleUrl?: string;
+    consoleLabel?: string;
+    consoleIcon?: string;
     casaosUrl?: string;
   };
 }
@@ -74,6 +78,7 @@ export interface AppConfig {
   accent: AccentTone;
   dozzleUrl?: string;
   featured?: boolean;
+  autoDiscovered?: boolean;
   insightConfig?: {
     type:
       | 'immich'
@@ -132,6 +137,7 @@ export interface FlowNodeConfig {
   serverId?: string;
   appId?: string;
   containerName?: string;
+  boundContainerId?: string;
   url?: string;
   icon: string;
   accent?: AccentTone;
@@ -219,12 +225,17 @@ export interface HomelabConfig {
 
 export interface SanitizedServerConfig extends Omit<ServerConfig, 'ssh' | 'docker'> {
   sshEnabled: boolean;
+  sshUsername?: string;
   sshTarget?: string;
   dockerEnabled: boolean;
+  dockerMode: ServerDockerConfig['mode'];
 }
 
 export interface SanitizedHomelabConfig {
   demoMode: boolean;
+  readOnly: boolean;
+  authMode: 'none' | 'proxy' | 'password';
+  trustedUser?: string;
   terminalPinRequired: boolean;
   configuredSecretKeys: string[];
   brand: BrandConfig;
@@ -241,6 +252,7 @@ export interface TailscaleLivePeer {
   tailscaleIp: string;
   os: string;
   online: boolean;
+  isSelf?: boolean;
   curAddr?: string;
   relay?: string;
   rxBytes?: number;
@@ -281,6 +293,8 @@ export interface ContainerInfo {
 export interface HostTelemetry {
   serverId: string;
   online: boolean;
+  tailnetOnline?: boolean;
+  tailnetEndpoint?: string;
   source: 'live' | 'demo' | 'fallback';
   lastUpdated: string;
   error?: string;
@@ -303,11 +317,15 @@ export interface HostTelemetry {
   containersTotal: number;
 }
 
+export type ServiceHealthState = 'healthy' | 'basic' | 'degraded' | 'unreachable' | 'offline';
+
 export interface AppHealthStatus {
   appId: string;
+  state: ServiceHealthState;
   reachable: boolean | null;
   statusCode?: number;
   latencyMs?: number;
+  reason?: string;
   checkedAt: string;
 }
 
@@ -343,6 +361,9 @@ export interface FileReadResponse {
   isBinary: boolean;
   isImage: boolean;
   truncated: boolean;
+  tooLargeToPreview?: boolean;
+  previewLimitBytes?: number;
+  isSensitive?: boolean;
   content?: string;
   source: FileTransportSource;
 }
@@ -352,6 +373,7 @@ export interface OverviewPayload {
   timestamp: string;
   hosts: Record<string, HostTelemetry>;
   containers: ContainerInfo[];
+  discoveredApps?: AppConfig[];
   appHealth: Record<string, AppHealthStatus>;
   appInsights: Record<string, AppInsight>;
   tailscalePeers: TailscaleLivePeer[];

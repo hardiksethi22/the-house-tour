@@ -2,11 +2,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import yaml from 'js-yaml';
 import type {
+  AppConfig,
   HomelabConfig,
   SanitizedHomelabConfig,
   SanitizedServerConfig,
   ServerConfig,
 } from '../shared/types.js';
+import { validateAndNormalizeConfig } from './schema.js';
 import { getConfiguredSecretKeys } from './secrets.js';
 
 export interface LoadedConfig {
@@ -16,26 +18,47 @@ export interface LoadedConfig {
 }
 
 export function resolveConfigPath(cwd = process.cwd()): { path: string; isFallback: boolean } {
-  const envPath = process.env.HOMELAB_CONFIG;
+  const envPath = process.env.CONFIG_PATH || process.env.HOMELAB_CONFIG;
   if (envPath) {
     const resolved = path.resolve(cwd, envPath);
     if (!fs.existsSync(resolved)) {
-      throw new Error(`HOMELAB_CONFIG file not found: ${resolved}`);
+      throw new Error(`Config file not found at CONFIG_PATH / HOMELAB_CONFIG: ${resolved}`);
     }
     return { path: resolved, isFallback: false };
   }
 
-  const localPath = path.resolve(cwd, 'config/homelab.yaml');
-  if (fs.existsSync(localPath)) {
-    return { path: localPath, isFallback: false };
+  const primaryCandidates = [
+    '/app/config/config.yaml',
+    path.resolve(cwd, 'config/config.yaml'),
+    '/app/config/homelab.yaml',
+    path.resolve(cwd, 'config/homelab.yaml'),
+  ];
+  for (const candidate of primaryCandidates) {
+    if (fs.existsSync(candidate)) {
+      return { path: candidate, isFallback: false };
+    }
   }
 
-  const examplePath = path.resolve(cwd, 'config/homelab.example.yaml');
-  if (fs.existsSync(examplePath)) {
-    return { path: examplePath, isFallback: true };
+  const exampleCandidates = [
+    path.resolve(cwd, 'config/config.example.yaml'),
+    path.resolve(cwd, 'config/homelab.example.yaml'),
+  ];
+  for (const example of exampleCandidates) {
+    if (fs.existsSync(example)) {
+      return { path: example, isFallback: true };
+    }
   }
 
-  throw new Error('No config/homelab.yaml or config/homelab.example.yaml found.');
+  throw new Error(
+    'No config/config.yaml, config/homelab.yaml, or example configuration found.',
+  );
+}
+
+export function isDemoEnvEnabled(): boolean | undefined {
+  const raw = process.env.DEMO_MODE ?? process.env.HOMELAB_DEMO;
+  if (raw === 'true' || raw === '1') return true;
+  if (raw === 'false' || raw === '0') return false;
+  return undefined;
 }
 
 export function loadHomelabConfig(cwd = process.cwd()): LoadedConfig {
@@ -46,34 +69,11 @@ export function loadHomelabConfig(cwd = process.cwd()): LoadedConfig {
   if (!parsed || typeof parsed !== 'object') {
     throw new Error(`Invalid YAML configuration in ${configPath}`);
   }
-  if (!Array.isArray(parsed.servers) || parsed.servers.length === 0) {
-    throw new Error(`Configuration must define at least one server in ${configPath}`);
-  }
 
-  const envDemo = process.env.HOMELAB_DEMO;
-  const demoMode =
-    envDemo === 'true'
-      ? true
-      : envDemo === 'false'
-        ? false
-        : Boolean(parsed.demoMode ?? isFallback);
+  const envDemo = isDemoEnvEnabled();
+  const demoMode = envDemo !== undefined ? envDemo : Boolean(parsed.demoMode ?? isFallback);
 
-  const config: HomelabConfig = {
-    demoMode,
-    pollIntervalMs: Math.max(3000, Number(parsed.pollIntervalMs) || 8000),
-    brand: {
-      name: parsed.brand?.name || 'sethihomelab',
-      subtitle: parsed.brand?.subtitle || 'Studio Mesh Control',
-      defaultBackdrop: parsed.brand?.defaultBackdrop || 'graphite',
-      showMascots: parsed.brand?.showMascots ?? true,
-    },
-    integrations: parsed.integrations || {},
-    servers: parsed.servers,
-    apps: Array.isArray(parsed.apps) ? parsed.apps : [],
-    flows: Array.isArray(parsed.flows) ? parsed.flows : [],
-    tailscale: parsed.tailscale,
-  };
-
+  const config = validateAndNormalizeConfig(parsed, configPath, demoMode);
   return { config, configPath, usingExampleFallback: isFallback };
 }
 
@@ -82,10 +82,22 @@ function sanitizeServer(server: ServerConfig): SanitizedServerConfig {
   return {
     ...rest,
     sshEnabled: Boolean(server.ssh && server.ssh.enabled !== false && server.ssh.host),
+    sshUsername: server.ssh?.username,
     sshTarget: server.ssh?.host
       ? `${server.ssh.username}@${server.ssh.host}:${server.ssh.port ?? 22}`
       : undefined,
     dockerEnabled: docker.mode !== 'none',
+    dockerMode: docker.mode,
+  };
+}
+
+function sanitizeApp(app: AppConfig): AppConfig {
+  if (!app.insightConfig) return app;
+  return {
+    ...app,
+    insightConfig: {
+      type: app.insightConfig.type,
+    },
   };
 }
 
@@ -93,15 +105,23 @@ export function sanitizeConfig(
   config: HomelabConfig,
   terminalPinRequired: boolean,
   demoOverride?: boolean,
+  securityMeta?: {
+    readOnly?: boolean;
+    authMode?: 'none' | 'proxy' | 'password';
+    trustedUser?: string;
+  },
 ): SanitizedHomelabConfig {
   return {
     demoMode: demoOverride ?? Boolean(config.demoMode),
+    readOnly: Boolean(securityMeta?.readOnly),
+    authMode: securityMeta?.authMode ?? 'none',
+    trustedUser: securityMeta?.trustedUser,
     terminalPinRequired,
     configuredSecretKeys: getConfiguredSecretKeys(),
     brand: config.brand,
     integrations: config.integrations,
     servers: config.servers.map(sanitizeServer),
-    apps: config.apps,
+    apps: config.apps.map(sanitizeApp),
     flows: config.flows,
     tailscale: config.tailscale,
   };
