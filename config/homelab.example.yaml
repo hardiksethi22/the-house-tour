@@ -1,0 +1,645 @@
+# Generic open-source template for sethihomelab
+# Copy this file to config/homelab.yaml and customize with your servers, apps, and flows.
+# Tip: Set demoMode: true (or HOMELAB_DEMO=true) to preview with simulated live telemetry & terminal.
+
+demoMode: true
+pollIntervalMs: 8000
+
+brand:
+  name: sethihomelab
+  subtitle: Studio Mesh Control
+  defaultBackdrop: graphite
+  showMascots: true
+
+integrations:
+  dozzleUrl: http://100.64.0.10:8888
+  beszelUrl: http://100.64.0.10:8090
+  uptimeKumaUrl: http://100.64.0.10:3001
+  portainerUrl: https://100.64.0.10:9443
+  wudUrl: http://100.64.0.10:3002
+  ntfyUrl: http://100.64.0.10:8086
+
+servers:
+  - id: cloud-node
+    name: cloud-arm
+    hostname: cloud-control
+    role: Cloud Control & Photos
+    mascot: cloud-chan
+    accent: sky
+    os: Ubuntu 22.04 LTS
+    arch: aarch64
+    tailscaleIp: 100.64.0.10
+    specs:
+      cores: 2
+      cpuModel: Neoverse-N1
+      memoryGb: 12
+      diskGb: 200
+    docker:
+      mode: socket
+      socketPath: /var/run/docker.sock
+    ssh:
+      host: 100.64.0.10
+      port: 22
+      username: ubuntu
+      privateKeyPath: ~/.ssh/id_ed25519
+      enabled: true
+    metricsMode: local-linux
+    externalLinks:
+      dozzleUrl: http://100.64.0.10:8888
+      beszelUrl: http://100.64.0.10:8090
+      portainerUrl: https://100.64.0.10:9443
+      casaosUrl: http://100.64.0.10:8088
+
+  - id: home-node
+    name: home-vault
+    hostname: home-media-server
+    role: Media Stack & Storage Vault
+    mascot: home-kun
+    accent: peach
+    os: Ubuntu 24.04 LTS
+    arch: x86_64
+    tailscaleIp: 100.64.0.20
+    lanIp: 192.168.1.50
+    specs:
+      cores: 4
+      cpuModel: Intel Core i5
+      memoryGb: 8
+      diskGb: 914
+    docker:
+      mode: tcp
+      host: 100.64.0.20
+      port: 2375
+    ssh:
+      host: 100.64.0.20
+      port: 22
+      username: homelab
+      privateKeyPath: ~/.ssh/id_ed25519
+      enabled: true
+    metricsMode: ssh-linux
+    externalLinks:
+      dozzleUrl: http://100.64.0.10:8888
+      beszelUrl: http://100.64.0.10:8090
+      casaosUrl: http://100.64.0.20:80
+
+  - id: edge-node
+    name: pocket-node
+    hostname: android-termux
+    role: Mobile Edge & Backup Client
+    mascot: pocket-bot
+    accent: mint
+    os: Android (Termux)
+    arch: aarch64
+    tailscaleIp: 100.64.0.30
+    specs:
+      cores: 8
+      cpuModel: Kryo-4XX
+      memoryGb: 8
+    docker:
+      mode: none
+    ssh:
+      host: 100.64.0.30
+      port: 8022
+      username: u0_a100
+      privateKeyPath: ~/.ssh/id_ed25519
+      enabled: true
+    metricsMode: ssh-termux
+
+apps:
+  - id: jellyfin
+    name: Jellyfin
+    description: Media streaming server
+    category: media
+    serverId: home-node
+    containerName: jellyfin
+    url: http://100.64.0.20:8096
+    icon: tv
+    accent: lavender
+    featured: true
+    insightConfig:
+      type: jellyfin
+      apiKeyEnv: JELLYFIN_API_KEY
+
+  - id: seerr
+    name: Seerr
+    description: Movie & TV request portal
+    category: media
+    serverId: home-node
+    containerName: seerr
+    url: http://100.64.0.20:5055
+    icon: sparkles
+    accent: peach
+    featured: true
+    insightConfig:
+      type: seerr
+      apiKeyEnv: SEERR_API_KEY
+
+  - id: radarr
+    name: Radarr
+    description: Automated movie collection
+    category: media
+    serverId: home-node
+    containerName: radarr
+    url: http://100.64.0.20:7878
+    icon: film
+    accent: amber
+    insightConfig:
+      type: radarr
+      apiKeyEnv: RADARR_API_KEY
+
+  - id: sonarr
+    name: Sonarr
+    description: Automated TV series manager
+    category: media
+    serverId: home-node
+    containerName: sonarr
+    url: http://100.64.0.20:8989
+    icon: clapperboard
+    accent: sky
+    insightConfig:
+      type: sonarr
+      apiKeyEnv: SONARR_API_KEY
+
+  - id: prowlarr
+    name: Prowlarr
+    description: Unified indexer manager
+    category: media
+    serverId: home-node
+    containerName: prowlarr
+    url: http://100.64.0.20:9696
+    icon: search
+    accent: peach
+    insightConfig:
+      type: prowlarr
+      apiKeyEnv: PROWLARR_API_KEY
+
+  - id: qbittorrent
+    name: qBittorrent
+    description: Download client via VPN tunnel
+    category: media
+    serverId: home-node
+    containerName: qbittorrent
+    url: http://100.64.0.20:8080
+    icon: download
+    accent: mint
+    insightConfig:
+      type: qbittorrent
+
+  - id: immich
+    name: Immich
+    description: Private AI photo & video backup
+    category: photos
+    serverId: cloud-node
+    containerName: immich-server
+    url: http://100.64.0.10:2283
+    icon: camera
+    accent: rose
+    featured: true
+    insightConfig:
+      type: immich
+      apiKeyEnv: IMMICH_API_KEY
+
+  - id: syncthing
+    name: Syncthing
+    description: Continuous P2P file sync
+    category: photos
+    serverId: cloud-node
+    containerName: syncthing
+    url: http://100.64.0.10:8384
+    icon: refresh-cw
+    accent: mint
+    insightConfig:
+      type: syncthing
+
+  - id: uptime-kuma
+    name: Uptime Kuma
+    description: Service uptime & alerting
+    category: observability
+    serverId: cloud-node
+    containerName: uptime-kuma
+    url: http://100.64.0.10:3001
+    icon: heart-pulse
+    accent: mint
+    featured: true
+    insightConfig:
+      type: uptime-kuma
+      statusSlug: homelab
+
+  - id: beszel
+    name: Beszel
+    description: Lightweight multi-host metrics hub
+    category: observability
+    serverId: cloud-node
+    containerName: beszel
+    url: http://100.64.0.10:8090
+    icon: activity
+    accent: sky
+    featured: true
+    insightConfig:
+      type: beszel
+
+  - id: dozzle
+    name: Dozzle
+    description: Real-time Docker log viewer
+    category: observability
+    serverId: cloud-node
+    containerName: dozzle
+    url: http://100.64.0.10:8888
+    icon: scroll-text
+    accent: amber
+    insightConfig:
+      type: dozzle
+
+flows:
+  - id: media-arr
+    label: Media (*arr) Stack
+    description: Seerr → Radarr & Sonarr → Prowlarr (indexers) & qBittorrent (via WARP) → /data/media hardlinks → Jellyfin
+    nodes:
+      - id: f-seerr
+        label: Seerr
+        sublabel: Requests :5055
+        kind: app
+        serverId: home-node
+        appId: seerr
+        containerName: seerr
+        url: http://100.64.0.20:5055
+        icon: sparkles
+        accent: peach
+        x: 20
+        y: 185
+      - id: f-radarr
+        label: Radarr
+        sublabel: Movies :7878
+        kind: app
+        serverId: home-node
+        appId: radarr
+        containerName: radarr
+        url: http://100.64.0.20:7878
+        icon: film
+        accent: amber
+        x: 430
+        y: 20
+      - id: f-prowlarr
+        label: Prowlarr
+        sublabel: Indexers :9696
+        kind: app
+        serverId: home-node
+        appId: prowlarr
+        containerName: prowlarr
+        url: http://100.64.0.20:9696
+        icon: search
+        accent: peach
+        x: 430
+        y: 185
+      - id: f-sonarr
+        label: Sonarr
+        sublabel: TV Series :8989
+        kind: app
+        serverId: home-node
+        appId: sonarr
+        containerName: sonarr
+        url: http://100.64.0.20:8989
+        icon: clapperboard
+        accent: sky
+        x: 430
+        y: 350
+      - id: f-qbit
+        label: qBittorrent
+        sublabel: Torrents :8080
+        kind: app
+        serverId: home-node
+        appId: qbittorrent
+        containerName: qbittorrent
+        url: http://100.64.0.20:8080
+        icon: download
+        accent: mint
+        x: 840
+        y: 185
+      - id: f-warp
+        label: Cloudflare WARP
+        sublabel: VPN Egress
+        kind: app
+        serverId: home-node
+        containerName: warp
+        icon: shield
+        accent: lavender
+        x: 1240
+        y: 365
+      - id: f-jellyfin
+        label: Jellyfin
+        sublabel: Media Library :8096
+        kind: app
+        serverId: home-node
+        appId: jellyfin
+        containerName: jellyfin
+        url: http://100.64.0.20:8096
+        icon: tv
+        accent: lavender
+        x: 1240
+        y: 185
+    edges:
+      - id: e1
+        source: f-seerr
+        target: f-radarr
+        sourceHandle: top
+        targetHandle: left
+        label: Movie requests
+        labelOffsetY: -12
+        animated: true
+        accent: peach
+      - id: e2
+        source: f-seerr
+        target: f-sonarr
+        sourceHandle: bottom
+        targetHandle: left
+        label: Show requests
+        labelOffsetY: 12
+        animated: true
+        accent: sky
+      - id: e3
+        source: f-radarr
+        target: f-prowlarr
+        sourceHandle: bottom
+        targetHandle: top
+        label: Indexer query
+        animated: true
+        accent: amber
+      - id: e4
+        source: f-sonarr
+        target: f-prowlarr
+        sourceHandle: top
+        targetHandle: bottom
+        label: Indexer query
+        animated: true
+        accent: sky
+      - id: e5
+        source: f-radarr
+        target: f-qbit
+        sourceHandle: right
+        targetHandle: top
+        label: Grab & import
+        labelOffsetY: -12
+        animated: true
+        accent: mint
+      - id: e6
+        source: f-sonarr
+        target: f-qbit
+        sourceHandle: right
+        targetHandle: left
+        label: Grab & import
+        stepPosition: 0.45
+        labelOffsetY: 14
+        animated: true
+        accent: mint
+      - id: e7
+        source: f-qbit
+        target: f-warp
+        sourceHandle: bottom
+        targetHandle: left
+        label: VPN tunnel
+        labelOffsetY: 16
+        animated: true
+        accent: lavender
+      - id: e8
+        source: f-qbit
+        target: f-jellyfin
+        sourceHandle: right
+        targetHandle: left
+        label: /data/media/movies & tv
+        animated: true
+        accent: lavender
+
+  - id: photos-backup
+    label: Photos & Backup Flow
+    description: Clients → Tailscale → Immich (cloud-arm) → NFSv4 + 03:15 rsync (home-vault) & Syncthing → Pocket Node
+    nodes:
+      - id: p-clients
+        label: Mobile Clients
+        sublabel: Tailscale Mesh
+        kind: external
+        icon: smartphone
+        accent: mint
+        x: 20
+        y: 30
+      - id: p-immich
+        label: Immich Server
+        sublabel: cloud-arm :2283
+        kind: app
+        serverId: cloud-node
+        appId: immich
+        containerName: immich-server
+        url: http://100.64.0.10:2283
+        icon: camera
+        accent: rose
+        x: 430
+        y: 30
+      - id: p-ml
+        label: Immich ML + DB
+        sublabel: ML + Postgres + Valkey
+        kind: app
+        serverId: cloud-node
+        containerName: immich-machine-learning
+        icon: cpu
+        accent: lavender
+        x: 430
+        y: 230
+      - id: p-vault
+        label: Home Vault Gallery
+        sublabel: NFSv4 + 03:15 rsync
+        kind: storage
+        serverId: home-node
+        icon: hard-drive
+        accent: peach
+        x: 840
+        y: 30
+      - id: p-syncthing
+        label: Syncthing
+        sublabel: cloud-arm :8384
+        kind: app
+        serverId: cloud-node
+        appId: syncthing
+        containerName: syncthing
+        url: http://100.64.0.10:8384
+        icon: refresh-cw
+        accent: sky
+        x: 840
+        y: 230
+      - id: p-phone
+        label: Pocket Node (Syncthing)
+        sublabel: 30-day rolling archive
+        kind: server
+        serverId: edge-node
+        icon: smartphone
+        accent: mint
+        x: 1240
+        y: 230
+    edges:
+      - id: pe1
+        source: p-clients
+        target: p-immich
+        sourceHandle: right
+        targetHandle: left
+        label: Photo upload (Tailscale)
+        animated: true
+        accent: mint
+      - id: pe2
+        source: p-immich
+        target: p-ml
+        sourceHandle: bottom
+        targetHandle: top
+        label: Embeddings & DB
+        animated: true
+        accent: lavender
+      - id: pe3
+        source: p-immich
+        target: p-vault
+        sourceHandle: right
+        targetHandle: left
+        label: NFSv4 + daily rsync
+        animated: true
+        accent: peach
+      - id: pe4
+        source: p-immich
+        target: p-syncthing
+        sourceHandle: right
+        targetHandle: left
+        label: Media export
+        stepPosition: 0.52
+        labelOffsetY: 36
+        animated: true
+        accent: sky
+      - id: pe5
+        source: p-syncthing
+        target: p-phone
+        sourceHandle: right
+        targetHandle: left
+        label: Encrypted P2P (:22000)
+        animated: true
+        accent: mint
+
+tailscale:
+  tailnetName: example-tailnet.ts.net
+  peers:
+    - id: cloud-node
+      name: cloud-arm
+      tailscaleIp: 100.64.0.10
+      os: linux (aarch64)
+      role: Cloud Control, Photos & Ops Hub
+      exposedPorts: ["80/443 Proxy", "2283 Immich", "3000 Dashboard"]
+      accent: sky
+    - id: home-node
+      name: home-vault
+      tailscaleIp: 100.64.0.20
+      lanIp: 192.168.1.50
+      os: linux (x86_64)
+      role: Media Stack & NFS Storage Vault
+      exposedPorts: ["2049 NFS4", "8096 Jellyfin", "2375 Socket Proxy"]
+      accent: peach
+    - id: edge-node
+      name: pocket-node
+      tailscaleIp: 100.64.0.30
+      os: android (Termux)
+      role: Mobile Edge & Backup Client
+      exposedPorts: ["8022 SSH"]
+      accent: mint
+  routes:
+    - id: r-mesh
+      from: Client Devices
+      to: cloud-arm & home-vault
+      protocol: WireGuard UDP :41641
+      purpose: Direct encrypted mesh access without public port forwarding
+      accent: sky
+    - id: r-nfs
+      from: cloud-arm (Immich)
+      to: home-vault (/DATA/Gallery)
+      protocol: NFS4 :2049 + rsync
+      purpose: Remote photo library mounted directly over Tailscale
+      accent: peach
+  topology:
+    id: tailscale-mesh
+    label: Tailscale WireGuard Routing
+    description: How clients, cloud hub, home server, storage, and VPN egress route across your tailnet
+    nodes:
+      - id: ts-clients
+        label: Client Devices
+        sublabel: Laptop · Phones
+        kind: external
+        icon: smartphone
+        accent: lavender
+        x: 20
+        y: 165
+      - id: ts-mesh
+        label: Tailscale Mesh
+        sublabel: WireGuard 100.64.0.0/10
+        kind: external
+        icon: globe
+        accent: mint
+        x: 340
+        y: 165
+      - id: ts-oci
+        label: cloud-arm
+        sublabel: 100.64.0.10 (Cloud Hub)
+        kind: server
+        serverId: cloud-node
+        icon: cloud
+        accent: sky
+        x: 680
+        y: 35
+      - id: ts-home
+        label: home-vault
+        sublabel: 100.64.0.20 (Media & Disk)
+        kind: server
+        serverId: home-node
+        icon: server
+        accent: peach
+        x: 680
+        y: 280
+      - id: ts-nfs
+        label: Gallery NFS4 Vault
+        sublabel: Remote Storage Mount
+        kind: storage
+        serverId: home-node
+        icon: hard-drive
+        accent: rose
+        x: 1020
+        y: 35
+    edges:
+      - id: tse-1
+        source: ts-clients
+        target: ts-mesh
+        sourceHandle: right
+        targetHandle: left
+        label: WireGuard
+        animated: true
+        accent: mint
+      - id: tse-2
+        source: ts-mesh
+        target: ts-oci
+        sourceHandle: top
+        targetHandle: left
+        label: Cloud Apps & SSH
+        animated: true
+        accent: sky
+      - id: tse-3
+        source: ts-mesh
+        target: ts-home
+        sourceHandle: bottom
+        targetHandle: left
+        label: Media & SSH
+        animated: true
+        accent: peach
+      - id: tse-4
+        source: ts-oci
+        target: ts-home
+        sourceHandle: bottom
+        targetHandle: top
+        label: Agents & Metrics
+        animated: true
+        accent: sky
+      - id: tse-5
+        source: ts-oci
+        target: ts-nfs
+        sourceHandle: right
+        targetHandle: left
+        label: NFS4 + rsync
+        animated: true
+        accent: rose

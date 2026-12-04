@@ -1,0 +1,358 @@
+export type MascotKind = 'cloud-chan' | 'home-kun' | 'pocket-bot';
+export type AccentTone = 'sky' | 'peach' | 'mint' | 'lavender' | 'rose' | 'amber';
+export type AppCategory = 'media' | 'photos' | 'observability' | 'productivity' | 'network';
+export type BackdropTheme =
+  | 'graphite'
+  | 'obsidian'
+  | 'warm-charcoal'
+  | 'midnight-glass'
+  | 'sakura-night'
+  | 'obsidian-slate';
+
+export interface BrandConfig {
+  name: string;
+  subtitle: string;
+  defaultBackdrop: BackdropTheme;
+  showMascots: boolean;
+}
+
+export interface ServerDockerConfig {
+  mode: 'socket' | 'tcp' | 'ssh' | 'none';
+  socketPath?: string;
+  host?: string;
+  port?: number;
+}
+
+export interface ServerSshConfig {
+  host: string;
+  port?: number;
+  username: string;
+  privateKeyPath?: string;
+  sshAlias?: string;
+  enabled?: boolean;
+}
+
+export interface ServerConfig {
+  id: string;
+  name: string;
+  hostname: string;
+  role: string;
+  mascot: MascotKind;
+  accent: AccentTone;
+  os: string;
+  arch: string;
+  tailscaleIp: string;
+  lanIp?: string;
+  specs: {
+    cores: number;
+    cpuModel: string;
+    memoryGb: number;
+    diskGb?: number;
+  };
+  docker: ServerDockerConfig;
+  ssh?: ServerSshConfig;
+  metricsMode: 'ssh-linux' | 'ssh-termux' | 'local-linux';
+  externalLinks?: {
+    dozzleUrl?: string;
+    beszelUrl?: string;
+    portainerUrl?: string;
+    casaosUrl?: string;
+  };
+}
+
+export interface AppConfig {
+  id: string;
+  name: string;
+  description: string;
+  category: AppCategory;
+  serverId: string;
+  containerName?: string;
+  url: string;
+  altUrl?: string;
+  healthUrl?: string;
+  icon: string;
+  accent: AccentTone;
+  dozzleUrl?: string;
+  featured?: boolean;
+  insightConfig?: {
+    type:
+      | 'immich'
+      | 'uptime-kuma'
+      | 'jellyfin'
+      | 'qbittorrent'
+      | 'radarr'
+      | 'sonarr'
+      | 'prowlarr'
+      | 'seerr'
+      | 'wud'
+      | 'beszel'
+      | 'nextcloud'
+      | 'vaultwarden'
+      | 'n8n'
+      | 'syncthing'
+      | 'dozzle';
+    apiKeyEnv?: string;
+    apiKey?: string;
+    username?: string;
+    passwordEnv?: string;
+    statusSlug?: string;
+  };
+}
+
+export interface AppInsightMetric {
+  label: string;
+  value: string;
+}
+
+export interface AppInsight {
+  appId: string;
+  status: 'ok' | 'degraded' | 'auth-needed' | 'offline';
+  summary: string;
+  metrics: AppInsightMetric[];
+  updatedAt: string;
+}
+
+export interface DiskMountHealth {
+  filesystem: string;
+  mountpoint: string;
+  fsType?: string;
+  usedGb: number;
+  totalGb: number;
+  usedPercent: number;
+  smartStatus?: 'PASSED' | 'FAILED' | 'UNKNOWN';
+  health: 'healthy' | 'warning' | 'critical';
+  isNetworkMount?: boolean;
+}
+
+export interface FlowNodeConfig {
+  id: string;
+  label: string;
+  sublabel?: string;
+  kind: 'app' | 'server' | 'external' | 'storage';
+  serverId?: string;
+  appId?: string;
+  containerName?: string;
+  url?: string;
+  icon: string;
+  accent?: AccentTone;
+  x: number;
+  y: number;
+}
+
+export type HandleSide =
+  | 'left'
+  | 'left-top'
+  | 'left-bottom'
+  | 'right'
+  | 'right-top'
+  | 'right-bottom'
+  | 'top'
+  | 'bottom';
+
+export interface FlowEdgeConfig {
+  id: string;
+  source: string;
+  target: string;
+  sourceHandle?: HandleSide;
+  targetHandle?: HandleSide;
+  label?: string;
+  labelOffsetX?: number;
+  labelOffsetY?: number;
+  stepPosition?: number;
+  stepOffset?: number;
+  animated?: boolean;
+  accent?: AccentTone;
+}
+
+export interface FlowGroupConfig {
+  id: string;
+  label: string;
+  description: string;
+  nodes: FlowNodeConfig[];
+  edges: FlowEdgeConfig[];
+}
+
+export interface IntegrationsConfig {
+  dozzleUrl?: string;
+  beszelUrl?: string;
+  uptimeKumaUrl?: string;
+  portainerUrl?: string;
+  wudUrl?: string;
+  ntfyUrl?: string;
+}
+
+export interface TailscalePeerConfig {
+  id: string;
+  name: string;
+  tailscaleIp: string;
+  os: string;
+  role: string;
+  lanIp?: string;
+  exposedPorts?: string[];
+  accent?: AccentTone;
+}
+
+export interface TailscaleRouteConfig {
+  id: string;
+  from: string;
+  to: string;
+  protocol: string;
+  purpose: string;
+  accent?: AccentTone;
+}
+
+export interface HomelabConfig {
+  demoMode?: boolean;
+  pollIntervalMs?: number;
+  brand: BrandConfig;
+  integrations: IntegrationsConfig;
+  servers: ServerConfig[];
+  apps: AppConfig[];
+  flows: FlowGroupConfig[];
+  tailscale?: {
+    tailnetName?: string;
+    peers: TailscalePeerConfig[];
+    routes: TailscaleRouteConfig[];
+    topology?: FlowGroupConfig;
+  };
+}
+
+export interface SanitizedServerConfig extends Omit<ServerConfig, 'ssh' | 'docker'> {
+  sshEnabled: boolean;
+  sshTarget?: string;
+  dockerEnabled: boolean;
+}
+
+export interface SanitizedHomelabConfig {
+  demoMode: boolean;
+  terminalPinRequired: boolean;
+  configuredSecretKeys: string[];
+  brand: BrandConfig;
+  integrations: IntegrationsConfig;
+  servers: SanitizedServerConfig[];
+  apps: AppConfig[];
+  flows: FlowGroupConfig[];
+  tailscale?: HomelabConfig['tailscale'];
+}
+
+export interface TailscaleLivePeer {
+  hostName: string;
+  dnsName: string;
+  tailscaleIp: string;
+  os: string;
+  online: boolean;
+  curAddr?: string;
+  relay?: string;
+  rxBytes?: number;
+  txBytes?: number;
+  lastSeen?: string;
+}
+
+export interface ContainerImageUpdate {
+  status: 'up-to-date' | 'update-available' | 'unknown';
+  currentTag: string;
+  latestTag?: string;
+  localDigest?: string;
+  remoteDigest?: string;
+  source: 'wud' | 'registry' | 'demo';
+  checkedAt: string;
+}
+
+export interface ContainerInfo {
+  id: string;
+  name: string;
+  serverId: string;
+  image: string;
+  imageDigest?: string;
+  imageUpdate?: ContainerImageUpdate;
+  state: 'running' | 'exited' | 'paused' | 'restarting' | 'dead' | 'unknown';
+  status: string;
+  health: 'healthy' | 'unhealthy' | 'starting' | 'none';
+  project?: string;
+  restartPolicy?: string;
+  ports: string[];
+  networks: string[];
+  mounts: string[];
+  cpuPercent: number | null;
+  memoryUsedMb: number | null;
+  memoryLimitMb: number | null;
+}
+
+export interface HostTelemetry {
+  serverId: string;
+  online: boolean;
+  source: 'live' | 'demo' | 'fallback';
+  lastUpdated: string;
+  error?: string;
+  uptime: string;
+  loadAvg?: [number, number, number];
+  cpuPercent: number;
+  memoryUsedGb: number;
+  memoryTotalGb: number;
+  memoryPercent: number;
+  swapUsedGb?: number;
+  swapTotalGb?: number;
+  diskUsedGb?: number;
+  diskTotalGb?: number;
+  diskPercent?: number;
+  disks?: DiskMountHealth[];
+  batteryPercent?: number;
+  batteryStatus?: string;
+  temperatureC?: number;
+  containersRunning: number;
+  containersTotal: number;
+}
+
+export interface AppHealthStatus {
+  appId: string;
+  reachable: boolean | null;
+  statusCode?: number;
+  latencyMs?: number;
+  checkedAt: string;
+}
+
+export interface FileEntry {
+  name: string;
+  path: string;
+  kind: 'dir' | 'file' | 'symlink' | 'other';
+  isDir?: boolean;
+  size: number;
+  modifiedAt: string;
+  permissions?: string;
+  linkTarget?: string;
+}
+
+export type FileTransportSource = 'local-fs' | 'sftp' | 'ssh' | 'demo';
+
+export interface FileListResponse {
+  serverId: string;
+  path: string;
+  parentPath: string | null;
+  homePath?: string;
+  entries: FileEntry[];
+  source: FileTransportSource;
+}
+
+export interface FileReadResponse {
+  serverId: string;
+  path: string;
+  name: string;
+  size: number;
+  modifiedAt: string;
+  mimeType: string;
+  isBinary: boolean;
+  isImage: boolean;
+  truncated: boolean;
+  content?: string;
+  source: FileTransportSource;
+}
+
+export interface OverviewPayload {
+  mode: 'live' | 'demo' | 'hybrid';
+  timestamp: string;
+  hosts: Record<string, HostTelemetry>;
+  containers: ContainerInfo[];
+  appHealth: Record<string, AppHealthStatus>;
+  appInsights: Record<string, AppInsight>;
+  tailscalePeers: TailscaleLivePeer[];
+}

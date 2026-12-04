@@ -1,0 +1,52 @@
+{
+  "name": "sethihomelab",
+  "version": "1.0.0",
+  "description": "Config-driven homelab command center with multi-host telemetry, interactive service topology flows, live Docker logs & image updates, and in-browser SSH terminals.",
+  "private": false,
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently -n api,web -c cyan,magenta \"tsx watch server/index.ts\" \"vite --config client/vite.config.ts\"",
+    "build": "npm run build:client && npm run build:server",
+    "build:client": "vite build --config client/vite.config.ts",
+    "build:server": "tsc -p tsconfig.server.json",
+    "start": "node dist/server/index.js",
+    "typecheck": "tsc --noEmit -p tsconfig.server.json && tsc --noEmit -p tsconfig.client.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "dockerode": "^4.0.9",
+    "express": "^5.1.0",
+    "js-yaml": "^4.1.0",
+    "ssh2": "^1.17.0",
+    "ws": "^8.18.3"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.11",
+    "@types/dockerode": "^3.3.42",
+    "@types/express": "^5.0.3",
+    "@types/js-yaml": "^4.0.9",
+    "@types/node": "^22.15.32",
+    "@types/ssh2": "^1.15.4",
+    "@types/ws": "^8.18.1",
+    "@vitejs/plugin-react": "^4.5.2",
+    "@xyflow/react": "^12.8.2",
+    "@xterm/addon-fit": "^0.10.0",
+    "@xterm/xterm": "^5.5.0",
+    "concurrently": "^9.2.0",
+    "lucide-react": "^0.525.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "@types/react": "^19.1.8",
+    "@types/react-dom": "^19.1.6",
+    "tailwindcss": "^4.1.11",
+    "tsx": "^4.20.3",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.4"
+  },
+  "homepage": "https://github.com/hardiksethi22/the-house-tour",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/hardiksethi22/the-house-tour.git"
+  }
+}

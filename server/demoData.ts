@@ -1,0 +1,587 @@
+import path from 'node:path';
+import type {
+  AppHealthStatus,
+  AppInsight,
+  ContainerInfo,
+  DiskMountHealth,
+  FileEntry,
+  FileListResponse,
+  FileReadResponse,
+  HomelabConfig,
+  HostTelemetry,
+  OverviewPayload,
+  ServerConfig,
+  TailscaleLivePeer,
+} from '../shared/types.js';
+
+interface DemoContainerTemplate {
+  name: string;
+  image: string;
+  project?: string;
+  ports: string[];
+  cpu: number;
+  memMb: number;
+  health?: 'healthy' | 'none';
+}
+
+const KNOWN_IMAGE_MAP: Record<string, { image: string; project?: string; ports: string[]; cpu: number; memMb: number; health?: 'healthy' | 'none' }> = {
+  caddy: { image: 'caddy:2-alpine', project: 'proxy', ports: ['80/tcp', '443/tcp'], cpu: 0.04, memMb: 22 },
+  'immich-server': { image: 'ghcr.io/immich-app/immich-server:v1.124.2', project: 'immich', ports: ['2283/tcp'], cpu: 0.35, memMb: 840, health: 'healthy' },
+  syncthing: { image: 'syncthing/syncthing:latest', project: 'sync', ports: ['8384/tcp', '22000/tcp'], cpu: 0.08, memMb: 67, health: 'healthy' },
+  vaultwarden: { image: 'vaultwarden/server:latest', ports: ['8085/tcp'], cpu: 0.02, memMb: 64, health: 'healthy' },
+  nextcloud: { image: 'nextcloud:30.0.4', project: 'nextcloud', ports: ['8080/tcp'], cpu: 0.14, memMb: 290 },
+  n8n: { image: 'n8nio/n8n:1.76.0', project: 'automation', ports: ['5678/tcp'], cpu: 0.21, memMb: 420 },
+  'uptime-kuma': { image: 'louislam/uptime-kuma:1', project: 'monitoring', ports: ['3001/tcp'], cpu: 0.48, memMb: 210, health: 'healthy' },
+  dozzle: { image: 'amir20/dozzle:latest', project: 'monitoring', ports: ['8888/tcp'], cpu: 0.06, memMb: 68 },
+  beszel: { image: 'henrygd/beszel:latest', project: 'monitoring', ports: ['8090/tcp'], cpu: 0.42, memMb: 48 },
+  wud: { image: 'getwud/wud:latest', project: 'monitoring', ports: ['3002/tcp'], cpu: 0.16, memMb: 118, health: 'healthy' },
+  ntfy: { image: 'binwiederhier/ntfy:latest', ports: ['8086/tcp'], cpu: 0.06, memMb: 54 },
+  portainer: { image: 'portainer/portainer-ce:latest', ports: ['9443/tcp'], cpu: 0.04, memMb: 110 },
+  jellyfin: { image: 'lscr.io/linuxserver/jellyfin:latest', project: 'media-stack', ports: ['8096/tcp'], cpu: 1.4, memMb: 283 },
+  seerr: { image: 'ghcr.io/seerr-team/seerr:latest', project: 'media-stack', ports: ['5055/tcp'], cpu: 0.09, memMb: 153 },
+  radarr: { image: 'lscr.io/linuxserver/radarr:latest', project: 'media-stack', ports: ['7878/tcp'], cpu: 0.12, memMb: 209 },
+  sonarr: { image: 'lscr.io/linuxserver/sonarr:latest', project: 'media-stack', ports: ['8989/tcp'], cpu: 0.11, memMb: 156 },
+  prowlarr: { image: 'lscr.io/linuxserver/prowlarr:latest', project: 'media-stack', ports: ['9696/tcp'], cpu: 0.09, memMb: 188 },
+  qbittorrent: { image: 'lscr.io/linuxserver/qbittorrent:latest', project: 'media-stack', ports: ['8080/tcp', '6881/tcp'], cpu: 0.38, memMb: 84 },
+};
+
+function jitter(base: number, span: number, seed: number): number {
+  const wave = Math.sin(Date.now() / 2200 + seed) * span;
+  return Math.max(0.1, Number((base + wave).toFixed(2)));
+}
+
+function buildDemoContainersForServer(server: ServerConfig, config: HomelabConfig): DemoContainerTemplate[] {
+  if (server.docker.mode === 'none') return [];
+
+  const seen = new Set<string>();
+  const list: DemoContainerTemplate[] = [];
+
+  for (const app of config.apps) {
+    if (app.serverId !== server.id || !app.containerName || seen.has(app.containerName)) continue;
+    seen.add(app.containerName);
+    const meta = KNOWN_IMAGE_MAP[app.containerName];
+    list.push({
+      name: app.containerName,
+      image: meta?.image ?? `${app.id}:latest`,
+      project: meta?.project ?? 'homelab',
+      ports: meta?.ports ?? ['80/tcp'],
+      cpu: meta?.cpu ?? 0.18,
+      memMb: meta?.memMb ?? 128,
+      health: meta?.health ?? 'healthy',
+    });
+  }
+
+  for (const flow of config.flows) {
+    for (const node of flow.nodes) {
+      if (node.serverId !== server.id || !node.containerName || seen.has(node.containerName)) continue;
+      seen.add(node.containerName);
+      const meta = KNOWN_IMAGE_MAP[node.containerName];
+      list.push({
+        name: node.containerName,
+        image: meta?.image ?? `${node.containerName}:latest`,
+        project: meta?.project ?? 'homelab',
+        ports: meta?.ports ?? [],
+        cpu: meta?.cpu ?? 0.12,
+        memMb: meta?.memMb ?? 96,
+        health: meta?.health ?? 'healthy',
+      });
+    }
+  }
+
+  if (!seen.has('beszel-agent')) {
+    list.push({ name: 'beszel-agent', image: 'henrygd/beszel-agent:latest', project: 'monitoring', ports: [], cpu: 0.04, memMb: 18, health: 'healthy' });
+  }
+
+  return list;
+}
+
+function buildDemoDisks(server: ServerConfig, config: HomelabConfig, idx: number): DiskMountHealth[] {
+  if (server.metricsMode === 'ssh-termux') {
+    const total = server.specs.diskGb ?? 128;
+    const used = Math.round(total * 0.45);
+    return [
+      {
+        filesystem: '/dev/fuse',
+        mountpoint: '/data',
+        fsType: 'fuse',
+        usedGb: used,
+        totalGb: total,
+        usedPercent: Math.round((used / total) * 100),
+        health: 'healthy',
+      },
+    ];
+  }
+
+  const rootTotal = server.specs.diskGb ?? (idx === 0 ? 200 : 914);
+  const rootUsed = Math.max(12, Math.round(rootTotal * (idx === 0 ? 0.18 : 0.34)));
+  const disks: DiskMountHealth[] = [
+    {
+      filesystem: idx === 0 ? '/dev/sda1' : '/dev/mapper/ubuntu--vg-ubuntu--lv',
+      mountpoint: '/',
+      fsType: 'ext4',
+      usedGb: rootUsed,
+      totalGb: rootTotal,
+      usedPercent: Math.round((rootUsed / rootTotal) * 100),
+      smartStatus: 'PASSED',
+      health: 'healthy',
+    },
+  ];
+
+  const peerStorageHost = config.servers.find(
+    (s) => s.id !== server.id && s.metricsMode !== 'ssh-termux',
+  );
+  if (idx === 0 && peerStorageHost) {
+    const nfsTotal = peerStorageHost.specs.diskGb ?? 914;
+    const nfsUsed = Math.max(24, Math.round(nfsTotal * 0.28));
+    disks.push({
+      filesystem: `${peerStorageHost.tailscaleIp}:/srv/storage`,
+      mountpoint: '/mnt/shared-storage',
+      fsType: 'nfs4',
+      usedGb: nfsUsed,
+      totalGb: nfsTotal,
+      usedPercent: Math.round((nfsUsed / nfsTotal) * 100),
+      health: 'healthy',
+      isNetworkMount: true,
+    });
+  }
+
+  return disks;
+}
+
+function buildDemoInsight(appId: string, now: string, config: HomelabConfig): AppInsight {
+  const linuxHosts = config.servers.filter((s) => s.metricsMode !== 'ssh-termux').length || config.servers.length;
+  const totalContainers = Math.max(config.apps.length, 8);
+
+  const map: Record<string, { summary: string; metrics: Array<{ label: string; value: string }> }> = {
+    immich: {
+      summary: '14,820 photos · 1,142 videos · 48.2 GB',
+      metrics: [
+        { label: 'Photos', value: '14,820' },
+        { label: 'Videos', value: '1,142' },
+        { label: 'Storage', value: '48.2 GB' },
+      ],
+    },
+    'uptime-kuma': {
+      summary: '18/18 monitors up · avg 14ms',
+      metrics: [
+        { label: 'Monitors Up', value: '18/18' },
+        { label: 'Avg Ping', value: '14ms' },
+        { label: '24h Uptime', value: '99.98%' },
+      ],
+    },
+    jellyfin: {
+      summary: '142 movies · 28 series · 1 active stream',
+      metrics: [
+        { label: 'Movies', value: '142' },
+        { label: 'Series', value: '28' },
+        { label: 'Streams', value: '1' },
+      ],
+    },
+    qbittorrent: {
+      summary: `↓ ${jitter(4.2, 1.4, 2)} MB/s · ↑ ${jitter(1.1, 0.4, 3)} MB/s`,
+      metrics: [
+        { label: 'DL Speed', value: `${jitter(4.2, 1.4, 2)} MB/s` },
+        { label: 'UL Speed', value: `${jitter(1.1, 0.4, 3)} MB/s` },
+        { label: 'Seeding', value: '19' },
+      ],
+    },
+    radarr: {
+      summary: '142/148 movies · 1 queued · 312 GB',
+      metrics: [
+        { label: 'Movies', value: '142/148' },
+        { label: 'Queue', value: '1' },
+        { label: 'Library', value: '312 GB' },
+      ],
+    },
+    sonarr: {
+      summary: '28 series · 1,084 episodes · 2 queued',
+      metrics: [
+        { label: 'Series', value: '28' },
+        { label: 'Episodes', value: '1,084' },
+        { label: 'Queue', value: '2' },
+      ],
+    },
+    prowlarr: {
+      summary: '11/12 indexers healthy',
+      metrics: [{ label: 'Indexers', value: '11/12' }],
+    },
+    seerr: {
+      summary: '2 pending · 49 available requests',
+      metrics: [
+        { label: 'Pending', value: '2' },
+        { label: 'Available', value: '49' },
+      ],
+    },
+    wud: {
+      summary: `${totalContainers} watched · 2 image updates ready`,
+      metrics: [
+        { label: 'Watched', value: String(totalContainers) },
+        { label: 'Updates', value: '2' },
+      ],
+    },
+    beszel: {
+      summary: `${linuxHosts}/${linuxHosts} servers reporting metrics`,
+      metrics: [{ label: 'Systems', value: `${linuxHosts}/${linuxHosts}` }],
+    },
+    dozzle: {
+      summary: `Streaming ${totalContainers} containers across ${linuxHosts} hosts`,
+      metrics: [{ label: 'Streams', value: String(totalContainers) }],
+    },
+    syncthing: {
+      summary: '3 peers connected · 100% synced',
+      metrics: [
+        { label: 'Peers', value: '3' },
+        { label: 'Sync', value: '100%' },
+      ],
+    },
+    nextcloud: {
+      summary: 'Nextcloud 30.0.4 · Ready',
+      metrics: [{ label: 'Version', value: '30.0.4' }],
+    },
+    vaultwarden: {
+      summary: 'Vault encrypted & healthy',
+      metrics: [{ label: 'Status', value: 'Healthy' }],
+    },
+    n8n: {
+      summary: '6 active automations',
+      metrics: [{ label: 'Workflows', value: '6' }],
+    },
+    ntfy: {
+      summary: 'Push alert relay active',
+      metrics: [{ label: 'Topics', value: '4' }],
+    },
+    portainer: {
+      summary: `${linuxHosts} environments · 6 compose stacks`,
+      metrics: [{ label: 'Stacks', value: '6' }],
+    },
+  };
+
+  const entry = map[appId] || {
+    summary: 'Service online & reachable',
+    metrics: [{ label: 'Status', value: 'Ready' }],
+  };
+
+  return {
+    appId,
+    status: 'ok',
+    summary: entry.summary,
+    metrics: entry.metrics,
+    updatedAt: now,
+  };
+}
+
+export function buildDemoOverview(config: HomelabConfig): OverviewPayload {
+  const now = new Date().toISOString();
+  const hosts: Record<string, HostTelemetry> = {};
+  const containers: ContainerInfo[] = [];
+  const appHealth: Record<string, AppHealthStatus> = {};
+  const appInsights: Record<string, AppInsight> = {};
+
+  config.servers.forEach((server, idx) => {
+    const templates = buildDemoContainersForServer(server, config);
+
+    templates.forEach((tpl, cIdx) => {
+      const hasUpdate = tpl.name === 'dozzle' || tpl.name === 'radarr' || tpl.name === 'immich-server';
+      const tag = tpl.image.includes(':') ? tpl.image.split(':').pop() || 'latest' : 'latest';
+      containers.push({
+        id: `${server.id}-${tpl.name}`,
+        name: tpl.name,
+        serverId: server.id,
+        image: tpl.image,
+        imageUpdate: {
+          status: hasUpdate ? 'update-available' : 'up-to-date',
+          currentTag: tag,
+          latestTag: hasUpdate && tag !== 'latest' ? 'v1.125.0' : undefined,
+          source: 'demo',
+          checkedAt: now,
+        },
+        state: 'running',
+        status: 'Up 8 days' + (tpl.health === 'healthy' ? ' (healthy)' : ''),
+        health: tpl.health ?? 'none',
+        project: tpl.project,
+        restartPolicy: 'unless-stopped',
+        ports: tpl.ports,
+        networks: [tpl.project ? `${tpl.project}_default` : 'bridge'],
+        mounts: [],
+        cpuPercent: jitter(tpl.cpu, tpl.cpu * 0.25 + 0.05, idx * 10 + cIdx),
+        memoryUsedMb: Math.round(tpl.memMb + Math.sin(Date.now() / 6000 + cIdx) * 4),
+        memoryLimitMb: Math.round(server.specs.memoryGb * 1024),
+      });
+    });
+
+    const isMobile = server.metricsMode === 'ssh-termux';
+    const baseCpu = isMobile ? 14 : idx === 1 ? 18 : 9;
+    const totalMem = server.specs.memoryGb || 8;
+    const baseMem = Math.max(1.2, Number((totalMem * (idx === 0 ? 0.32 : 0.38)).toFixed(1)));
+    const memUsed = Number(Math.min(totalMem - 0.3, jitter(baseMem, 0.35, idx)).toFixed(2));
+    const disks = buildDemoDisks(server, config, idx);
+    const primaryDisk = disks[0];
+    const demoUptimes = ['up 1w 23h 45m', 'up 1w 4d 4h', 'up 8h 46m'];
+
+    hosts[server.id] = {
+      serverId: server.id,
+      online: true,
+      source: 'demo',
+      lastUpdated: now,
+      uptime: demoUptimes[idx % demoUptimes.length],
+      loadAvg: [jitter(0.32, 0.12, idx), 0.28, 0.24],
+      cpuPercent: jitter(baseCpu, 4.5, idx),
+      memoryUsedGb: memUsed,
+      memoryTotalGb: totalMem,
+      memoryPercent: Math.round((memUsed / totalMem) * 100),
+      diskUsedGb: primaryDisk?.usedGb,
+      diskTotalGb: primaryDisk?.totalGb,
+      diskPercent: primaryDisk?.usedPercent,
+      disks,
+      ...(isMobile
+        ? { batteryPercent: 86, batteryStatus: 'CHARGING', temperatureC: 33.4 }
+        : { temperatureC: idx === 1 ? 46.2 : 39.8 }),
+      containersRunning: templates.length,
+      containersTotal: templates.length,
+    };
+  });
+
+  config.apps.forEach((app, i) => {
+    appHealth[app.id] = {
+      appId: app.id,
+      reachable: true,
+      statusCode: 200,
+      latencyMs: 6 + ((i * 7) % 29),
+      checkedAt: now,
+    };
+    appInsights[app.id] = buildDemoInsight(app.id, now, config);
+  });
+
+  const tailscalePeers: TailscaleLivePeer[] = (config.tailscale?.peers || []).map((p, idx) => ({
+    hostName: p.name,
+    dnsName: `${p.name}.${config.tailscale?.tailnetName || 'tailnet.ts.net'}`,
+    tailscaleIp: p.tailscaleIp,
+    os: p.os,
+    online: idx < 5,
+    curAddr: p.lanIp ? `${p.lanIp}:41641` : undefined,
+    txBytes: (idx + 1) * 18_400_000,
+    rxBytes: (idx + 1) * 42_100_000,
+  }));
+
+  return {
+    mode: 'demo',
+    timestamp: now,
+    hosts,
+    containers,
+    appHealth,
+    appInsights,
+    tailscalePeers,
+  };
+}
+
+export function buildDemoLogs(container: string, serverId: string): string[] {
+  const ts = () => new Date().toISOString();
+  return [
+    `${ts()} INFO  [${serverId}/${container}] starting health supervisor loop`,
+    `${ts()} INFO  [${serverId}/${container}] tailscale mesh peer check OK (RTT 14.2ms)`,
+    `${ts()} INFO  [${serverId}/${container}] HTTP listener ready; serving metrics & API`,
+    `${ts()} DEBUG [${serverId}/${container}] background worker heartbeat completed in 4ms`,
+  ];
+}
+
+export function handleDemoShellCommand(
+  server: ServerConfig,
+  rawLine: string,
+  config?: HomelabConfig,
+): string {
+  const cmd = rawLine.trim();
+  if (!cmd) return '';
+  if (cmd === 'help') {
+    return [
+      'Available preview commands (Demo Mode):',
+      '  uname -a   uptime   free -h   df -h   docker ps   tailscale status   clear',
+    ].join('\r\n');
+  }
+  if (cmd === 'uname -a') {
+    return `Linux ${server.hostname} 6.8.0-homelab ${server.arch} GNU/Linux (${server.os})`;
+  }
+  if (cmd === 'uptime') {
+    return ` 21:58:12 up 11 days,  4:48,  1 user,  load average: 0.24, 0.29, 0.27`;
+  }
+  if (cmd === 'free -h') {
+    return `               total        used        free      shared  buff/cache   available\r\nMem:           ${server.specs.memoryGb}Gi       2.8Gi       1.2Gi       154Mi       5.1Gi       ${(server.specs.memoryGb - 2.8).toFixed(1)}Gi`;
+  }
+  if (cmd === 'df -h') {
+    return `Filesystem      Size  Used Avail Use% Mounted on\r\n/dev/sda1       ${server.specs.diskGb ?? 128}G   48G  ${(server.specs.diskGb ?? 128) - 48}G  24% /`;
+  }
+  if (cmd === 'docker ps') {
+    if (server.docker.mode === 'none') return 'zsh: command not found: docker';
+    const list = config ? buildDemoContainersForServer(server, config) : [];
+    return ['NAMES\tSTATUS\tIMAGE', ...list.slice(0, 8).map((c) => `${c.name}\tUp 8 days\t${c.image}`)].join('\r\n');
+  }
+  if (cmd === 'tailscale status') {
+    return `${server.tailscaleIp}  ${server.hostname}  active; direct mesh`;
+  }
+  if (cmd === 'clear') return '\x1bc';
+  return `[demo-shell] executed: ${cmd}\r\n(Tip: switch to live mode with SSH keys mounted for real ${server.name} shell)`;
+}
+
+function buildDemoTree(config: HomelabConfig, server: ServerConfig): {
+  homePath: string;
+  files: Record<string, string>;
+} {
+  const user = server.ssh?.username || 'homelab';
+  const isTermux = server.metricsMode === 'ssh-termux';
+  const homePath = isTermux ? '/data/data/com.termux/files/home' : `/home/${user}`;
+  const serverApps = config.apps.filter((a) => a.serverId === server.id);
+
+  const composeServices = serverApps
+    .filter((a) => a.containerName)
+    .slice(0, 6)
+    .map(
+      (a) =>
+        `  ${a.containerName}:\n    image: ${KNOWN_IMAGE_MAP[a.containerName!]?.image || `${a.id}:latest`}\n    restart: unless-stopped`,
+    )
+    .join('\n');
+
+  const files: Record<string, string> = {
+    '/etc/os-release': `PRETTY_NAME="${server.os}"\nNAME="${server.os.split(' ')[0]}"\nARCH="${server.arch}"\n`,
+    '/etc/hosts': `127.0.0.1 localhost\n${server.tailscaleIp} ${server.hostname} ${server.name}\n`,
+    '/var/log/syslog': [
+      `2026-12-03T18:00:01Z ${server.hostname} systemd[1]: Started Tailscale node agent (${server.tailscaleIp}).`,
+      `2026-12-03T18:05:12Z ${server.hostname} healthd[412]: CPU load nominal · ${server.specs.cores} cores online`,
+      `2026-12-03T18:10:00Z ${server.hostname} backup[891]: Snapshot sync verified cleanly`,
+    ].join('\n'),
+    [`${homePath}/.bashrc`]: `# ${server.name} shell profile\nexport EDITOR=vim\nalias ll='ls -la'\n`,
+    [`${homePath}/README.md`]: `# ${server.name}\n\n- Role: ${server.role}\n- Hostname: ${server.hostname}\n- Tailscale IP: ${server.tailscaleIp}\n- OS: ${server.os} (${server.arch})\n`,
+  };
+
+  if (server.docker.mode !== 'none') {
+    files[`${homePath}/stacks/docker-compose.yml`] = composeServices
+      ? `services:\n${composeServices}\n`
+      : `services:\n  watchtower:\n    image: containrrr/watchtower:latest\n    restart: unless-stopped\n`;
+    files['/srv/docker/Caddyfile'] = serverApps
+      .slice(0, 4)
+      .map((a) => `# ${a.name}\nhttp://${server.tailscaleIp} {\n  reverse_proxy ${a.containerName || 'localhost'}:80\n}`)
+      .join('\n\n') || ':80 {\n  respond "OK"\n}\n';
+  }
+
+  if (isTermux) {
+    files['/data/storage/backups/sync-status.json'] = JSON.stringify(
+      {
+        node: server.name,
+        tailscaleIp: server.tailscaleIp,
+        lastSync: '2026-12-03T18:12:00Z',
+        status: 'healthy',
+      },
+      null,
+      2,
+    );
+  } else {
+    files['/mnt/shared-storage/README.txt'] = `Shared NFS4 vault mounted across mesh nodes.\nPrimary host: ${server.hostname} (${server.tailscaleIp})\n`;
+  }
+
+  return { homePath, files };
+}
+
+export function buildDemoFileList(
+  config: HomelabConfig,
+  server: ServerConfig,
+  rawPath?: string,
+): FileListResponse {
+  const { homePath, files } = buildDemoTree(config, server);
+  const vPath = !rawPath || rawPath.trim() === '' || rawPath.trim() === '~'
+    ? homePath
+    : path.posix.resolve('/', rawPath.trim());
+
+  const now = new Date().toISOString();
+  const dirSet = new Set<string>();
+  const entryMap = new Map<string, FileEntry>();
+
+  const allPaths = Object.keys(files);
+  const existsAsDir = vPath === '/' || allPaths.some((fp) => fp.startsWith(`${vPath}/`));
+  if (!existsAsDir) {
+    throw new Error(`Directory not found: ${vPath}`);
+  }
+
+  for (const fp of allPaths) {
+    if (vPath !== '/' && !fp.startsWith(`${vPath}/`)) continue;
+    const rel = vPath === '/' ? fp.slice(1) : fp.slice(vPath.length + 1);
+    if (!rel) continue;
+    const slashIdx = rel.indexOf('/');
+    if (slashIdx === -1) {
+      entryMap.set(rel, {
+        name: rel,
+        path: path.posix.join(vPath, rel),
+        kind: 'file',
+        isDir: false,
+        size: Buffer.byteLength(files[fp], 'utf8'),
+        modifiedAt: now,
+        permissions: '-rw-r--r--',
+      });
+    } else {
+      const childDir = rel.slice(0, slashIdx);
+      if (!dirSet.has(childDir)) {
+        dirSet.add(childDir);
+        entryMap.set(childDir, {
+          name: childDir,
+          path: path.posix.join(vPath, childDir),
+          kind: 'dir',
+          isDir: true,
+          size: 4096,
+          modifiedAt: now,
+          permissions: 'drwxr-xr-x',
+        });
+      }
+    }
+  }
+
+  const entries = [...entryMap.values()].sort((a, b) => {
+    if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+    return a.name.localeCompare(b.name);
+  });
+
+  return {
+    serverId: server.id,
+    path: vPath,
+    parentPath: vPath === '/' ? null : path.posix.dirname(vPath),
+    homePath,
+    entries,
+    source: 'demo',
+  };
+}
+
+export function buildDemoFileRead(
+  config: HomelabConfig,
+  server: ServerConfig,
+  rawPath: string,
+): FileReadResponse {
+  const { files } = buildDemoTree(config, server);
+  const vPath = path.posix.resolve('/', (rawPath || '').trim() || '/');
+  const content = files[vPath];
+  if (content === undefined) {
+    throw new Error(`File not found: ${vPath}`);
+  }
+  const name = path.posix.basename(vPath);
+  return {
+    serverId: server.id,
+    path: vPath,
+    name,
+    size: Buffer.byteLength(content, 'utf8'),
+    modifiedAt: new Date().toISOString(),
+    mimeType: name.endsWith('.json') ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8',
+    isBinary: false,
+    isImage: false,
+    truncated: false,
+    content,
+    source: 'demo',
+  };
+}
+
+export function buildDemoRawFile(
+  config: HomelabConfig,
+  server: ServerConfig,
+  rawPath: string,
+): { name: string; mimeType: string; data: Buffer } {
+  const read = buildDemoFileRead(config, server, rawPath);
+  return {
+    name: read.name,
+    mimeType: read.mimeType,
+    data: Buffer.from(read.content || '', 'utf8'),
+  };
+}

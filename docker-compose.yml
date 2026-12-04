@@ -1,0 +1,29 @@
+services:
+  the-house-tour:
+    image: ghcr.io/hardiksethi22/the-house-tour:latest
+    build: .
+    container_name: the-house-tour
+    restart: unless-stopped
+    # Host networking lets the dashboard reach Tailscale (100.x) and LAN hosts directly
+    network_mode: host
+    environment:
+      - PORT=${PORT:-3000}
+      - HOMELAB_CONFIG=/app/config/homelab.yaml
+      - HOMELAB_SECRETS=/app/data/secrets.json
+      - HOMELAB_DEMO=${HOMELAB_DEMO:-false}
+      - HOMELAB_TERMINAL_PIN=${HOMELAB_TERMINAL_PIN:-}
+      - IMMICH_API_KEY=${IMMICH_API_KEY:-}
+      - JELLYFIN_API_KEY=${JELLYFIN_API_KEY:-}
+      - RADARR_API_KEY=${RADARR_API_KEY:-}
+      - SONARR_API_KEY=${SONARR_API_KEY:-}
+      - PROWLARR_API_KEY=${PROWLARR_API_KEY:-}
+      - SEERR_API_KEY=${SEERR_API_KEY:-}
+    volumes:
+      - ./config/homelab.yaml:/app/config/homelab.yaml:ro
+      - ./data:/app/data
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      # Host proc & rootfs (read-only) for local host telemetry & disk health
+      - /proc:/host/proc:ro
+      - /:/hostfs:ro
+      # Mount your ~/.ssh folder read-only so sshClient picks up keys & config automatically
+      - ${HOMELAB_SSH_DIR:-${HOME}/.ssh}:/app/keys:ro

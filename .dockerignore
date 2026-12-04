@@ -1,0 +1,9 @@
+/node_modules
+/dist
+.git
+.idea
+.env
+config/homelab.yaml
+keys
+/src
+*.log

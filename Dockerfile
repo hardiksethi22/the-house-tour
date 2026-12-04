@@ -1,0 +1,34 @@
+# Multi-stage multi-arch build (linux/amd64 & linux/arm64)
+FROM node:22-alpine AS builder
+WORKDIR /app
+
+COPY package.json package-lock.json* ./
+RUN npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+
+COPY tsconfig.server.json tsconfig.client.json ./
+COPY shared ./shared
+COPY server ./server
+COPY client ./client
+
+RUN npm run build
+
+FROM node:22-alpine AS runner
+WORKDIR /app
+ENV NODE_ENV=production
+ENV PORT=3000
+
+# GNU coreutils provides full `df -kP -T -x ...` support for Linux host/NFS volume probes
+RUN apk add --no-cache coreutils
+
+COPY package.json package-lock.json* ./
+RUN npm ci --omit=dev --no-audit --no-fund || npm install --omit=dev --no-audit --no-fund
+
+COPY --from=builder /app/dist ./dist
+COPY config/homelab.example.yaml ./config/homelab.example.yaml
+
+EXPOSE 3000
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
+  CMD sh -c 'wget -qO- "http://127.0.0.1:${PORT:-3000}/api/health" >/dev/null || exit 1'
+
+CMD ["node", "dist/server/server/index.js"]

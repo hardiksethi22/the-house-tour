@@ -1,0 +1,48 @@
+### IntelliJ IDEA ###
+.idea/
+*.iml
+out/
+!**/src/main/**/out/
+!**/src/test/**/out/
+.kotlin
+
+### Eclipse ###
+.apt_generated
+.classpath
+.factorypath
+.project
+.settings
+.springBeans
+.sts4-cache
+bin/
+!**/src/main/**/bin/
+!**/src/test/**/bin/
+
+### NetBeans ###
+/nbproject/private/
+/nbbuild/
+/dist/
+/nbdist/
+/.nb-gradle/
+
+### VS Code ###
+.vscode/
+
+### Mac OS ###
+.DS_Store
+
+### Node / Build ###
+node_modules/
+dist/
+.env
+.env.local
+
+### Personal homelab inventory, secrets & SSH keys (keep out of open-source git!) ###
+config/homelab.yaml
+config/secrets.json
+/src/
+data/
+keys/
+*.pem
+id_ed25519*
+id_rsa*
