@@ -68,17 +68,17 @@ async function mapLimit<T>(items: T[], limit: number, fn: (item: T) => Promise<v
 
 const FAST_PROBE_SCRIPT = [
   'P=/proc; [ -d /host/proc ] && P=/host/proc',
-  'echo "__UPTIME__"; cat $P/uptime 2>/dev/null || uptime',
-  'echo "__LOAD__"; cat $P/loadavg 2>/dev/null',
-  'echo "__STAT__"; head -n 1 $P/stat 2>/dev/null',
-  'echo "__MEM__"; cat $P/meminfo 2>/dev/null',
-  'echo "__DISK__"; df -kP -T -x tmpfs -x devtmpfs -x squashfs -x overlay -x efivarfs 2>/dev/null || df -k / /data 2>/dev/null',
-  'echo "__TEMP__"; cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null',
-  'echo "__BATT__"; termux-battery-status 2>/dev/null',
+  'echo "__UPTIME__"; cat $P/uptime 2>/dev/null || uptime || true',
+  'echo "__LOAD__"; cat $P/loadavg 2>/dev/null || true',
+  'echo "__STAT__"; head -n 1 $P/stat 2>/dev/null || true',
+  'echo "__MEM__"; cat $P/meminfo 2>/dev/null || true',
+  'echo "__DISK__"; df -kP -T -x tmpfs -x devtmpfs -x squashfs -x overlay -x efivarfs 2>/dev/null || df -k / /hostfs 2>/dev/null || true',
+  'echo "__TEMP__"; cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null || true',
+  'echo "__BATT__"; termux-battery-status 2>/dev/null || true',
 ].join('; ');
 
 const SMART_PROBE_SCRIPT =
-  'for d in /dev/sd? /dev/nvme?n?; do [ -e "$d" ] && (sudo -n smartctl -H "$d" 2>/dev/null || smartctl -H "$d" 2>/dev/null || true); done';
+  'for d in /dev/sd? /dev/nvme?n?; do [ -e "$d" ] && (sudo -n smartctl -H "$d" 2>/dev/null || smartctl -H "$d" 2>/dev/null || true); done; true';
 
 export function parseCpuPercent(serverId: string, statLine: string, fallbackLoadRatio: number): number {
   const parts = statLine.trim().split(/\s+/);
@@ -145,6 +145,7 @@ function parseDiskHealth(diskRaw: string, smartRaw: string): DiskMountHealth[] {
     if (totalKb < 500_000 || !mountpoint) continue;
     if (
       mountpoint.startsWith('/boot') ||
+      mountpoint.startsWith('/hostfs/boot') ||
       mountpoint.startsWith('/sys') ||
       mountpoint.startsWith('/proc') ||
       mountpoint.startsWith('/dev') ||
