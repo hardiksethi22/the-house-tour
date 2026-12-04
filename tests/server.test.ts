@@ -337,6 +337,23 @@ describe('Inner App Insights Collector', () => {
         );
         return;
       }
+      if (req.url === '/System/Info/Public') {
+        res.end(JSON.stringify({ ServerName: 'media-box', Version: '12.4.0' }));
+        return;
+      }
+      if (req.url === '/Items/Counts' || req.url === '/Sessions') {
+        if (req.headers.authorization !== 'MediaBrowser Token="jellyfin-secret"') {
+          res.statusCode = 401;
+          res.end(JSON.stringify({ error: 'Unauthorized' }));
+          return;
+        }
+        res.end(
+          req.url === '/Items/Counts'
+            ? JSON.stringify({ MovieCount: 42, SeriesCount: 7, EpisodeCount: 120 })
+            : JSON.stringify([{ Id: 'idle' }, { Id: 'playing', NowPlayingItem: { Name: 'Demo' } }]),
+        );
+        return;
+      }
       res.statusCode = 404;
       res.end('{}');
     });
@@ -486,6 +503,27 @@ describe('Inner App Insights Collector', () => {
       const radarrOk = await collectSingleAppInsight(radarrApp, []);
       expect(radarrOk.status).toBe('ok');
       expect(radarrOk.summary).toContain('1/1 movies');
+
+      const jellyfinApp: AppConfig = {
+        id: 'jellyfin',
+        name: 'Jellyfin',
+        description: 'Media',
+        category: 'media',
+        serverId: 'home-node',
+        url: mockUrl,
+        icon: 'tv',
+        accent: 'lavender',
+        insightConfig: { type: 'jellyfin', apiKeyEnv: 'JELLYFIN_API_KEY' },
+      };
+      saveSecrets({ JELLYFIN_API_KEY: 'jellyfin-secret' });
+      const jellyfinOk = await collectSingleAppInsight(jellyfinApp, []);
+      expect(jellyfinOk.status).toBe('ok');
+      expect(jellyfinOk.summary).toBe('42 movies · 7 series');
+      expect(jellyfinOk.metrics).toEqual([
+        { label: 'Movies', value: '42' },
+        { label: 'Series', value: '7' },
+        { label: 'Streams', value: '1' },
+      ]);
 
       saveSecrets({
         WUD_PASSWORD: 'wrong',

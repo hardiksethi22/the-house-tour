@@ -308,15 +308,22 @@ export async function collectSingleAppInsight(
       );
       if (pub.ok && pub.data) {
         if (apiKey) {
+          const authHeaders = {
+            Authorization: `MediaBrowser Token="${apiKey}"`,
+            'X-Emby-Token': apiKey,
+          };
           const counts = await fetchJsonWithTimeout<{
             MovieCount?: number;
             SeriesCount?: number;
             EpisodeCount?: number;
-          }>(`${baseUrl}/Items/Counts`, { 'X-Emby-Token': apiKey });
-          const sessions = await fetchJsonWithTimeout<unknown[]>(`${baseUrl}/Sessions`, {
-            'X-Emby-Token': apiKey,
-          });
-          const activeStreams = Array.isArray(sessions.data) ? sessions.data.length : 0;
+          }>(`${baseUrl}/Items/Counts`, authHeaders);
+          const sessions = await fetchJsonWithTimeout<Array<{ NowPlayingItem?: unknown }>>(
+            `${baseUrl}/Sessions`,
+            authHeaders,
+          );
+          const activeStreams = Array.isArray(sessions.data)
+            ? sessions.data.filter((s) => Boolean(s?.NowPlayingItem)).length
+            : 0;
           if (counts.ok && counts.data) {
             return {
               appId: app.id,
