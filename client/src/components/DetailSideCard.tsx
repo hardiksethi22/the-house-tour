@@ -31,7 +31,7 @@ export const DetailSideCard: React.FC<DetailSideCardProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-black/55 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex justify-end bg-black/50 backdrop-blur-sm"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
@@ -39,7 +39,7 @@ export const DetailSideCard: React.FC<DetailSideCardProps> = ({
     >
       <aside
         onClick={(e) => e.stopPropagation()}
-        className="liquid-glass animate-panel-in flex h-full w-full max-w-md flex-col border-l border-white/[0.12] bg-[#0e0e12]/96 shadow-2xl"
+        className="glass-rail animate-panel-in flex h-full w-full max-w-md flex-col border-l border-white/[0.12] shadow-2xl shadow-black/80"
       >
         <div className="flex items-start justify-between gap-3 border-b border-white/[0.08] px-5 py-4 shrink-0">
           <div className="min-w-0">

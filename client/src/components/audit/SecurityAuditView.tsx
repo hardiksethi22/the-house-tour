@@ -368,7 +368,7 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
                 </span>
               )}
               {auditResult?.diff && (
-                <div className="flex items-center gap-1.5 font-mono text-[10.5px]">
+                <div className="flex items-center gap-1.5 font-mono text-[11px]">
                   {auditResult.diff.deltaCrit !== 0 && (
                     <span
                       className={`rounded-full border px-2 py-0.5 ${
@@ -526,12 +526,12 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold ink-1">{layer.label}</span>
-                  <span className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${badgeClass}`}>
+                  <span className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold ${badgeClass}`}>
                     {badgeLabel}
                   </span>
                 </div>
                 <p className="mt-1 text-[11px] ink-3">{layer.subtitle}</p>
-                <div className="mt-2.5 flex items-center justify-between font-mono text-[10.5px] ink-2">
+                <div className="mt-2.5 flex items-center justify-between font-mono text-[11px] ink-2">
                   <span>
                     {layer.passCount}P · {layer.warnCount}W · {layer.critCount}C
                   </span>
@@ -577,7 +577,7 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
                         </span>
                       </div>
                       {ns.role && (
-                        <p className="truncate text-[10.5px] ink-3 mt-0.5">{ns.role}</p>
+                        <p className="truncate text-[11px] ink-3 mt-0.5">{ns.role}</p>
                       )}
                     </div>
 
@@ -589,19 +589,19 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
                         void runAudit({ nodeIds: [ns.nodeId] });
                       }}
                       title={`Re-check ${privacy.redactHostName(ns.nodeId, ns.nodeLabel)}`}
-                      className="surface-chip inline-flex items-center gap-1 rounded-full px-2 py-1 text-[10px] font-medium ink-2 hover:ink-1 cursor-pointer shrink-0 disabled:opacity-50"
+                      className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium ink-3 hover:bg-white/[0.07] hover:ink-1 transition cursor-pointer shrink-0 disabled:opacity-50"
                     >
-                      <RefreshCw className={`w-2.5 h-2.5 ${runningNodeId === ns.nodeId ? 'animate-spin' : ''}`} />
+                      <RefreshCw className={`w-3 h-3 ${runningNodeId === ns.nodeId ? 'animate-spin' : ''}`} />
                       Re-check
                     </button>
                   </div>
 
                   {/* Category Dots */}
-                  <div className="flex flex-wrap gap-1.5">
+                  <div className="flex flex-wrap gap-x-3 gap-y-1.5">
                     {cats.map((cat) => (
                       <span
                         key={cat}
-                        className="surface-chip inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-mono text-[10px] ink-2"
+                        className="inline-flex items-center gap-1.5 font-mono text-[11px] ink-2"
                       >
                         <span className={`h-1.5 w-1.5 rounded-full ${dotColorClass(ns.categories[cat])}`} />
                         {CATEGORY_SHORT[cat]}
@@ -609,7 +609,7 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
                     ))}
                   </div>
 
-                  <div className="flex items-center justify-between border-t border-white/[0.07] pt-2 font-mono text-[10.5px] ink-3">
+                  <div className="flex items-center justify-between border-t border-white/[0.07] pt-2 font-mono text-[11px] ink-3">
                     <span>
                       {ns.counts.crit} Crit · {ns.counts.warn} Warn · {ns.counts.pass} Pass
                     </span>
@@ -752,9 +752,9 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
                     </span>
 
                     <div className="min-w-0 space-y-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span
-                          className={`rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold uppercase ${severityBadgeClass(
+                          className={`rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold uppercase ${severityBadgeClass(
                             finding.severity,
                             Boolean(finding.acceptedRisk),
                           )}`}
@@ -762,16 +762,16 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
                           {finding.acceptedRisk ? 'Accepted' : finding.severity}
                         </span>
 
-                        <span className="surface-chip rounded-md px-1.5 py-0.5 font-mono text-[10px] ink-2">
+                        <span className="font-mono text-[11px] ink-2">
                           {privacy.redactHostName(finding.nodeId, finding.nodeLabel)}
                         </span>
-
-                        <span className="surface-chip rounded-md px-1.5 py-0.5 font-mono text-[10px] ink-3">
+                        <span className="ink-3">·</span>
+                        <span className="font-mono text-[11px] ink-3">
                           {CATEGORY_SHORT[finding.category]}
                         </span>
 
                         {finding.drift === 'new' && !finding.acceptedRisk && finding.severity !== 'pass' && (
-                          <span className="pill-warn rounded-full border px-1.5 py-0.5 text-[9.5px] font-semibold">
+                          <span className="pill-warn rounded-full border px-2 py-0.5 text-[11px] font-semibold">
                             New
                           </span>
                         )}
@@ -849,17 +849,17 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
             <section className="space-y-2.5">
               <div className="flex flex-wrap items-center gap-1.5">
                 <span
-                  className={`rounded-full border px-2.5 py-0.5 font-mono text-[10.5px] font-semibold uppercase ${severityBadgeClass(
+                  className={`rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-semibold uppercase ${severityBadgeClass(
                     activeFinding.severity,
                     Boolean(activeFinding.acceptedRisk),
                   )}`}
                 >
                   {activeFinding.acceptedRisk ? 'Accepted Risk' : activeFinding.severity}
                 </span>
-                <span className="surface-chip rounded-full px-2.5 py-0.5 font-mono text-[10.5px] ink-2">
+                <span className="surface-chip rounded-full px-2.5 py-0.5 font-mono text-[11px] ink-2">
                   {activeFinding.category}
                 </span>
-                <span className="surface-chip rounded-full px-2.5 py-0.5 font-mono text-[10.5px] ink-3">
+                <span className="surface-chip rounded-full px-2.5 py-0.5 font-mono text-[11px] ink-3">
                   {new Date(activeFinding.checkedAt).toLocaleString()}
                 </span>
               </div>
@@ -877,7 +877,7 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
                     Accepted ({activeFinding.acceptedRisk.source})
                   </span>
                   {activeFinding.acceptedRisk.expiresAt && (
-                    <span className="font-mono text-[10.5px] opacity-85">
+                    <span className="font-mono text-[11px] opacity-85">
                       expires {activeFinding.acceptedRisk.expiresAt.slice(0, 10)}
                     </span>
                   )}
@@ -951,7 +951,7 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
             {activeFinding.evidence && (
               <section className="space-y-1.5">
                 <div className="flex items-center justify-between">
-                  <span className="text-[10.5px] font-semibold uppercase tracking-wider ink-3">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider ink-3">
                     Live Evidence
                   </span>
                   <button
@@ -962,7 +962,7 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
                         privacy.redactText(activeFinding.evidence!),
                       )
                     }
-                    className="surface-chip inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[10px] ink-2 hover:ink-1 cursor-pointer"
+                    className="surface-chip inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] ink-2 hover:ink-1 cursor-pointer"
                   >
                     {copiedKey === `ev-${activeFinding.id}` ? (
                       <>
@@ -984,7 +984,7 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
             {/* Remediation Guidance */}
             {activeFinding.remediation && (
               <section className="space-y-2">
-                <div className="text-[10.5px] font-semibold uppercase tracking-wider ink-3">
+                <div className="text-[11px] font-semibold uppercase tracking-wider ink-3">
                   Remediation Guidance (Copy-Only · Strictly Read-Only)
                 </div>
                 <p className="text-xs ink-2 leading-relaxed">

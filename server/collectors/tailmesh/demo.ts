@@ -26,19 +26,19 @@ const DEMO_POLICY_HUJSON = `{
     {
       "action": "accept",
       "src": ["tag:cloud"],
-      "dst": ["tag:homeserver:2049,2375,7007,9001,45876"],
+      "dst": ["tag:homeserver:443,8080,9090,3100"],
     },
     {
       "action": "accept",
       "src": ["tag:edge"],
-      "dst": ["tag:cloud:2283,8384,22000"],
+      "dst": ["tag:cloud:443,8384"],
     },
   ],
   "grants": [
     {
       "src": ["tag:cloud"],
       "dst": ["tag:homeserver"],
-      "ip": ["tcp:2049", "tcp:2375", "tcp:7007", "tcp:9001", "tcp:45876"],
+      "ip": ["tcp:443", "tcp:8080", "tcp:9090", "tcp:3100"],
     },
   ],
 }`;
@@ -78,11 +78,11 @@ export function buildDemoTailmeshSnapshot(config: HomelabConfig): TailmeshSnapsh
     {
       id: srvCloud?.id || 'cloud-node',
       nodeId: srvCloud?.id || 'cloud-node',
-      hostName: srvCloud?.name || 'cloud-arm-01',
-      dnsName: `${srvCloud?.hostname || 'cloud-control'}.${tailnetName}`,
+      hostName: srvCloud?.name || 'edge-proxy-01',
+      dnsName: `${srvCloud?.hostname || 'edge-proxy'}.${tailnetName}`,
       tailscaleIp: srvCloud?.tailscaleIp || '100.64.0.10',
       os: 'linux',
-      role: srvCloud?.role || 'Cloud Control & Photos',
+      role: srvCloud?.role || 'Edge Reverse Proxy',
       connectionType: 'direct',
       curAddr: '198.51.100.10:41641',
       tags: ['tag:cloud'],
@@ -95,16 +95,16 @@ export function buildDemoTailmeshSnapshot(config: HomelabConfig): TailmeshSnapsh
       txBytes: 512_400_000,
       rxBytes: 842_900_000,
       zone: 'cloud-edge',
-      exposedPorts: ['80/443 Proxy', '2283 Immich', '3000 Dashboard'],
+      exposedPorts: ['80/443 Caddy', '3000 Dashboard'],
     },
     {
       id: srvHome?.id || 'home-server',
       nodeId: srvHome?.id || 'home-server',
-      hostName: srvHome?.name || 'home-server',
-      dnsName: `${srvHome?.hostname || 'home-vault'}.${tailnetName}`,
+      hostName: srvHome?.name || 'core-server-01',
+      dnsName: `${srvHome?.hostname || 'lab-core'}.${tailnetName}`,
       tailscaleIp: srvHome?.tailscaleIp || '100.64.0.20',
       os: 'linux',
-      role: srvHome?.role || 'Media Stack & Storage Vault',
+      role: srvHome?.role || 'Media & Compute Node',
       connectionType: 'direct',
       curAddr: '203.0.113.42:41641',
       tags: ['tag:homeserver'],
@@ -117,18 +117,18 @@ export function buildDemoTailmeshSnapshot(config: HomelabConfig): TailmeshSnapsh
       txBytes: 1_240_000_000,
       rxBytes: 420_500_000,
       zone: 'homeserver',
-      exposedPorts: ['2049 NFS4', '2375 Socket Proxy', '7007/9001 Agents', '45876 Beszel'],
+      exposedPorts: ['443 Internal Web', '8096 Jellyfin', '9090 Prometheus'],
     },
     {
-      id: srvEdge?.id || 'edge-phone',
-      nodeId: srvEdge?.id || 'edge-phone',
-      hostName: srvEdge?.name || 'edge-phone',
-      dnsName: `${srvEdge?.hostname || 'mobile-edge'}.${tailnetName}`,
+      id: srvEdge?.id || 'backup-nas',
+      nodeId: srvEdge?.id || 'backup-nas',
+      hostName: srvEdge?.name || 'backup-nas-01',
+      dnsName: `${srvEdge?.hostname || 'nas-vault'}.${tailnetName}`,
       tailscaleIp: srvEdge?.tailscaleIp || '100.64.0.30',
-      os: 'android',
-      role: srvEdge?.role || 'Edge Backup Client',
+      os: 'linux',
+      role: srvEdge?.role || 'Encrypted Offsite Sync',
       connectionType: 'derp',
-      relay: 'bom',
+      relay: 'nyc',
       tags: ['tag:edge'],
       expiryDisabled: true,
       advertisedRoutes: [],
@@ -139,7 +139,7 @@ export function buildDemoTailmeshSnapshot(config: HomelabConfig): TailmeshSnapsh
       txBytes: 64_100_000,
       rxBytes: 192_300_000,
       zone: 'cloud-edge',
-      exposedPorts: ['8022 SSH'],
+      exposedPorts: ['8384 Syncthing'],
     },
   ];
 
@@ -191,16 +191,16 @@ export function buildDemoTailmeshSnapshot(config: HomelabConfig): TailmeshSnapsh
       description: 'Tagged cloud host cannot traverse home subnet router into private LAN',
     },
     {
-      id: 'demo-cloud-to-home-nfs-allowed',
-      name: 'Cloud -> Home NFSv4 (:2049)',
+      id: 'demo-cloud-to-home-metrics-allowed',
+      name: 'Edge -> Core Metrics (:9090)',
       fromNodeId: cloudPeer.nodeId || cloudPeer.id,
       targetHost: homePeer.tailscaleIp,
-      port: 2049,
+      port: 9090,
       expect: 'allowed',
       status: 'pass',
       detail: 'TCP handshake succeeded in 28.4ms',
       checkedAt: now,
-      description: 'Immich photo vault NFSv4 mount permitted over Tailscale',
+      description: 'Prometheus scrape endpoint permitted over Tailscale grant',
     },
   ];
 
@@ -307,7 +307,7 @@ export function simulateDemoTailmeshPing(
   const rtt1 = Math.max(1.2, Number((baseRtt + jitter).toFixed(1)));
   const rtt2 = Math.max(1.2, Number((baseRtt - jitter * 0.5).toFixed(1)));
   const avg = Number(((rtt1 + rtt2) / 2).toFixed(1));
-  const via = peer.connectionType === 'derp' ? `DERP(${peer.relay || 'bom'})` : peer.curAddr || 'direct';
+  const via = peer.connectionType === 'derp' ? `DERP(${peer.relay || 'nyc'})` : peer.curAddr || 'direct';
 
   const res: TailmeshPingResult = {
     targetIp: req.targetIp,
@@ -316,7 +316,7 @@ export function simulateDemoTailmeshPing(
     connectionType: peer.connectionType === 'derp' ? 'derp' : 'direct',
     latencyMs: avg,
     endpoint: peer.connectionType === 'derp' ? undefined : peer.curAddr,
-    relay: peer.connectionType === 'derp' ? peer.relay || 'bom' : undefined,
+    relay: peer.connectionType === 'derp' ? peer.relay || 'nyc' : undefined,
     samples: [
       { latencyMs: rtt1, via },
       { latencyMs: rtt2, via },

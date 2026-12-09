@@ -484,7 +484,7 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
                             )}
                             {status.state === 'basic' && (
                               <span
-                                className="surface-chip rounded-full px-1.5 py-0 text-[10.5px] font-mono ink-3 shrink-0"
+                                className="surface-chip rounded-full px-1.5 py-0 text-[11px] font-mono ink-3 shrink-0"
                                 title="HTTP healthy · Optional telemetry API key not set"
                               >
                                 No API
@@ -527,7 +527,7 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
                           type="button"
                           onClick={() => setInspectApp(app)}
                           title={`Inspect ${app.name} health, insights & links`}
-                          className="surface-chip flex h-7 w-7 items-center justify-center rounded-lg ink-3 hover:ink-1 cursor-pointer"
+                          className="flex h-7 w-7 items-center justify-center rounded-lg ink-3 hover:bg-white/[0.08] hover:ink-1 transition cursor-pointer"
                           aria-label={`Inspect ${app.name}`}
                         >
                           <ChevronRight className="w-3.5 h-3.5" />
@@ -537,7 +537,7 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
                             type="button"
                             onClick={() => onOpenLogs(app.serverId, app.containerName!)}
                             title={`Stream logs for ${app.containerName}`}
-                            className="surface-chip flex h-7 w-7 items-center justify-center rounded-lg ink-3 hover:ink-1 cursor-pointer"
+                            className="flex h-7 w-7 items-center justify-center rounded-lg ink-3 hover:bg-white/[0.08] hover:ink-1 transition cursor-pointer"
                             aria-label={`Logs for ${app.name}`}
                           >
                             <ScrollText className="w-3.5 h-3.5" />

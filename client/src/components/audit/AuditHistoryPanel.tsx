@@ -63,8 +63,8 @@ export const AuditHistoryPanel: React.FC<AuditHistoryPanelProps> = ({ history })
                       <span className="font-mono font-semibold ink-1">
                         {new Date(entry.finishedAt).toLocaleString()}
                       </span>
-                      <span className="surface-chip rounded px-1.5 py-0.5 font-mono text-[10px] ink-3">
-                        {entry.mode} · {entry.durationMs}ms
+                      <span className="font-mono text-[11px] ink-3">
+                        · {entry.mode} · {entry.durationMs}ms
                       </span>
                     </div>
                   </div>
@@ -81,7 +81,7 @@ export const AuditHistoryPanel: React.FC<AuditHistoryPanelProps> = ({ history })
                     {passPct > 0 && <div className="bg-emerald-400 h-full" style={{ width: `${passPct}%` }} />}
                   </div>
 
-                  <div className="flex items-center gap-1.5 font-mono text-[10.5px]">
+                  <div className="flex items-center gap-2 font-mono text-[11px]">
                     <span className={entry.counts.crit > 0 ? 'text-rose-300 font-semibold' : 'ink-3'}>
                       {entry.counts.crit}C
                     </span>
@@ -122,7 +122,7 @@ export const AuditHistoryPanel: React.FC<AuditHistoryPanelProps> = ({ history })
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                       {(entry.diff?.resolvedTitles?.length || entry.diff?.resolvedIds.length) ? (
                         <div className="pill-ok rounded-xl border p-2.5 space-y-1">
-                          <div className="text-[10.5px] font-semibold uppercase tracking-wider">
+                          <div className="text-[11px] font-semibold uppercase tracking-wider">
                             Resolved ({entry.diff?.resolvedIds.length || entry.diff?.resolvedTitles?.length})
                           </div>
                           {(entry.diff?.resolvedTitles || []).map((r) => (
@@ -139,7 +139,7 @@ export const AuditHistoryPanel: React.FC<AuditHistoryPanelProps> = ({ history })
 
                       {(entry.diff?.newTitles?.length || entry.diff?.newIds.length) ? (
                         <div className="pill-err rounded-xl border p-2.5 space-y-1">
-                          <div className="text-[10.5px] font-semibold uppercase tracking-wider">
+                          <div className="text-[11px] font-semibold uppercase tracking-wider">
                             Newly Introduced ({entry.diff?.newIds.length || entry.diff?.newTitles?.length})
                           </div>
                           {(entry.diff?.newTitles || []).map((n) => (

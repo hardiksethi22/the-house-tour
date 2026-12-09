@@ -103,7 +103,7 @@ export const TOUR_STEPS: TourStep[] = [
     badge: 'Posture Engine',
     title: 'Strictly Read-Only Security Audit',
     summary:
-      'Inspects firewall/IPv6 rules, OpenSSH `sshd_config.d` first-match-wins precedence, wildcard listeners, Docker socket safety, public port exposure & mesh isolation.',
+      'Inspects host firewalls, SSH authentication hardening, wildcard listeners, Docker socket safety, public port exposure & mesh isolation.',
     highlights: [
       'Zero config mutations — copyable remediation & verify commands only',
       '4-layer perimeter health strip + per-node Security Scorecards',
@@ -212,7 +212,7 @@ export const DemoTourGuide: React.FC<DemoTourGuideProps> = ({
   return (
     <aside
       aria-label="Interactive feature tour"
-      className="fixed bottom-16 right-3 lg:bottom-4 lg:right-4 z-40 w-[372px] max-w-[calc(100vw-1.5rem)] rounded-2xl border border-white/[0.14] bg-[#101014]/95 p-4 shadow-2xl shadow-black/70 backdrop-blur-xl animate-modal-in"
+      className="fixed bottom-16 right-3 lg:bottom-4 lg:right-4 z-40 w-[372px] max-w-[calc(100vw-1.5rem)] liquid-glass rounded-3xl p-4 shadow-2xl shadow-black/70 animate-modal-in"
     >
       {/* Top row */}
       <div className="flex items-start justify-between gap-2">
@@ -221,14 +221,14 @@ export const DemoTourGuide: React.FC<DemoTourGuideProps> = ({
             <Icon className="w-4 h-4 text-[#8dc7ff]" />
           </div>
           <div className="min-w-0">
-            <div className="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-wider ink-3">
+            <div className="flex items-center gap-1.5 text-[11px] font-mono uppercase tracking-wider ink-3">
               <span className="text-[#8dc7ff] font-semibold">
                 Tour {safeIndex + 1}/{TOUR_STEPS.length}
               </span>
               <span>·</span>
               <span className="truncate">{step.badge}</span>
             </div>
-            <h2 className="truncate text-[13.5px] font-semibold ink-1">{step.title}</h2>
+            <h2 className="truncate text-[14px] font-semibold ink-1">{step.title}</h2>
           </div>
         </div>
         <button

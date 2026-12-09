@@ -477,8 +477,8 @@ export const TailmeshView: React.FC<TailmeshViewProps> = ({
                 </span>
               )}
               {snapshot && (
-                <span className="surface-chip rounded-full px-2 py-0.5 font-mono text-[10.5px] ink-3">
-                  {snapshot.source}
+                <span className="font-mono text-[11px] ink-3">
+                  · {snapshot.source}
                 </span>
               )}
             </div>
@@ -562,35 +562,60 @@ export const TailmeshView: React.FC<TailmeshViewProps> = ({
           </div>
         </div>
 
-        {/* Summary Pills */}
-        <div className="flex flex-wrap items-center gap-2 text-[11px]">
-          <span className="pill-ok inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono">
-            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-            Online Peers: {summary.online}/{summary.total}
-          </span>
-          <span className="surface-chip inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 font-mono ink-1">
-            Direct / DERP: {summary.direct} / {summary.derp}
-          </span>
-          <span className="badge-lavender inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono">
-            <Shield className="w-3 h-3" />
-            Tagged Nodes: {summary.tagged}
-          </span>
-          <span className="badge-peach inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono">
-            <Waypoints className="w-3 h-3" />
-            Subnet Routers: {summary.subnetRouters}
-          </span>
-          <span
-            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono ${
-              summary.isoTotal === 0
-                ? 'surface-chip ink-3'
-                : summary.isoPass === summary.isoTotal
-                  ? 'pill-ok'
-                  : 'pill-warn'
-            }`}
-          >
-            <ShieldCheck className="w-3 h-3" />
-            Isolation Checks: {summary.isoTotal > 0 ? `${summary.isoPass}/${summary.isoTotal}` : '0'}
-          </span>
+        {/* Unified Mesh Summary Strip */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 divide-y sm:divide-y-0 sm:divide-x divide-white/[0.08] rounded-2xl surface-chip overflow-hidden">
+          <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium ink-3">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+              Online
+            </span>
+            <span className="font-mono text-xs font-semibold ink-1 tabular-nums">
+              {summary.online}/{summary.total}
+            </span>
+          </div>
+          <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
+            <span className="text-[11px] font-medium ink-3">Direct / DERP</span>
+            <span className="font-mono text-xs font-semibold ink-1 tabular-nums">
+              <span className="text-emerald-300">{summary.direct}</span>
+              <span className="ink-3 mx-1">/</span>
+              <span className={summary.derp > 0 ? 'text-amber-300' : 'ink-2'}>{summary.derp}</span>
+            </span>
+          </div>
+          <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium ink-3">
+              <Shield className="w-3 h-3 text-indigo-300" />
+              Tagged
+            </span>
+            <span className="font-mono text-xs font-semibold ink-1 tabular-nums">
+              {summary.tagged}
+            </span>
+          </div>
+          <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium ink-3">
+              <Waypoints className="w-3 h-3 text-amber-300" />
+              Routers
+            </span>
+            <span className="font-mono text-xs font-semibold ink-1 tabular-nums">
+              {summary.subnetRouters}
+            </span>
+          </div>
+          <div className="col-span-2 sm:col-span-1 px-3.5 py-2.5 flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium ink-3">
+              <ShieldCheck
+                className={`w-3 h-3 ${
+                  summary.isoTotal === 0
+                    ? 'ink-3'
+                    : summary.isoPass === summary.isoTotal
+                      ? 'text-emerald-300'
+                      : 'text-amber-300'
+                }`}
+              />
+              Isolation
+            </span>
+            <span className="font-mono text-xs font-semibold ink-1 tabular-nums">
+              {summary.isoTotal > 0 ? `${summary.isoPass}/${summary.isoTotal}` : '0'}
+            </span>
+          </div>
         </div>
 
         {/* Filter Chips & Graph Overlay Toggles */}
@@ -904,7 +929,7 @@ export const TailmeshView: React.FC<TailmeshViewProps> = ({
                     {selectedPeerRules.outbound.map((r) => (
                       <div key={`out-${r.targetName}`} className="surface-chip flex items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-xs">
                         <span className="font-medium ink-1">→ {r.targetName}</span>
-                        <span className="font-mono text-[10.5px] ink-2">
+                        <span className="font-mono text-[11px] ink-2">
                           {r.ports.includes('*') ? '*:*' : r.ports.map((p) => `:${p}`).join(', ')}
                         </span>
                       </div>
@@ -917,7 +942,7 @@ export const TailmeshView: React.FC<TailmeshViewProps> = ({
                     {selectedPeerRules.inbound.map((r) => (
                       <div key={`in-${r.sourceName}`} className="surface-chip flex items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-xs">
                         <span className="font-medium ink-1">{r.sourceName} →</span>
-                        <span className="font-mono text-[10.5px] ink-2">
+                        <span className="font-mono text-[11px] ink-2">
                           {r.ports.includes('*') ? '*:*' : r.ports.map((p) => `:${p}`).join(', ')}
                         </span>
                       </div>
@@ -944,12 +969,12 @@ export const TailmeshView: React.FC<TailmeshViewProps> = ({
 
             {selection.cell.cell.matchingRules.length > 0 ? (
               <section className="space-y-2">
-                <div className="text-[10.5px] font-semibold uppercase tracking-wider ink-3">
+                <div className="text-[11px] font-semibold uppercase tracking-wider ink-3">
                   Matching ACL / Grant Rules
                 </div>
                 {selection.cell.cell.matchingRules.map((r) => (
                   <div key={r.index} className="surface-chip rounded-xl p-3 font-mono text-xs ink-1 space-y-1">
-                    <div className="text-[10.5px] uppercase ink-3">{r.ruleType} · accept</div>
+                    <div className="text-[11px] uppercase ink-3">{r.ruleType} · accept</div>
                     <div className="break-words">
                       {r.src.join(', ')} → {privacy.redactText(r.dst.join(', '))}
                     </div>
@@ -966,7 +991,7 @@ export const TailmeshView: React.FC<TailmeshViewProps> = ({
 
             {selection.cell.cell.isolationChecks.length > 0 && (
               <section className="space-y-2">
-                <div className="text-[10.5px] font-semibold uppercase tracking-wider ink-3">
+                <div className="text-[11px] font-semibold uppercase tracking-wider ink-3">
                   Latest Isolation Probe Results
                 </div>
                 {selection.cell.cell.isolationChecks.map((iso) => (
@@ -982,7 +1007,7 @@ export const TailmeshView: React.FC<TailmeshViewProps> = ({
                   >
                     <div className="font-semibold flex items-center justify-between gap-2">
                       <span>{privacy.redactText(iso.name)}</span>
-                      <span className="font-mono text-[10px] uppercase">{iso.status}</span>
+                      <span className="font-mono text-[11px] uppercase">{iso.status}</span>
                     </div>
                     {iso.detail && (
                       <div className="font-mono text-[11px] opacity-90">
@@ -1024,7 +1049,7 @@ export const TailmeshView: React.FC<TailmeshViewProps> = ({
             )}
             {selection.edge.ports.length > 0 && (
               <div className="space-y-1.5">
-                <div className="text-[10.5px] font-semibold uppercase tracking-wider ink-3">
+                <div className="text-[11px] font-semibold uppercase tracking-wider ink-3">
                   Ports
                 </div>
                 <div className="flex flex-wrap gap-1.5">

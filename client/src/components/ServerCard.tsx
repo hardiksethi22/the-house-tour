@@ -1,15 +1,10 @@
 import React, { useId, useState } from 'react';
 import {
   ArrowUpRight,
-  Battery,
-  BatteryCharging,
-  Box,
   Check,
   Copy,
   FolderOpen,
-  HardDrive,
   Terminal,
-  Thermometer,
 } from 'lucide-react';
 import type { HostTelemetry, SanitizedServerConfig } from '../../../shared/types';
 import { AnimeMascot } from './AnimeMascots';
@@ -33,19 +28,16 @@ const RadialGauge: React.FC<{
   label: string;
   percent: number | null;
   stroke: string;
-  detail: string;
+  sublabel: string;
   size?: number;
-}> = ({ label, percent, stroke, detail, size = 54 }) => {
+}> = ({ label, percent, stroke, sublabel, size = 52 }) => {
   const clamped = percent === null ? 0 : Math.max(0, Math.min(100, percent));
   const r = (size - 8) / 2;
   const circ = 2 * Math.PI * r;
   const dashOffset = circ - (clamped / 100) * circ;
 
   return (
-    <div
-      className="surface-chip flex flex-col items-center justify-center rounded-2xl py-2.5 px-2"
-      title={`${label}: ${detail}`}
-    >
+    <div className="flex flex-col items-center justify-center py-1">
       <div className="relative flex items-center justify-center" style={{ width: size, height: size }}>
         <svg width={size} height={size} className="-rotate-90" aria-hidden="true">
           <circle
@@ -54,7 +46,7 @@ const RadialGauge: React.FC<{
             r={r}
             fill="none"
             stroke="rgba(255,255,255,0.08)"
-            strokeWidth="4.5"
+            strokeWidth="4"
           />
           <circle
             cx={size / 2}
@@ -62,18 +54,19 @@ const RadialGauge: React.FC<{
             r={r}
             fill="none"
             stroke={stroke}
-            strokeWidth="4.5"
+            strokeWidth="4"
             strokeLinecap="round"
             strokeDasharray={circ}
             strokeDashoffset={dashOffset}
             style={{ transition: 'stroke-dashoffset 700ms cubic-bezier(0.22, 1, 0.36, 1)' }}
           />
         </svg>
-        <span className="absolute font-mono text-[11px] font-semibold ink-1">
+        <span className="absolute font-mono text-xs font-semibold ink-1 tabular-nums">
           {percent === null ? '—' : `${Math.round(clamped)}%`}
         </span>
       </div>
-      <span className="mt-1 text-[10px] font-medium uppercase tracking-wider ink-3">{label}</span>
+      <span className="mt-1.5 text-[11px] font-medium ink-2">{label}</span>
+      <span className="text-[11px] font-mono ink-3 truncate max-w-full tabular-nums">{sublabel}</span>
     </div>
   );
 };
@@ -97,11 +90,11 @@ function buildSmoothPath(coords: Array<{ x: number; y: number }>): string {
 const AreaSparkline: React.FC<{ values: number[]; stroke: string }> = ({ values, stroke }) => {
   const gradId = useId();
   const pts = values.length >= 2 ? values : [0, 0];
-  const w = 220;
-  const h = 30;
+  const w = 240;
+  const h = 26;
   const coords = pts.map((v, i) => ({
     x: (i / Math.max(1, pts.length - 1)) * w,
-    y: h - (Math.max(0, Math.min(100, v)) / 100) * (h - 6) - 3,
+    y: h - (Math.max(0, Math.min(100, v)) / 100) * (h - 5) - 2.5,
   }));
   const linePath = buildSmoothPath(coords);
   const areaPath = `${linePath} L ${w} ${h} L 0 ${h} Z`;
@@ -110,12 +103,12 @@ const AreaSparkline: React.FC<{ values: number[]; stroke: string }> = ({ values,
     <svg
       viewBox={`0 0 ${w} ${h}`}
       preserveAspectRatio="none"
-      className="h-7 w-full overflow-visible"
+      className="h-6 w-full overflow-visible"
       aria-hidden="true"
     >
       <defs>
         <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor={stroke} stopOpacity="0.26" />
+          <stop offset="0%" stopColor={stroke} stopOpacity="0.22" />
           <stop offset="100%" stopColor={stroke} stopOpacity="0.0" />
         </linearGradient>
       </defs>
@@ -124,7 +117,7 @@ const AreaSparkline: React.FC<{ values: number[]; stroke: string }> = ({ values,
         d={linePath}
         fill="none"
         stroke={stroke}
-        strokeWidth="1.75"
+        strokeWidth="1.6"
         strokeLinecap="round"
         strokeLinejoin="round"
       />
@@ -167,33 +160,51 @@ export const ServerCard: React.FC<ServerCardProps> = ({
     }
   };
 
-  const memDetail = hasLiveHostMetrics && telemetry
-    ? `${telemetry.memoryUsedGb} / ${telemetry.memoryTotalGb} GiB (${telemetry.memoryPercent}%)${
-        telemetry.swapTotalGb ? ` · Swap ${telemetry.swapUsedGb ?? 0}/${telemetry.swapTotalGb} GiB` : ''
-      }`
-    : telemetry?.error
-      ? 'Host probe unavailable'
-      : `${server.specs.memoryGb} GiB`;
-  const diskDetail =
+  const ramSublabel =
+    hasLiveHostMetrics && telemetry
+      ? `${telemetry.memoryUsedGb.toFixed(1)}/${telemetry.memoryTotalGb}G`
+      : `${server.specs.memoryGb}G`;
+
+  const diskSublabel =
     telemetry?.diskTotalGb !== undefined
-      ? `${telemetry.diskUsedGb} / ${telemetry.diskTotalGb} GB (${telemetry.diskPercent}%)`
-      : 'No primary disk reported';
+      ? `${telemetry.diskUsedGb}/${telemetry.diskTotalGb}G`
+      : `${server.specs.diskGb ?? '—'}G`;
+
+  const metaItems: Array<{ text: string; toneClass?: string }> = [
+    {
+      text: server.dockerEnabled
+        ? `${telemetry?.containersRunning ?? 0}/${telemetry?.containersTotal ?? 0} containers`
+        : 'bare host',
+    },
+  ];
+  if (telemetry?.temperatureC !== undefined) {
+    metaItems.push({ text: `${telemetry.temperatureC}°C` });
+  }
+  if (telemetry?.batteryPercent !== undefined) {
+    metaItems.push({ text: `${telemetry.batteryPercent}% batt` });
+  }
+  if (worstDisk && worstDisk.health !== 'healthy') {
+    metaItems.push({
+      text: `${worstDisk.usedPercent}% disk`,
+      toneClass: worstDisk.health === 'critical' ? 'text-rose-300 font-medium' : 'text-amber-300 font-medium',
+    });
+  }
 
   return (
     <>
       <article
         onClick={() => setDetailsOpen(true)}
-        className={`liquid-glass rounded-3xl ${
-          compact ? 'p-3.5' : 'p-4 sm:p-5'
+        className={`liquid-glass rounded-2xl ${
+          compact ? 'p-4' : 'p-5'
         } flex flex-col justify-between transition-all duration-200 hover:-translate-y-0.5 hover:border-white/20 cursor-pointer`}
       >
         <div>
-          {/* Clean Header: Mascot + Name + Status Dot */}
-          <div className="flex items-center justify-between gap-2.5">
-            <div className="flex items-center gap-2.5 min-w-0">
+          {/* Clean Header */}
+          <div className="flex items-start justify-between gap-2.5">
+            <div className="flex items-center gap-3 min-w-0">
               {showMascots && (
-                <div className="shrink-0 rounded-2xl surface-chip p-1.5">
-                  <AnimeMascot kind={server.mascot} online={online} className={compact ? 'w-8 h-8' : 'w-10 h-10'} />
+                <div className="shrink-0 rounded-xl bg-white/[0.04] border border-white/[0.06] p-1">
+                  <AnimeMascot kind={server.mascot} online={online} className={compact ? 'w-7 h-7' : 'w-8 h-8'} />
                 </div>
               )}
               <div className="min-w-0">
@@ -207,10 +218,10 @@ export const ServerCard: React.FC<ServerCardProps> = ({
                         : online && probeUnavailable
                           ? telemetry?.error || 'Host probe unavailable'
                           : tailnetUp
-                            ? `Tailnet active${telemetry?.tailnetEndpoint ? ` (${telemetry.tailnetEndpoint})` : ''} · SSH telemetry unavailable`
+                            ? `Tailnet active${telemetry?.tailnetEndpoint ? ` (${telemetry.tailnetEndpoint})` : ''} · SSH unavailable`
                             : 'Offline'
                     }
-                    className={`h-2.5 w-2.5 shrink-0 rounded-full ${
+                    className={`h-2 w-2 shrink-0 rounded-full ${
                       online && !probeUnavailable
                         ? 'bg-emerald-400'
                         : online || tailnetUp
@@ -218,56 +229,47 @@ export const ServerCard: React.FC<ServerCardProps> = ({
                           : 'bg-rose-400'
                     }`}
                   />
-                  <h2 className="truncate text-sm sm:text-base font-semibold tracking-tight ink-1">
+                  <h2 className="truncate text-[15px] font-semibold tracking-tight ink-1">
                     {displayName}
                   </h2>
                 </div>
-
-                <div className="mt-1 flex items-center gap-1.5 text-xs ink-3">
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void copyIp();
-                    }}
-                    title="Copy Tailscale IP"
-                    className="inline-flex items-center gap-1 font-mono hover:ink-1 transition cursor-pointer"
-                  >
-                    {displayIp}
-                    {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3 opacity-60" />}
-                  </button>
-                  <span>·</span>
-                  <span className={`truncate ${!online && tailnetUp ? 'text-amber-300/90' : ''}`}>
-                    {!online && tailnetUp
-                      ? `Tailnet ${telemetry?.tailnetEndpoint ? telemetry.tailnetEndpoint.toLowerCase() : 'active'}`
-                      : telemetry?.uptime || server.os}
-                  </span>
-                </div>
+                <p className="mt-0.5 truncate text-xs ink-3">
+                  {!online && tailnetUp
+                    ? `Tailnet ${telemetry?.tailnetEndpoint ? telemetry.tailnetEndpoint.toLowerCase() : 'active'}`
+                    : `${telemetry?.uptime || server.os} · ${server.role}`}
+                </p>
               </div>
             </div>
+
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                void copyIp();
+              }}
+              title="Copy Tailscale IP"
+              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 font-mono text-[11px] ink-3 hover:bg-white/[0.06] hover:ink-1 transition cursor-pointer shrink-0"
+            >
+              <span>{displayIp}</span>
+              {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3 opacity-55" />}
+            </button>
           </div>
 
-          {/* Visual Radial Rings (CPU, RAM, Disk) */}
-          <div className={`grid grid-cols-3 gap-2 ${compact ? 'mt-3' : 'mt-4'}`}>
+          {/* Open Radial Activity Rings (zero inner wrapper boxes) */}
+          <div className={`grid grid-cols-3 gap-2 ${compact ? 'mt-3.5' : 'mt-5'}`}>
             <RadialGauge
               label="CPU"
               percent={hasLiveHostMetrics && telemetry ? telemetry.cpuPercent : null}
               stroke={accent.stroke}
-              detail={
-                hasLiveHostMetrics && telemetry
-                  ? `${telemetry.cpuPercent}% (${server.specs.cores} cores)`
-                  : telemetry?.error
-                    ? 'Host probe unavailable'
-                    : 'Unavailable'
-              }
-              size={compact ? 50 : 56}
+              sublabel={`${server.specs.cores}c`}
+              size={compact ? 48 : 54}
             />
             <RadialGauge
               label="RAM"
               percent={hasLiveHostMetrics && telemetry ? telemetry.memoryPercent : null}
               stroke={accent.stroke}
-              detail={memDetail}
-              size={compact ? 50 : 56}
+              sublabel={ramSublabel}
+              size={compact ? 48 : 54}
             />
             <RadialGauge
               label="Disk"
@@ -279,86 +281,49 @@ export const ServerCard: React.FC<ServerCardProps> = ({
                     ? '#f0c265'
                     : accent.stroke
               }
-              detail={diskDetail}
-              size={compact ? 50 : 56}
+              sublabel={diskSublabel}
+              size={compact ? 48 : 54}
             />
           </div>
 
-          {/* Live CPU Trend Area Graphic */}
-          <div className="surface-chip mt-2.5 rounded-2xl px-3 py-2">
-            <div className="mb-1 flex items-center justify-between text-[11px] ink-3">
-              <span className="uppercase tracking-wider">CPU Trend</span>
-              <span className="font-mono ink-2">
-                {hasLiveHostMetrics && telemetry ? `${telemetry.cpuPercent}%` : '—'}
-              </span>
-            </div>
+          {/* Clean Hairline Trend + Summary Meta */}
+          <div className="mt-3.5 border-t border-white/[0.06] pt-2.5 space-y-2">
             <AreaSparkline values={cpuHistory} stroke={accent.stroke} />
+            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs ink-3 tabular-nums">
+              {metaItems.map((m, idx) => (
+                <React.Fragment key={m.text}>
+                  {idx > 0 && <span aria-hidden="true">·</span>}
+                  <span className={m.toneClass || 'ink-2'}>{m.text}</span>
+                </React.Fragment>
+              ))}
+            </div>
           </div>
 
           {telemetry?.error && (
             <div
               title={privacy.redactText(telemetry.error)}
-              className={`mt-2 truncate rounded-xl border px-2.5 py-1 text-[11px] ${
+              className={`mt-2.5 truncate rounded-xl border px-2.5 py-1.5 text-xs ${
                 online ? 'pill-warn' : 'pill-err'
               }`}
             >
               {privacy.redactText(telemetry.error)}
             </div>
           )}
-
-          {/* Concise Bottom Summary Strip (deep metrics live in Side Card) */}
-          <div className="mt-2.5 flex flex-wrap items-center gap-2 text-xs">
-            <span className="surface-chip inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono ink-2">
-              <Box className="w-3 h-3 opacity-75" />
-              {server.dockerEnabled
-                ? `${telemetry?.containersRunning ?? 0}/${telemetry?.containersTotal ?? 0}`
-                : 'host'}
-            </span>
-
-            {telemetry?.temperatureC !== undefined && (
-              <span className="surface-chip inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono ink-2">
-                <Thermometer className="w-3 h-3 text-amber-400" />
-                {telemetry.temperatureC}°
-              </span>
-            )}
-
-            {telemetry?.batteryPercent !== undefined && (
-              <span className="pill-ok inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 border font-mono">
-                {telemetry.batteryStatus?.toLowerCase().includes('discharg') ? (
-                  <Battery className="w-3 h-3" />
-                ) : (
-                  <BatteryCharging className="w-3 h-3" />
-                )}
-                {telemetry.batteryPercent}%
-              </span>
-            )}
-
-            {worstDisk && worstDisk.health !== 'healthy' && (
-              <span
-                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 border font-medium ${
-                  worstDisk.health === 'critical' ? 'pill-err' : 'pill-warn'
-                }`}
-              >
-                <HardDrive className="w-3 h-3" />
-                {worstDisk.usedPercent}%
-              </span>
-            )}
-          </div>
         </div>
 
-        {/* Clean Action Row */}
+        {/* Quiet Ghost Footer Actions */}
         <div
           onClick={(e) => e.stopPropagation()}
-          className="mt-3 flex flex-wrap items-center gap-1.5 pt-2.5 border-t border-white/10"
+          className="mt-3 flex flex-wrap items-center gap-1 pt-2.5 border-t border-white/[0.06]"
         >
           {!readOnly && server.sshEnabled && (
             <button
               type="button"
               onClick={() => onOpenTerminal(server)}
               title="Open SSH shell"
-              className="liquid-pill inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium ink-2 hover:bg-white/[0.06] hover:ink-1 cursor-pointer transition"
             >
-              <Terminal className="w-3.5 h-3.5 ink-2" />
+              <Terminal className="w-3.5 h-3.5" />
               SSH
             </button>
           )}
@@ -366,9 +331,9 @@ export const ServerCard: React.FC<ServerCardProps> = ({
             type="button"
             onClick={() => onBrowseFiles(server)}
             title="Browse files via SSH / local FS"
-            className="surface-chip inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium ink-1 cursor-pointer"
+            className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium ink-2 hover:bg-white/[0.06] hover:ink-1 cursor-pointer transition"
           >
-            <FolderOpen className="w-3.5 h-3.5 ink-2" />
+            <FolderOpen className="w-3.5 h-3.5" />
             Files
           </button>
           {(server.externalLinks?.consoleUrl || server.externalLinks?.casaosUrl) && (
@@ -377,7 +342,7 @@ export const ServerCard: React.FC<ServerCardProps> = ({
               title={`Open ${
                 server.externalLinks.consoleLabel || (server.externalLinks.casaosUrl ? 'CasaOS' : 'Console')
               } on ${displayName}`}
-              className="badge-sky inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium hover:brightness-110 transition"
+              className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium text-[#9dc3f2] hover:bg-white/[0.06] transition"
             >
               <AppIcon name={server.externalLinks.consoleIcon || 'layout-grid'} className="w-3.5 h-3.5" />
               {server.externalLinks.consoleLabel || (server.externalLinks.casaosUrl ? 'CasaOS' : 'Console')}
@@ -386,10 +351,10 @@ export const ServerCard: React.FC<ServerCardProps> = ({
           <button
             type="button"
             onClick={() => setDetailsOpen(true)}
-            title="Inspect full host telemetry, swap, battery & disks"
-            className="ml-auto inline-flex items-center gap-1 rounded-full px-2 py-1 text-xs ink-2 hover:ink-1 transition cursor-pointer"
+            title="Inspect full host telemetry, swap & disks"
+            className="ml-auto inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium ink-3 hover:ink-1 hover:bg-white/[0.06] transition cursor-pointer"
           >
-            Health <ArrowUpRight className="w-3.5 h-3.5" />
+            Inspect <ArrowUpRight className="w-3.5 h-3.5" />
           </button>
         </div>
       </article>
@@ -436,63 +401,46 @@ export const ServerCard: React.FC<ServerCardProps> = ({
           </>
         }
       >
-        <div className="grid grid-cols-2 gap-2.5 text-xs">
-          <div className="surface-chip rounded-xl p-3 space-y-1">
-            <span className="text-[11px] uppercase tracking-wider ink-3">Status</span>
-            <p className="font-semibold ink-1">
-              {online ? 'Online' : tailnetUp ? 'Tailnet Up · SSH Issue' : 'Offline'}
-            </p>
-            <p className="font-mono ink-2">{telemetry?.uptime || server.os}</p>
-          </div>
-          <div className="surface-chip rounded-xl p-3 space-y-1">
-            <span className="text-[11px] uppercase tracking-wider ink-3">CPU & Load</span>
-            <p className="font-mono font-semibold ink-1">
-              {telemetry ? `${telemetry.cpuPercent}%` : '—'} · {server.specs.cores} cores
-            </p>
-            <p className="truncate font-mono ink-2">
-              {telemetry?.loadAvg ? `load ${telemetry.loadAvg.map((v) => v.toFixed(2)).join(' ')}` : server.specs.cpuModel}
-            </p>
-          </div>
-          <div className="surface-chip rounded-xl p-3 space-y-1">
-            <span className="text-[11px] uppercase tracking-wider ink-3">Memory & Swap</span>
-            <p className="font-mono font-semibold ink-1">
-              {telemetry ? `${telemetry.memoryUsedGb} / ${telemetry.memoryTotalGb} GiB` : `${server.specs.memoryGb} GiB`}
-            </p>
-            <p className="font-mono ink-2">
-              {telemetry?.swapTotalGb ? `Swap ${telemetry.swapUsedGb ?? 0} / ${telemetry.swapTotalGb} GiB` : 'No swap reported'}
-            </p>
-          </div>
-          <div className="surface-chip rounded-xl p-3 space-y-1">
-            <span className="text-[11px] uppercase tracking-wider ink-3">Thermal & Power</span>
-            <p className="font-mono font-semibold ink-1">
-              {telemetry?.temperatureC !== undefined ? `${telemetry.temperatureC}°C` : 'Temp n/a'}
-            </p>
-            <p className="font-mono ink-2">
-              {telemetry?.batteryPercent !== undefined
-                ? `${telemetry.batteryPercent}% (${telemetry.batteryStatus || 'Battery'})`
-                : 'Mains / Server'}
-            </p>
-          </div>
-        </div>
-
-        <div className="surface-chip rounded-xl p-3.5 space-y-1.5 text-xs">
-          <div className="flex justify-between gap-2">
-            <span className="ink-3">Tailscale IP</span>
-            <span className="font-mono ink-1">{displayIp}</span>
-          </div>
-          <div className="flex justify-between gap-2">
-            <span className="ink-3">Mesh Route</span>
-            <span className="font-mono ink-1">
-              {telemetry?.tailnetEndpoint
-                ? privacy.redactText(telemetry.tailnetEndpoint)
-                : tailnetUp
-                  ? 'Active'
-                  : 'Unknown'}
+        <div className="liquid-glass-subtle rounded-2xl divide-y divide-white/[0.06] text-xs overflow-hidden">
+          <div className="flex items-center justify-between gap-2 px-4 py-2.5">
+            <span className="ink-3">Status & Uptime</span>
+            <span className="font-mono font-medium ink-1">
+              {online ? 'Online' : tailnetUp ? 'Tailnet Up' : 'Offline'} · {telemetry?.uptime || server.os}
             </span>
           </div>
-          <div className="flex justify-between gap-2">
+          <div className="flex items-center justify-between gap-2 px-4 py-2.5">
+            <span className="ink-3">CPU & Load</span>
+            <span className="font-mono font-medium ink-1 text-right">
+              {telemetry ? `${telemetry.cpuPercent}%` : '—'} · {server.specs.cores} cores
+              {telemetry?.loadAvg ? ` (${telemetry.loadAvg.map((v) => v.toFixed(2)).join(' ')})` : ''}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-2 px-4 py-2.5">
+            <span className="ink-3">Memory & Swap</span>
+            <span className="font-mono font-medium ink-1 text-right">
+              {telemetry ? `${telemetry.memoryUsedGb} / ${telemetry.memoryTotalGb} GiB` : `${server.specs.memoryGb} GiB`}
+              {telemetry?.swapTotalGb ? ` · Swap ${telemetry.swapUsedGb ?? 0}/${telemetry.swapTotalGb}G` : ''}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-2 px-4 py-2.5">
+            <span className="ink-3">Thermal & Power</span>
+            <span className="font-mono font-medium ink-1 text-right">
+              {telemetry?.temperatureC !== undefined ? `${telemetry.temperatureC}°C` : 'n/a'}
+              {telemetry?.batteryPercent !== undefined
+                ? ` · ${telemetry.batteryPercent}% (${telemetry.batteryStatus || 'Batt'})`
+                : ' · AC'}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-2 px-4 py-2.5">
+            <span className="ink-3">Tailscale Mesh</span>
+            <span className="font-mono font-medium ink-1 text-right">
+              {displayIp}
+              {telemetry?.tailnetEndpoint ? ` · ${privacy.redactText(telemetry.tailnetEndpoint)}` : ''}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-2 px-4 py-2.5">
             <span className="ink-3">Processor</span>
-            <span className="font-mono ink-1 text-right">{server.specs.cpuModel}</span>
+            <span className="font-mono ink-2 text-right">{server.specs.cpuModel}</span>
           </div>
         </div>
 
@@ -504,15 +452,15 @@ export const ServerCard: React.FC<ServerCardProps> = ({
 
         {(telemetry?.disks || []).length > 0 && (
           <section className="space-y-2">
-            <h3 className="text-xs font-semibold uppercase tracking-wider ink-3">
+            <h3 className="text-xs font-medium ink-3 px-0.5">
               Mounted Storage ({telemetry!.disks!.length})
             </h3>
-            <div className="space-y-2">
+            <div className="liquid-glass-subtle rounded-2xl divide-y divide-white/[0.06] overflow-hidden">
               {telemetry!.disks!.map((d) => (
-                <div key={d.mountpoint} className="surface-chip rounded-xl p-3 space-y-1.5 text-xs">
+                <div key={d.mountpoint} className="px-4 py-2.5 space-y-1 text-xs">
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-mono font-semibold ink-1">{privacy.redactPath(d.mountpoint)}</span>
-                    <span className="font-mono ink-2">
+                    <span className="font-mono ink-2 tabular-nums">
                       {d.usedGb}/{d.totalGb} GB ({d.usedPercent}%)
                     </span>
                   </div>

@@ -79,10 +79,10 @@ function cubicBezierPoint(
 
 const ZoneHeaderNode: React.FC<NodeProps<Node<ZoneHeaderData>>> = ({ data }) => (
   <div className="pointer-events-none w-[248px] flex items-center justify-between gap-2 px-1 pb-1 border-b border-white/[0.08]">
-    <span className={`text-[10.5px] font-semibold uppercase tracking-wider ${data.toneClass}`}>
+    <span className={`text-[11px] font-semibold uppercase tracking-wider ${data.toneClass}`}>
       {data.title}
     </span>
-    <span className="font-mono text-[10px] ink-3">{data.countLabel}</span>
+    <span className="font-mono text-[11px] ink-3">{data.countLabel}</span>
   </div>
 );
 
@@ -147,51 +147,51 @@ const TailmeshPeerNode: React.FC<NodeProps<Node<PeerNodeData>>> = ({ data }) => 
           <div className="mt-0.5 flex items-center gap-1.5 font-mono text-[11px] ink-3">
             <span className="truncate">{dispIp}</span>
             <span>·</span>
-            <span className="truncate uppercase text-[10px]">{peer.os}</span>
+            <span className="truncate uppercase">{peer.os}</span>
           </div>
         </div>
 
-        <span className={`shrink-0 rounded-full border px-2 py-0.5 font-mono text-[10px] font-medium ${transportClass}`}>
+        <span className={`shrink-0 rounded-full border px-2 py-0.5 font-mono text-[11px] font-medium ${transportClass}`}>
           {transportLabel}
         </span>
       </div>
 
       {/* Tags & Role Capabilities */}
-      <div className="mt-2 flex flex-wrap gap-1">
+      <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
         {isOrigin && (
-          <span className="badge-mint inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[9.5px] font-semibold">
-            <Compass className="w-2.5 h-2.5" />
+          <span className="badge-mint inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-semibold">
+            <Compass className="w-3 h-3" />
             Origin
           </span>
         )}
         {peer.tags.map((tag) => (
           <span
             key={tag}
-            className="badge-lavender rounded-md border px-1.5 py-0.5 font-mono text-[9.5px]"
+            className="badge-lavender rounded-md border px-1.5 py-0.5 font-mono text-[11px]"
           >
             {tag}
           </span>
         ))}
         {peer.approvedRoutes.length > 0 && (
-          <span className="badge-peach inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[9.5px] font-medium">
-            <Waypoints className="w-2.5 h-2.5" />
+          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-200/90">
+            <Waypoints className="w-3 h-3" />
             Subnet Router
           </span>
         )}
         {peer.exitNodeOption && (
-          <span className="badge-sky inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[9.5px] font-medium">
-            <Globe className="w-2.5 h-2.5" />
+          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-sky-200/90">
+            <Globe className="w-3 h-3" />
             Exit Node
           </span>
         )}
         {peer.expiryDisabled ? (
-          <span className="surface-chip inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[9.5px] ink-3">
-            <KeyRound className="w-2.5 h-2.5" />
-            Expiry disabled
+          <span className="inline-flex items-center gap-1 text-[11px] ink-3">
+            <KeyRound className="w-3 h-3" />
+            No expiry
           </span>
         ) : expiringSoon ? (
-          <span className="pill-warn inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[9.5px]">
-            <KeyRound className="w-2.5 h-2.5" />
+          <span className="pill-warn inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px]">
+            <KeyRound className="w-3 h-3" />
             Key expiring
           </span>
         ) : null}
@@ -213,7 +213,7 @@ const TailmeshSubnetNode: React.FC<NodeProps<Node<SubnetNodeData>>> = ({ data })
           LAN Subnet Zone
         </span>
         <span
-          className={`rounded-full border px-1.5 py-0.5 text-[9.5px] font-medium ${
+          className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${
             zone.approved ? 'pill-ok' : 'pill-warn'
           }`}
         >
@@ -223,7 +223,7 @@ const TailmeshSubnetNode: React.FC<NodeProps<Node<SubnetNodeData>>> = ({ data })
       <div className="mt-1.5 font-mono text-xs font-semibold ink-1">
         {privacy.redactText(zone.cidr)}
       </div>
-      <div className="mt-0.5 truncate text-[10.5px] ink-3">
+      <div className="mt-0.5 truncate text-[11px] ink-3">
         via {privacy.redactHostName(zone.routerNodeId || zone.routerPeerId, zone.routerName)}
       </div>
     </div>
@@ -347,7 +347,7 @@ const TailmeshEdgeRenderer: React.FC<EdgeProps<Edge<MeshEdgeData>>> = ({
               transform: `translate(-50%, -50%) translate(${labelX}px,${labelY}px)`,
               pointerEvents: 'all',
             }}
-            className={`whitespace-nowrap rounded-full px-2 py-0.5 font-mono text-[10px] font-medium shadow-sm cursor-pointer transition border ${
+            className={`whitespace-nowrap rounded-full px-2.5 py-0.5 font-mono text-[11px] font-medium shadow-sm cursor-pointer transition border ${
               isBlocked
                 ? 'pill-err'
                 : isDerp
@@ -714,7 +714,7 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
       </ReactFlow>
 
       {/* Compact Mesh Legend */}
-      <div className="pointer-events-none absolute left-3 top-3 z-10 flex flex-wrap items-center gap-2 rounded-xl border border-white/[0.08] bg-[#0e0e12]/90 px-2.5 py-1.5 text-[10px] ink-2 backdrop-blur-sm">
+      <div className="liquid-glass pointer-events-none absolute left-3 top-3 z-10 flex flex-wrap items-center gap-3 rounded-xl px-3 py-1.5 text-[11px] ink-2">
         <span className="inline-flex items-center gap-1.5">
           <span className="h-0.5 w-3.5 rounded bg-emerald-400" />
           Direct

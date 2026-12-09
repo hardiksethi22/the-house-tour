@@ -68,7 +68,6 @@ export const OverviewClusterStrip: React.FC<OverviewClusterStripProps> = ({
 
       const localDisks = (t?.disks || []).filter((d) => !d.isNetworkMount);
       if (localDisks.length > 0) {
-        // Deduplicate shared block device backing (e.g. multiple bind paths) by filesystem+size
         const seenFs = new Set<string>();
         for (const d of localDisks) {
           const key = `${srv.id}:${d.filesystem}:${d.totalGb}`;
@@ -140,124 +139,135 @@ export const OverviewClusterStrip: React.FC<OverviewClusterStripProps> = ({
 
   return (
     <>
-      <section className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
-        {/* Cluster CPU */}
-        <div className="liquid-glass rounded-2xl p-3.5 space-y-2.5">
-          <div className="flex items-center justify-between gap-2 text-xs ink-3">
-            <span className="inline-flex items-center gap-1.5 font-medium uppercase tracking-wider">
+      <section
+        aria-label="Cluster summary metrics"
+        className="liquid-glass rounded-2xl grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-white/[0.07] overflow-hidden"
+      >
+        {/* 1. Compute */}
+        <div className="px-4 py-3.5 sm:px-5 sm:py-4 flex flex-col justify-between gap-2">
+          <div className="flex items-center justify-between text-xs ink-3">
+            <span className="inline-flex items-center gap-1.5 font-medium">
               <Cpu className="w-3.5 h-3.5 text-[#8ab4e8]" />
-              Compute Avg
+              Compute
             </span>
-            <span className="font-mono ink-2">{stats.totalCores}c</span>
+            <span className="font-mono">{stats.totalCores} cores</span>
           </div>
           <div className="flex items-baseline justify-between gap-2">
-            <span className="font-mono text-2xl font-semibold tracking-tight ink-1 tabular-nums">
+            <span className="text-2xl font-semibold tracking-tight ink-1 tabular-nums">
               {stats.avgCpu}%
             </span>
-            <span className="font-mono text-xs ink-3">
-              {stats.onlineNodes}/{servers.length} up
+            <span className="text-xs ink-3 tabular-nums">
+              {stats.onlineNodes}/{servers.length} nodes up
             </span>
           </div>
-          <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
+          <div className="h-[3px] w-full overflow-hidden rounded-full bg-white/[0.07]">
             <div
-              className="h-full rounded-full bg-gradient-to-r from-[#527fb3] to-[#74a3d8] transition-all duration-500"
+              className="h-full rounded-full bg-[#78a9e2] transition-all duration-500"
               style={{ width: `${Math.min(100, stats.avgCpu)}%` }}
             />
           </div>
         </div>
 
-        {/* Cluster Memory */}
+        {/* 2. Memory */}
         <div
-          title={`${stats.runningContainers}/${stats.totalContainers} Docker containers running across hosts (includes web apps & background infra)`}
-          className="liquid-glass rounded-2xl p-3.5 space-y-2.5"
+          title={`${stats.runningContainers}/${stats.totalContainers} containers running across cluster`}
+          className="px-4 py-3.5 sm:px-5 sm:py-4 flex flex-col justify-between gap-2"
         >
-          <div className="flex items-center justify-between gap-2 text-xs ink-3">
-            <span className="inline-flex items-center gap-1.5 font-medium uppercase tracking-wider">
+          <div className="flex items-center justify-between text-xs ink-3">
+            <span className="inline-flex items-center gap-1.5 font-medium">
               <MemoryStick className="w-3.5 h-3.5 text-[#7ac4a5]" />
-              Memory Pool
+              Memory
             </span>
-            <span className="font-mono ink-2">{stats.memPct}%</span>
+            <span className="font-mono tabular-nums">{stats.memPct}%</span>
           </div>
           <div className="flex items-baseline justify-between gap-2">
-            <span className="font-mono text-2xl font-semibold tracking-tight ink-1 tabular-nums">
-              {stats.memUsed} <span className="text-xs font-normal ink-3">/ {stats.memTotal}G</span>
+            <span className="text-2xl font-semibold tracking-tight ink-1 tabular-nums">
+              {stats.memUsed}
+              <span className="ml-1 text-xs font-normal ink-3">/{stats.memTotal} GiB</span>
             </span>
-            <span className="font-mono text-xs ink-3">
+            <span className="text-xs ink-3 tabular-nums">
               {stats.runningContainers}/{stats.totalContainers} ct
             </span>
           </div>
-          <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
+          <div className="h-[3px] w-full overflow-hidden rounded-full bg-white/[0.07]">
             <div
-              className="h-full rounded-full bg-gradient-to-r from-[#478a6f] to-[#65b092] transition-all duration-500"
+              className="h-full rounded-full bg-[#68b897] transition-all duration-500"
               style={{ width: `${Math.min(100, stats.memPct)}%` }}
             />
           </div>
         </div>
 
-        {/* Cluster Storage */}
+        {/* 3. Storage */}
         <button
           type="button"
           onClick={onNavigateServers}
-          className="liquid-glass rounded-2xl p-3.5 space-y-2.5 text-left hover:border-white/20 cursor-pointer"
+          className="px-4 py-3.5 sm:px-5 sm:py-4 flex flex-col justify-between gap-2 text-left hover:bg-white/[0.03] transition cursor-pointer"
         >
-          <div className="flex items-center justify-between gap-2 text-xs ink-3">
-            <span className="inline-flex items-center gap-1.5 font-medium uppercase tracking-wider">
+          <div className="flex items-center justify-between w-full text-xs ink-3">
+            <span className="inline-flex items-center gap-1.5 font-medium">
               <HardDrive className="w-3.5 h-3.5 text-[#dda171]" />
-              Local Storage
+              Storage
             </span>
-            <span className="font-mono ink-2">{stats.diskPct}%</span>
+            <span className="font-mono tabular-nums">{stats.diskPct}%</span>
           </div>
-          <div className="flex items-baseline justify-between gap-2">
-            <span className="font-mono text-2xl font-semibold tracking-tight ink-1 tabular-nums">
-              {stats.diskUsed} <span className="text-xs font-normal ink-3">/ {stats.diskTotal} GB</span>
+          <div className="flex items-baseline justify-between gap-2 w-full">
+            <span className="text-2xl font-semibold tracking-tight ink-1 tabular-nums">
+              {stats.diskUsed}
+              <span className="ml-1 text-xs font-normal ink-3">/{stats.diskTotal} GB</span>
             </span>
             <span className="text-xs ink-3 inline-flex items-center gap-0.5">
               Disks <ArrowRight className="w-3 h-3" />
             </span>
           </div>
-          <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
+          <div className="h-[3px] w-full overflow-hidden rounded-full bg-white/[0.07]">
             <div
-              className="h-full rounded-full bg-gradient-to-r from-[#a87143] to-[#cc8f5c] transition-all duration-500"
+              className="h-full rounded-full bg-[#cf9260] transition-all duration-500"
               style={{ width: `${Math.min(100, stats.diskPct)}%` }}
             />
           </div>
         </button>
 
-        {/* Services Health — click opens Side Card breakdown */}
+        {/* 4. Services */}
         <button
           type="button"
           onClick={() => setServicesDrawerOpen(true)}
-          title={`Click to inspect · ${stats.reachableCount}/${stats.totalApps} HTTP reachable (${stats.healthyCount} full telemetry · ${stats.basicCount} basic · ${stats.degradedCount} degraded · ${stats.downCount} down)`}
-          className="liquid-glass rounded-2xl p-3.5 space-y-2.5 text-left hover:border-white/20 cursor-pointer"
+          title={`Inspect ${stats.reachableCount}/${stats.totalApps} reachable services`}
+          className="px-4 py-3.5 sm:px-5 sm:py-4 flex flex-col justify-between gap-2 text-left hover:bg-white/[0.03] transition cursor-pointer"
         >
-          <div className="flex items-center justify-between gap-2 text-xs ink-3">
-            <span className="inline-flex items-center gap-1.5 font-medium uppercase tracking-wider">
+          <div className="flex items-center justify-between w-full text-xs ink-3">
+            <span className="inline-flex items-center gap-1.5 font-medium">
               <Activity className="w-3.5 h-3.5 text-[#a1a6e3]" />
-              Services Reachable
+              Services
             </span>
-            <span className="font-mono ink-2">
+            <span className="font-mono tabular-nums">
               {stats.avgLatency !== null ? `${stats.avgLatency}ms` : '—'}
             </span>
           </div>
-          <div className="flex items-baseline justify-between gap-2">
-            <span className="font-mono text-2xl font-semibold tracking-tight ink-1 tabular-nums">
+          <div className="flex items-baseline justify-between gap-2 w-full">
+            <span className="text-2xl font-semibold tracking-tight ink-1 tabular-nums">
               {stats.checkedCount > 0 ? stats.reachableCount : '—'}
               <span className="text-xs font-normal ink-3">/{stats.totalApps}</span>
             </span>
-            <span className="text-xs ink-3 inline-flex items-center gap-1 truncate">
+            <span
+              className={`text-xs inline-flex items-center gap-1 truncate ${
+                stats.downCount > 0
+                  ? 'text-rose-300'
+                  : stats.degradedCount > 0
+                    ? 'text-amber-300'
+                    : 'ink-3'
+              }`}
+            >
               {stats.downCount > 0
                 ? `${stats.downCount} down`
                 : stats.degradedCount > 0
                   ? `${stats.degradedCount} degraded`
-                  : stats.basicCount > 0
-                    ? `${stats.basicCount} basic`
-                    : 'Inspect'}
+                  : 'All healthy'}
               <ArrowRight className="w-3 h-3 shrink-0" />
             </span>
           </div>
-          <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
+          <div className="h-[3px] w-full overflow-hidden rounded-full bg-white/[0.07]">
             <div
-              className="h-full rounded-full bg-gradient-to-r from-[#6970b8] to-[#8c93db] transition-all duration-500"
+              className="h-full rounded-full bg-[#9298dc] transition-all duration-500"
               style={{
                 width: `${
                   stats.totalApps > 0 && stats.checkedCount > 0
@@ -289,11 +299,11 @@ export const OverviewClusterStrip: React.FC<OverviewClusterStripProps> = ({
         }
       >
         {[
-          { label: 'Unreachable / Offline', items: stats.downList, tone: 'pill-err', dot: 'bg-rose-400' },
-          { label: 'Degraded · Telemetry Error', items: stats.degradedList, tone: 'pill-warn', dot: 'bg-amber-400' },
-          { label: 'Healthy · Basic Probe (No API)', items: stats.basicList, tone: 'surface-chip', dot: 'bg-emerald-400' },
-          { label: 'Healthy · Full Telemetry', items: stats.healthyList, tone: 'pill-ok', dot: 'bg-emerald-400' },
-          { label: 'Pending First Check', items: stats.pendingList, tone: 'surface-chip', dot: 'bg-zinc-500' },
+          { label: 'Unreachable / Offline', items: stats.downList, dot: 'bg-rose-400' },
+          { label: 'Degraded · Telemetry Error', items: stats.degradedList, dot: 'bg-amber-400' },
+          { label: 'Healthy · Basic Probe (No API)', items: stats.basicList, dot: 'bg-emerald-400' },
+          { label: 'Healthy · Full Telemetry', items: stats.healthyList, dot: 'bg-emerald-400' },
+          { label: 'Pending First Check', items: stats.pendingList, dot: 'bg-zinc-500' },
         ]
           .filter((g) => g.items.length > 0)
           .map((group) => (
@@ -302,7 +312,7 @@ export const OverviewClusterStrip: React.FC<OverviewClusterStripProps> = ({
                 <span>{group.label}</span>
                 <span className="font-mono ink-3">{group.items.length}</span>
               </div>
-              <div className="space-y-2">
+              <div className="liquid-glass-subtle rounded-2xl divide-y divide-white/[0.06] overflow-hidden">
                 {group.items.map((app) => {
                   const h = appHealth[app.id];
                   return (
@@ -310,10 +320,10 @@ export const OverviewClusterStrip: React.FC<OverviewClusterStripProps> = ({
                       key={app.id}
                       {...privacy.linkProps(app.url)}
                       title={privacy.enabled ? privacy.redactUrl(app.url) : app.url}
-                      className="surface-chip flex items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 hover:border-white/20 transition"
+                      className="flex items-center justify-between gap-3 px-3.5 py-2.5 hover:bg-white/[0.035] transition"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${group.dot}`} />
+                        <span className={`h-2 w-2 shrink-0 rounded-full ${group.dot}`} />
                         <div className="min-w-0">
                           <div className="truncate text-xs font-semibold ink-1">{app.name}</div>
                           <div className="truncate text-xs ink-3">
@@ -391,14 +401,14 @@ export const OverviewInsights: React.FC<OverviewInsightsProps> = ({
   if (apps.length === 0) return null;
 
   return (
-    <section className="@container liquid-glass rounded-3xl p-4 sm:p-5">
-      <div className="flex flex-wrap items-center justify-between gap-2 mb-3.5">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <h2 className="text-sm sm:text-base font-semibold tracking-tight ink-1">
+    <section className="@container space-y-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 px-0.5">
+        <div className="flex flex-wrap items-center gap-3">
+          <h2 className="text-sm font-semibold tracking-tight ink-1">
             Key Services
           </h2>
           {activeServerTabs.length > 1 && (
-            <div className="surface-chip flex items-center gap-0.5 rounded-full p-0.5 text-[11px]">
+            <div className="surface-chip flex items-center gap-0.5 rounded-full p-0.5 text-xs">
               <button
                 type="button"
                 onClick={() => setHostFilter('all')}
@@ -427,9 +437,9 @@ export const OverviewInsights: React.FC<OverviewInsightsProps> = ({
         <button
           type="button"
           onClick={onNavigateApps}
-          className="liquid-pill inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium cursor-pointer"
+          className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium ink-2 hover:ink-1 hover:bg-white/[0.05] transition cursor-pointer"
         >
-          All {apps.length} <ArrowRight className="w-3 h-3" />
+          View all {apps.length} <ArrowRight className="w-3.5 h-3.5" />
         </button>
       </div>
 
@@ -444,23 +454,21 @@ export const OverviewInsights: React.FC<OverviewInsightsProps> = ({
             <a
               key={app.id}
               {...privacy.linkProps(app.url)}
-              title={`${privacy.redactText(app.description)} · Host: ${privacy.redactHostName(app.serverId, app.serverId)} · ${status.label}: ${privacy.redactText(status.reason)}${
+              title={`${privacy.redactText(app.description)} · ${status.label}: ${privacy.redactText(status.reason)}${
                 health?.latencyMs !== undefined ? ` · ${health.latencyMs}ms` : ''
               }`}
-              className="liquid-glass-subtle group flex flex-col justify-between rounded-2xl p-3.5 transition-all duration-200 hover:-translate-y-0.5 hover:border-white/20"
+              className="liquid-glass group flex flex-col justify-between rounded-2xl p-4 transition-all duration-200 hover:-translate-y-0.5 hover:border-white/20"
             >
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center justify-between gap-2.5">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border ${accent.badge}`}>
                     <AppIcon name={app.icon} className="w-4 h-4" />
                   </div>
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="truncate text-xs font-semibold ink-1 group-hover:text-white">
-                        {privacy.redactText(app.name)}
-                      </span>
-                      <ExternalLink className="w-2.5 h-2.5 ink-3 opacity-0 group-hover:opacity-100 transition shrink-0" />
-                    </div>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="truncate text-[13px] font-semibold ink-1 group-hover:text-white">
+                      {privacy.redactText(app.name)}
+                    </span>
+                    <ExternalLink className="w-3 h-3 ink-3 opacity-0 group-hover:opacity-100 transition shrink-0" />
                   </div>
                 </div>
 
@@ -471,20 +479,18 @@ export const OverviewInsights: React.FC<OverviewInsightsProps> = ({
               </div>
 
               {insight && insight.metrics.length > 0 ? (
-                <div className="mt-3 grid grid-cols-2 gap-2">
+                <div className="mt-3.5 grid grid-cols-2 gap-3 border-t border-white/[0.06] pt-2.5">
                   {insight.metrics.slice(0, 2).map((m) => (
-                    <div key={m.label} className="surface-chip rounded-xl px-2.5 py-2 min-w-0">
-                      <span className="block truncate text-[11px] uppercase tracking-wider ink-3">
-                        {m.label}
-                      </span>
-                      <span className="block truncate font-mono text-xs font-semibold ink-1 mt-0.5">
+                    <div key={m.label} className="min-w-0">
+                      <span className="block truncate text-[11px] ink-3">{m.label}</span>
+                      <span className="block truncate font-mono text-xs font-semibold ink-1 mt-0.5 tabular-nums">
                         {privacy.redactText(m.value)}
                       </span>
                     </div>
                   ))}
                 </div>
               ) : (
-                <div className="surface-chip mt-3 rounded-xl px-2.5 py-2 text-xs ink-2 truncate">
+                <div className="mt-3.5 border-t border-white/[0.06] pt-2.5 text-xs ink-2 truncate">
                   {privacy.redactText(insight?.summary || app.description)}
                 </div>
               )}

@@ -175,11 +175,7 @@ export const SshTerminalPane: React.FC<{
           return;
         }
         if (cmd === 'uname -a') {
-          writeLine(
-            tab.serverId.includes('cloud')
-              ? `Linux ${hostLabel} 6.8.0-1019-oracle #20-Ubuntu SMP aarch64 GNU/Linux`
-              : `Linux ${hostLabel} 6.8.0-51-generic #52-Ubuntu SMP PREEMPT_DYNAMIC x86_64 GNU/Linux`,
-          );
+          writeLine(`Linux ${hostLabel} 6.8.0-49-generic #49-Ubuntu SMP PREEMPT_DYNAMIC x86_64 GNU/Linux`);
           return;
         }
         if (cmd === 'uptime') {
@@ -204,9 +200,9 @@ export const SshTerminalPane: React.FC<{
           return;
         }
         if (cmd === 'tailscale status') {
-          writeLine('100.64.0.10  cloud-arm-01   ops@      linux   -');
+          writeLine('100.64.0.10  edge-proxy-01  ops@      linux   -');
           writeLine('100.64.0.20  home-node-01   tagged    linux   active; direct 203.0.113.20:41641, tx 1420980 rx 984210');
-          writeLine('100.64.0.30  edge-node-01   tagged    android active; relay "bom", tx 44210 rx 89120');
+          writeLine('100.64.0.30  backup-nas-01  tagged    linux   active; relay "nyc", tx 44210 rx 89120');
           return;
         }
         if (cmd === 'exit') {

@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
-  Box,
   Command,
   Eye,
   EyeOff,
@@ -11,7 +10,6 @@ import {
   Network,
   PanelRight,
   RefreshCw,
-  Server,
   Shield,
   SlidersHorizontal,
   Sparkles,
@@ -481,7 +479,6 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         brand={config.brand}
         demoMode={config.demoMode}
         readOnly={config.readOnly}
-        appsCount={combinedApps.length}
         upgradesCount={upgradesCount}
         tabsCount={tabs.length}
         auditCriticalCount={auditCriticalCount}
@@ -502,12 +499,12 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       {/* Center Fluid Workspace */}
       <div className="flex-1 min-w-0 flex flex-col lg:h-full lg:overflow-hidden">
         {/* Slim Contextual Topbar */}
-        <header className="sticky top-0 lg:static shrink-0 h-14 px-2.5 sm:px-6 border-b border-white/[0.07] bg-[#0b0b0e]/85 backdrop-blur-md flex items-center justify-between gap-2 z-20">
-          <div className="flex items-center gap-2 min-w-0">
+        <header className="glass-rail sticky top-0 lg:static shrink-0 h-14 px-3 sm:px-6 border-b border-white/[0.07] flex items-center justify-between gap-3 z-20">
+          <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
               onClick={() => setMobileNavOpen(true)}
-              className="lg:hidden surface-chip rounded-xl p-1.5 ink-2 hover:ink-1 cursor-pointer shrink-0"
+              className="lg:hidden rounded-xl p-1.5 ink-2 hover:bg-white/[0.06] hover:ink-1 cursor-pointer shrink-0 transition"
               aria-label="Open navigation drawer"
             >
               <Menu className="w-4 h-4" />
@@ -525,42 +522,18 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               </span>
             </button>
 
-            <h1 className="hidden lg:block truncate text-sm sm:text-base font-semibold tracking-tight ink-1">
+            <h1 className="hidden lg:block truncate text-[17px] font-semibold tracking-tight ink-1">
               {PAGE_TITLES[page]}
             </h1>
 
             {config.readOnly && (
               <span
-                className="pill-warn hidden sm:inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium"
+                className="pill-warn hidden sm:inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium"
                 title="SSH terminals & mutations disabled by READ_ONLY=true"
               >
-                <Shield className="w-2.5 h-2.5" /> Read-Only
+                <Shield className="w-3 h-3" /> Read-Only
               </span>
             )}
-
-            <div className="hidden md:flex items-center gap-2.5 pl-2.5 border-l border-white/10 text-[11px] font-mono ink-3">
-              <span className="inline-flex items-center gap-1" title="Online servers">
-                <Server className="w-3 h-3" />
-                {onlineHostsCount}/{config.servers.length}
-              </span>
-              <span className="inline-flex items-center gap-1" title="Running containers">
-                <Box className="w-3 h-3" />
-                {runningContainersCount}/{containers.length}
-              </span>
-              {upgradesCount > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setServersSectionTab('containers');
-                    navigate('servers');
-                  }}
-                  title="Container updates available — click to inspect"
-                  className="pill-warn rounded-full border px-2 py-0.5 text-[10px] font-medium cursor-pointer"
-                >
-                  {upgradesCount} updates
-                </button>
-              )}
-            </div>
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
@@ -657,26 +630,34 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               }}
               title={rightOpen ? 'Collapse right inspector' : 'Open right inspector'}
               aria-label="Toggle live inspector panel"
-              className={`rounded-full p-2 cursor-pointer transition ${
+              className={`relative rounded-full p-2 cursor-pointer transition ${
                 rightOpen || mobileInspectorOpen
                   ? 'liquid-pill ink-1'
                   : 'surface-chip ink-2 hover:ink-1'
               }`}
             >
               <PanelRight className="w-3.5 h-3.5" />
+              {!rightOpen && (upgradesCount > 0 || auditCriticalCount > 0) && (
+                <span
+                  aria-hidden="true"
+                  className={`absolute top-1 right-1 h-1.5 w-1.5 rounded-full ${
+                    auditCriticalCount > 0 ? 'bg-rose-400' : 'bg-amber-400'
+                  }`}
+                />
+              )}
             </button>
           </div>
         </header>
 
         {/* Scrollable Workspace Content */}
-        <main ref={mainRef} className={`flex-1 min-h-0 overflow-y-auto px-3 sm:px-6 pt-5 pb-4 sm:py-5 space-y-4 ${bottomPaddingClass}`}>
+        <main ref={mainRef} className={`flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 pt-6 pb-5 sm:py-6 space-y-6 ${bottomPaddingClass}`}>
           {loadError && (
             <div className="pill-err rounded-2xl border px-4 py-2.5 text-xs">
               {loadError}
             </div>
           )}
 
-          <div key={page} className="animate-panel-in space-y-4">
+          <div key={page} className="animate-panel-in space-y-6">
             {/* PAGE: OVERVIEW */}
             {page === 'overview' && (
               <>
@@ -941,7 +922,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       {/* Mobile Bottom Navigation Bar */}
       <nav
         aria-label="Mobile quick navigation"
-        className="fixed bottom-0 inset-x-0 z-30 flex lg:hidden items-center justify-around overflow-x-auto border-t border-white/[0.08] bg-[#0c0c0f]/95 backdrop-blur-xl px-1 py-1.5"
+        className="glass-rail fixed bottom-0 inset-x-0 z-30 flex lg:hidden items-center justify-around overflow-x-auto border-t border-white/[0.08] px-1 py-1.5"
       >
         {WORKSPACE_NAV_ITEMS.map((item) => {
           const Icon = item.icon;
