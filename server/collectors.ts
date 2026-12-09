@@ -21,6 +21,7 @@ import { buildDemoOverview } from './demoData.js';
 import { probeHttpEndpoint } from './httpProbe.js';
 import { enrichContainersWithUpdates } from './imageUpdates.js';
 import { closeAllPooledSshClients, execSshCommand } from './sshClient.js';
+import { applyRecentTailmeshProbeToPeers } from './collectors/tailmesh/pingState.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -1088,7 +1089,7 @@ export function parseTailscaleStatusJson(raw: string): TailscaleLivePeer[] {
 async function collectTailscaleLive(config: HomelabConfig, bypassCache = false): Promise<TailscaleLivePeer[]> {
   const now = Date.now();
   if (!bypassCache && tailscaleCache && now - tailscaleCache.fetchedAt < TAILSCALE_CACHE_TTL_MS) {
-    return tailscaleCache.peers;
+    return applyRecentTailmeshProbeToPeers(tailscaleCache.peers);
   }
 
   let peers: TailscaleLivePeer[] = [];
@@ -1116,6 +1117,7 @@ async function collectTailscaleLive(config: HomelabConfig, bypassCache = false):
       }
     }
   }
+  peers = applyRecentTailmeshProbeToPeers(peers);
   tailscaleCache = { peers, fetchedAt: Date.now(), viaLocalCli };
   return peers;
 }
@@ -1322,8 +1324,8 @@ export class TelemetryService {
     if (this.tailscaleWatchTimer || !this.pollingEnabled || this.listeners.size === 0) return;
     this.tailscaleWatchTimer = setInterval(() => {
       if (!this.pollingEnabled || this.listeners.size === 0 || this.demoMode) return;
-      // Fast 2.5s watch when local tailscale CLI is available (instant IPC), or when cached TTL expired
-      if (tailscaleCache && tailscaleCache.viaLocalCli === false && Date.now() - tailscaleCache.fetchedAt < this.pollIntervalMs) {
+      // Fast 2.5s watch for local tailscale CLI (IPC), or 5s bounded watch for remote SSH fallback
+      if (tailscaleCache && tailscaleCache.viaLocalCli === false && Date.now() - tailscaleCache.fetchedAt < Math.min(this.pollIntervalMs, 5000)) {
         return;
       }
       void this.refreshTailscaleNow();

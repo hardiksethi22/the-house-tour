@@ -270,8 +270,10 @@ export const TailmeshView: React.FC<TailmeshViewProps> = ({
 
         setSnapshot((cur) => {
           if (!cur) return cur;
+          const pingedPeerIds = new Set<string>();
           const updatedPeers: TailmeshPeer[] = cur.peers.map((p): TailmeshPeer => {
             if (p.tailscaleIp !== result.targetIp) return p;
+            pingedPeerIds.add(p.id);
             return {
               ...p,
               latencyMs: result.latencyMs ?? p.latencyMs,
@@ -280,7 +282,30 @@ export const TailmeshView: React.FC<TailmeshViewProps> = ({
               curAddr: result.endpoint ?? p.curAddr,
             };
           });
-          return { ...cur, peers: updatedPeers };
+          const updatedEdges = cur.edges.map((e) => {
+            if (!pingedPeerIds.has(e.targetPeerId) && !pingedPeerIds.has(e.sourcePeerId)) return e;
+            if (e.kind !== 'transport' && e.kind !== 'policy') return e;
+            const targetPeer = updatedPeers.find((p) => p.id === e.targetPeerId);
+            const nextEdgeConn =
+              targetPeer && targetPeer.connectionType !== 'self'
+                ? targetPeer.connectionType
+                : resolveNextConn(e.connectionType || 'direct');
+            const nextLatency = result.latencyMs ?? e.latencyMs;
+            const nextRelay = result.relay ?? e.relay;
+            return {
+              ...e,
+              connectionType: nextEdgeConn,
+              relay: nextRelay,
+              latencyMs: nextLatency,
+              label:
+                e.kind === 'transport'
+                  ? nextEdgeConn === 'derp'
+                    ? `DERP${nextRelay ? `:${nextRelay}` : ''}${nextLatency ? ` · ${nextLatency}ms` : ''}`
+                    : `Direct${nextLatency ? ` · ${nextLatency}ms` : ''}`
+                  : e.label,
+            };
+          });
+          return { ...cur, peers: updatedPeers, edges: updatedEdges };
         });
 
         setSelection((cur) => {

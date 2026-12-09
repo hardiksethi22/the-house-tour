@@ -15,11 +15,17 @@ import type {
   TailmeshZone,
   TailscaleLivePeer,
 } from '../../../shared/types.js';
-import { parseTailscaleStatusJson } from '../../collectors.js';
+import { invalidateTailscaleOverviewCache, parseTailscaleStatusJson } from '../../collectors.js';
 import { probeHttpEndpoint } from '../../httpProbe.js';
 import { getSecretValue } from '../../secrets.js';
 import { execSshRaw } from '../../sshClient.js';
 import { IpAddressSchema, resolveSafeConfigFilePath } from '../../validation.js';
+import {
+  clearTailmeshPingState,
+  getDisplayTailmeshPing,
+  getFreshTailmeshProbe,
+  latestPingByTarget,
+} from './pingState.js';
 import {
   evaluateTailscalePolicy,
   ipv4InCidr,
@@ -29,12 +35,11 @@ import {
 
 const execFileAsync = promisify(execFile);
 
-import { invalidateTailscaleOverviewCache } from '../../collectors.js';
-
 const TAILMESH_CACHE_TTL_MS = 1_500;
-const PING_CACHE_TTL_MS = 60_000;
+const PATH_PROBE_COOLDOWN_MS = 4_000;
 let tailmeshCache: { snapshot: TailmeshSnapshot; fetchedAt: number } | null = null;
-const latestPingByTarget = new Map<string, TailmeshPingResult>();
+let lastPathProbeAt = 0;
+let activePathProbe: Promise<void> | null = null;
 const latestIsolationByRuleId = new Map<string, TailmeshIsolationSummary>();
 
 export function recordIsolationProbeResults(results: TailmeshIsolationSummary[]): void {
@@ -49,8 +54,94 @@ export function getLatestIsolationProbeResults(): Map<string, TailmeshIsolationS
 
 export function clearTailmeshCaches(): void {
   tailmeshCache = null;
-  latestPingByTarget.clear();
+  lastPathProbeAt = 0;
+  activePathProbe = null;
+  clearTailmeshPingState();
   latestIsolationByRuleId.clear();
+}
+
+async function probeOnlinePeerPaths(
+  config: HomelabConfig,
+  livePeers: TailscaleLivePeer[],
+  source: TailmeshSnapshot['source'],
+): Promise<void> {
+  if (source !== 'local-cli' && source !== 'ssh-cli') return;
+  if (activePathProbe) {
+    await activePathProbe;
+    return;
+  }
+  if (Date.now() - lastPathProbeAt < PATH_PROBE_COOLDOWN_MS) return;
+
+  const targets = Array.from(
+    new Set(
+      livePeers
+        .filter((lp) => lp.online && !lp.isSelf && lp.tailscaleIp)
+        .map((lp) => IpAddressSchema.safeParse(lp.tailscaleIp))
+        .filter((r): r is { success: true; data: string } => r.success)
+        .map((r) => r.data),
+    ),
+  );
+
+  if (targets.length === 0) {
+    lastPathProbeAt = Date.now();
+    return;
+  }
+
+  const runProbe = async () => {
+    try {
+      if (source === 'local-cli') {
+        await Promise.allSettled(
+          targets.map(async (ip) => {
+            try {
+              const { stdout, stderr } = await execFileAsync(
+                'tailscale',
+                ['ping', '-c', '3', '--timeout', '1200ms', ip],
+                { timeout: 3500 },
+              );
+              const parsed = parseTailscalePingOutput(`${stdout}\n${stderr}`.trim(), ip);
+              latestPingByTarget.set(ip, parsed);
+            } catch (err) {
+              const errOut =
+                err && typeof err === 'object' && 'stdout' in err
+                  ? `${String((err as { stdout?: unknown }).stdout ?? '')}\n${String((err as { stderr?: unknown }).stderr ?? '')}`
+                  : '';
+              latestPingByTarget.set(ip, parseTailscalePingOutput(errOut, ip));
+            }
+          }),
+        );
+      } else {
+        const sourceServer = resolveTailscaleSourceServer(config);
+        if (sourceServer?.ssh?.enabled) {
+          const cmd = `for ip in ${targets.join(' ')}; do ( out=$(timeout 3 tailscale ping -c 3 --timeout 1200ms "$ip" 2>&1 || true); printf '__TM_BEGIN__%s\\n%s\\n__TM_END__\\n' "$ip" "$out" ) & done; wait`;
+          const res = await execSshRaw(sourceServer, cmd, {
+            timeoutMs: 4500,
+            allowNonZero: true,
+          });
+          const text = `${res.stdout.toString('utf8')}\n${res.stderr}`;
+          const blockRe = /__TM_BEGIN__([^\r\n]+)\r?\n([\s\S]*?)__TM_END__/g;
+          let match: RegExpExecArray | null;
+          while ((match = blockRe.exec(text)) !== null) {
+            const validIp = IpAddressSchema.safeParse(match[1].trim());
+            if (!validIp.success) continue;
+            latestPingByTarget.set(
+              validIp.data,
+              parseTailscalePingOutput(match[2], validIp.data, sourceServer.id),
+            );
+          }
+        }
+      }
+      tailmeshCache = null;
+      invalidateTailscaleOverviewCache();
+    } catch {
+      // Keep snapshot resilient if background probe fails transiently
+    } finally {
+      lastPathProbeAt = Date.now();
+      activePathProbe = null;
+    }
+  };
+
+  activePathProbe = runProbe();
+  await activePathProbe;
 }
 
 interface TailscaleApiDevice {
@@ -310,6 +401,7 @@ function buildPeerId(base: string, seen: Set<string>): string {
 export async function collectTailmeshSnapshot(
   config: HomelabConfig,
   forceRefresh = false,
+  probePaths = false,
 ): Promise<TailmeshSnapshot> {
   const now = Date.now();
   if (!forceRefresh && tailmeshCache && now - tailmeshCache.fetchedAt < TAILMESH_CACHE_TTL_MS) {
@@ -320,6 +412,10 @@ export async function collectTailmeshSnapshot(
     fetchLivePeersFromSources(config),
     loadPolicy(config),
   ]);
+
+  if (probePaths && (source === 'local-cli' || source === 'ssh-cli')) {
+    await probeOnlinePeerPaths(config, livePeers, source);
+  }
 
   if (policyRes.error) {
     warnings.push(`Policy load error: ${policyRes.error}`);
@@ -360,18 +456,33 @@ export async function collectTailmeshSnapshot(
     if (srv) matchedServerIds.add(srv.id);
     if (cp) matchedConfigPeerIds.add(cp.id);
 
-    const rawCachedPing = lp.tailscaleIp ? latestPingByTarget.get(lp.tailscaleIp) : undefined;
-    const cachedPing =
-      rawCachedPing && Date.now() - Date.parse(rawCachedPing.checkedAt) < PING_CACHE_TTL_MS
-        ? rawCachedPing
-        : undefined;
+    const cachedPing = getDisplayTailmeshPing(lp.tailscaleIp);
+    const freshProbe =
+      lp.online && !lp.isSelf ? getFreshTailmeshProbe(lp.tailscaleIp) : undefined;
     const advertisedRoutes = lp.advertisedRoutes || [];
     const approvedRoutes = lp.approvedRoutes || [];
-    const connType: TailmeshConnectionType = lp.isSelf
+    let connType: TailmeshConnectionType = lp.isSelf
       ? 'self'
       : !lp.online
         ? 'offline'
         : deriveConnectionType(lp);
+    let resolvedCurAddr = lp.online ? lp.curAddr : undefined;
+    let resolvedRelay = lp.relay;
+
+    if (freshProbe) {
+      if (
+        freshProbe.reachable &&
+        (freshProbe.connectionType === 'direct' || freshProbe.connectionType === 'derp')
+      ) {
+        connType = freshProbe.connectionType;
+        resolvedCurAddr =
+          connType === 'direct' ? freshProbe.endpoint || lp.curAddr : undefined;
+        resolvedRelay = freshProbe.relay || lp.relay;
+      } else if (freshProbe.connectionType === 'unreachable' && lp.curAddr) {
+        connType = lp.relay ? 'derp' : 'offline';
+        resolvedCurAddr = undefined;
+      }
+    }
 
     const peerId = buildPeerId(srv?.id || cp?.id || lp.hostName || lp.tailscaleIp, seenPeerIds);
     peers.push({
@@ -387,8 +498,8 @@ export async function collectTailmeshSnapshot(
       os: lp.os || srv?.os || cp?.os || 'linux',
       role: srv?.role || cp?.role,
       connectionType: connType,
-      relay: lp.relay,
-      curAddr: lp.online ? lp.curAddr : undefined,
+      relay: resolvedRelay,
+      curAddr: resolvedCurAddr,
       tags: lp.tags || [],
       userLogin: lp.userLogin,
       expiryDisabled: lp.expiryDisabled,

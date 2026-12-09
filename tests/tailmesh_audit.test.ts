@@ -26,6 +26,11 @@ import {
   parseTailscalePingOutput,
 } from '../server/collectors/tailmesh/collector.js';
 import {
+  applyRecentTailmeshProbeToPeers,
+  clearTailmeshPingState,
+  latestPingByTarget,
+} from '../server/collectors/tailmesh/pingState.js';
+import {
   evaluateOciSecurityLists,
   parseExternalJsonReport,
 } from '../server/collectors/securityAudit/externalProviderCheck.js';
@@ -215,6 +220,61 @@ describe('Tailmesh HuJSON Policy Parser & Reachability Matrix', () => {
     expect(derpPing.connectionType).toBe('derp');
     expect(derpPing.relay).toBe('bom');
     expect(derpPing.latencyMs).toBe(46.4);
+
+    // Direct RTT excludes initial DERP hole-punch warm-up hops
+    const upgradedPing = parseTailscalePingOutput(
+      'pong from phone (100.64.0.30) via DERP(bom) in 52.0ms\npong from phone (100.64.0.30) via 192.0.2.50:41641 in 6.0ms',
+      '100.64.0.30',
+    );
+    expect(upgradedPing.connectionType).toBe('direct');
+    expect(upgradedPing.latencyMs).toBe(6);
+
+    // Fresh live probes override stale CurAddr when Direct falls back to DERP, and upgrade DERP -> Direct
+    clearTailmeshPingState();
+    latestPingByTarget.set('100.64.0.30', {
+      targetIp: '100.64.0.30',
+      reachable: true,
+      connectionType: 'derp',
+      relay: 'bom',
+      latencyMs: 41.2,
+      samples: [{ latencyMs: 41.2, via: 'DERP(bom)' }],
+      checkedAt: new Date().toISOString(),
+    });
+    latestPingByTarget.set('100.64.0.40', {
+      targetIp: '100.64.0.40',
+      reachable: true,
+      connectionType: 'direct',
+      endpoint: '203.0.113.88:41641',
+      latencyMs: 9.4,
+      samples: [{ latencyMs: 9.4, via: '203.0.113.88:41641' }],
+      checkedAt: new Date().toISOString(),
+    });
+
+    const reconciled = applyRecentTailmeshProbeToPeers([
+      {
+        hostName: 'edge-phone',
+        dnsName: 'edge-phone.example.ts.net',
+        tailscaleIp: '100.64.0.30',
+        os: 'android',
+        online: true,
+        curAddr: '192.0.2.30:41641', // stale cached CurAddr
+        relay: 'sin',
+      },
+      {
+        hostName: 'idle-peer',
+        dnsName: 'idle-peer.example.ts.net',
+        tailscaleIp: '100.64.0.40',
+        os: 'linux',
+        online: true,
+        curAddr: undefined,
+        relay: 'bom',
+      },
+    ]);
+    expect(reconciled[0].curAddr).toBeUndefined();
+    expect(reconciled[0].relay).toBe('bom');
+    expect(reconciled[1].curAddr).toBe('203.0.113.88:41641');
+    expect(reconciled[1].active).toBe(true);
+    clearTailmeshPingState();
   });
 });
 

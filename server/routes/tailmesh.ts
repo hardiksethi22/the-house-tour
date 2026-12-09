@@ -12,8 +12,8 @@ const PingRequestSchema = z.object({
 });
 
 const PING_RATE_LIMIT_MS = 2000;
-const LOCAL_STREAM_POLL_MS = 2000;
-const REMOTE_STREAM_POLL_MS = 5000;
+const LOCAL_STREAM_POLL_MS = 3500;
+const REMOTE_STREAM_POLL_MS = 4500;
 const SSE_KEEPALIVE_MS = 15000;
 const lastPingByIp = new Map<string, number>();
 const tailmeshStreamTriggers = new Set<() => void>();
@@ -39,7 +39,7 @@ function buildSnapshotTransportSignature(snapshot: TailmeshSnapshot): string {
     .join('|');
   const edgeSig = [...snapshot.edges]
     .sort((a, b) => a.id.localeCompare(b.id))
-    .map((e) => `${e.id}:${e.kind}:${e.latencyMs ?? ''}`)
+    .map((e) => `${e.id}:${e.kind}:${e.connectionType || ''}:${e.label || ''}:${e.latencyMs ?? ''}`)
     .join('|');
   return `${snapshot.source}|${peerSig}#${edgeSig}`;
 }
@@ -57,7 +57,7 @@ export function registerTailmeshRoutes(
         return;
       }
       const force = req.query.force === '1';
-      const snapshot = await collectTailmeshSnapshot(config, force);
+      const snapshot = await collectTailmeshSnapshot(config, force, force);
       res.json(snapshot);
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
@@ -79,15 +79,15 @@ export function registerTailmeshRoutes(
     let lastSignature = '';
     let lastPushAt = Date.now();
 
-    const scheduleNext = (delayMs: number) => {
+    const scheduleNext = (delayMs: number, probeNext: boolean) => {
       if (closed) return;
       if (pollTimer) clearTimeout(pollTimer);
       pollTimer = setTimeout(() => {
-        void pollOnce(false);
+        void pollOnce(false, probeNext);
       }, delayMs);
     };
 
-    const pollOnce = async (forcePush: boolean) => {
+    const pollOnce = async (forcePush: boolean, probePaths: boolean) => {
       if (closed) return;
       if (inFlight) {
         rerunRequested = true;
@@ -95,21 +95,29 @@ export function registerTailmeshRoutes(
       }
       inFlight = true;
       let nextDelayMs = REMOTE_STREAM_POLL_MS;
+      const nextProbe = !demo;
       try {
         const snapshot = demo
           ? buildDemoTailmeshSnapshot(config)
-          : await collectTailmeshSnapshot(config, true);
+          : await collectTailmeshSnapshot(config, true, probePaths);
         if (closed) return;
-        nextDelayMs =
-          demo || snapshot.source === 'local-cli'
-            ? LOCAL_STREAM_POLL_MS
-            : REMOTE_STREAM_POLL_MS;
+        nextDelayMs = demo
+          ? SSE_KEEPALIVE_MS
+          : !probePaths
+            ? 250
+            : snapshot.source === 'local-cli'
+              ? LOCAL_STREAM_POLL_MS
+              : REMOTE_STREAM_POLL_MS;
         const nextSig = buildSnapshotTransportSignature(snapshot);
         const now = Date.now();
         if (forcePush || nextSig !== lastSignature) {
+          const changedAfterInit = Boolean(lastSignature) && nextSig !== lastSignature;
           lastSignature = nextSig;
           lastPushAt = now;
           res.write(`data: ${JSON.stringify(snapshot)}\n\n`);
+          if (changedAfterInit && !demo) {
+            void telemetry?.refreshTailscaleNow();
+          }
         } else if (now - lastPushAt >= SSE_KEEPALIVE_MS) {
           lastPushAt = now;
           res.write(': keepalive\n\n');
@@ -122,9 +130,9 @@ export function registerTailmeshRoutes(
         if (!closed) {
           if (rerunRequested) {
             rerunRequested = false;
-            void pollOnce(true);
+            void pollOnce(true, !demo);
           } else {
-            scheduleNext(demo ? SSE_KEEPALIVE_MS : nextDelayMs);
+            scheduleNext(nextDelayMs, nextProbe);
           }
         }
       }
@@ -136,7 +144,7 @@ export function registerTailmeshRoutes(
         clearTimeout(pollTimer);
         pollTimer = null;
       }
-      void pollOnce(true);
+      void pollOnce(true, false);
     };
 
     tailmeshStreamTriggers.add(triggerImmediateRefresh);
@@ -151,7 +159,7 @@ export function registerTailmeshRoutes(
       res.end();
     });
 
-    void pollOnce(true);
+    void pollOnce(true, false);
   });
 
   app.post('/api/tailmesh/ping', async (req, res) => {
