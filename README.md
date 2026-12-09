@@ -1,8 +1,10 @@
 # The House Tour
 
-An open-source, config-driven homelab observability & operations command center built with React, TypeScript, Express, Tailwind CSS, React Flow, and xterm.js.
+An open-source, config-driven homelab observability, mesh topology, and security posture command center built with React, TypeScript, Express, Tailwind CSS, React Flow, and xterm.js.
 
-It unifies multi-host telemetry, SMART & NFS disk health, Docker container monitoring and image upgrade tracking, live container log streaming, interactive architecture topology flows, five-state service health probes, safe remote filesystem browsing, one-click Privacy Mode, and in-browser SSH terminals inside a Graphite-dark three-pane workspace.
+**[Explore the Live Interactive Demo & Guided Tour →](https://hardiksethi22.github.io/the-house-tour/)** *(no backend required — includes simulated cluster metrics, Tailmesh topology, read-only security audit, SSH shell, and `⌘⇧P` Privacy Mode)*
+
+It unifies multi-host telemetry, SMART & NFS disk health, Docker container monitoring and image upgrade tracking, live container log streaming, interactive architecture & Tailscale mesh topology flows, read-only multi-node security posture checks, five-state service health probes, safe remote filesystem browsing, one-click Privacy Mode, and in-browser SSH terminals inside a Graphite-dark three-pane workspace.
 
 ---
 
@@ -35,7 +37,11 @@ It unifies multi-host telemetry, SMART & NFS disk health, Docker container monit
 - **Apps & Auto-Discovered Unmapped Containers**:
   - Category-grouped service launchpad (`Media`, `Photos & Cloud`, `Observability`, `Productivity`, `Network`) plus an **Unmapped Containers** drawer that detects running containers not yet declared in `services[]` and generates copy-ready YAML snippets.
 - **Interactive Flows & Container Bindings**:
-  - Declarative `@xyflow/react` stack topologies where flow nodes can bind directly to live containers (`boundContainerId`) for real-time CPU/RAM badges and one-click log tailing, plus a rack blueprint diagram (`⌘K` -> Hardware Rack Blueprint or triple-click the header brand icon).
+  - Declarative `@xyflow/react` stack topologies where flow nodes can bind directly to live containers (`boundContainerId`) for real-time CPU/RAM badges and one-click log tailing, plus a rack blueprint diagram (`⌘K` -> Hardware Rack Blueprint).
+- **Tailmesh Overlay & Policy Matrix (`Tailmesh`)**:
+  - Interactive WireGuard mesh topology (`Self`, `Direct`, `DERP` relay, `Offline`), subnet router zones, declarative zero-trust isolation assertions, HuJSON `acls` + `grants` Reachability Matrix, and on-demand peer RTT latency probing (`tailscale ping`).
+- **Strictly Read-Only Security Audit (`Security Audit`)**:
+  - Non-mutating multi-node posture engine inspecting UFW/IPv6 firewall exposure, OpenSSH `sshd_config.d` first-match-wins precedence, wildcard listeners (`ss -tulnp`), Docker socket exposure, public port probes, cross-node isolation assertions, drift history diffing, and expiring risk acceptance with copyable remediation commands.
 - **Safe Filesystem Explorer (`Files`)**:
   - Explicit `7s` backend / `8.5s`–`9s` frontend SFTP/SSH timeouts for hung NFS mounts, actionable root-cause error cards with **Retry**, backend `realpath` traversal guardrails, **2 MB text / 10 MB image preview caps**, and explicit confirmation before revealing sensitive files (`.env`, `*.pem`, `*.key`, `id_ed25519`, `id_rsa`, `*secret*`).
 - **One-Click Privacy / Screenshot Mode (`⌘⇧P` / `Ctrl+Shift+P`)**:
@@ -61,7 +67,7 @@ cp config/config.example.yaml config/config.yaml
 DEMO_MODE=true npm run dev
 ```
 
-Open `http://localhost:5173` (or open `http://localhost:5173/?demo=1` for client-only demo fallback).
+Open `http://localhost:5173` (or explore the hosted **[Live Interactive Feature Tour](https://hardiksethi22.github.io/the-house-tour/)** / run `http://localhost:5173/?demo=1&tour=1`).
 
 ---
 

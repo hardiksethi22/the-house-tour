@@ -14,6 +14,7 @@ import {
   Server,
   Shield,
   SlidersHorizontal,
+  Sparkles,
 } from 'lucide-react';
 import { buildAutoDiscoveredApps } from '../../shared/autoApps';
 import type {
@@ -27,6 +28,7 @@ import { AppsAndInsights } from './components/AppsAndInsights';
 import { SecurityAuditView } from './components/audit/SecurityAuditView';
 import { CommandPalette } from './components/CommandPalette';
 import { CozyBackdrop, normalizeBackdropTheme } from './components/CozyBackdrop';
+import { DemoTourGuide, TOUR_STEPS, type TourStep } from './components/DemoTourGuide';
 import { FileExplorer } from './components/FileExplorer';
 import { FlowTopology } from './components/FlowTopology';
 import { GoblinDiagramModal } from './components/GoblinDiagramModal';
@@ -111,9 +113,23 @@ const PAGE_TITLES: Record<NavPage, string> = {
   terminals: 'Interactive Terminals & Logs',
 };
 
+const IS_BUILD_STATIC_DEMO = import.meta.env.VITE_STATIC_DEMO === 'true';
+const TOUR_DISMISSED_KEY = 'homelab_tour_dismissed_v1';
+
 function isUrlDemoRequested(): boolean {
+  if (IS_BUILD_STATIC_DEMO) return true;
   try {
     const val = new URLSearchParams(window.location.search).get('demo');
+    return val === '1' || val === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function isUrlTourRequested(): boolean {
+  if (IS_BUILD_STATIC_DEMO) return true;
+  try {
+    const val = new URLSearchParams(window.location.search).get('tour');
     return val === '1' || val === 'true';
   } catch {
     return false;
@@ -198,6 +214,15 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [pendingAuditRun, setPendingAuditRun] = useState(false);
 
   const auditRunRef = useRef<((req?: AuditRunRequest) => Promise<void>) | null>(null);
+  const [tourOpen, setTourOpen] = useState<boolean>(() => {
+    if (!isUrlTourRequested()) return false;
+    try {
+      return sessionStorage.getItem(TOUR_DISMISSED_KEY) !== '1';
+    } catch {
+      return true;
+    }
+  });
+  const [tourStep, setTourStep] = useState(0);
 
   useEffect(() => {
     if (staticDemo) {
@@ -359,6 +384,60 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     navigate('overview');
   }, [navigate]);
 
+  const handleSelectTourStep = useCallback(
+    (idx: number) => {
+      const clamped = Math.max(0, Math.min(TOUR_STEPS.length - 1, idx));
+      const step = TOUR_STEPS[clamped];
+      setTourStep(clamped);
+      setTourOpen(true);
+      try {
+        sessionStorage.removeItem(TOUR_DISMISSED_KEY);
+      } catch {
+        // ignore
+      }
+      if (step) {
+        navigate(step.page);
+      }
+    },
+    [navigate],
+  );
+
+  const handleCloseTour = useCallback(() => {
+    setTourOpen(false);
+    try {
+      sessionStorage.setItem(TOUR_DISMISSED_KEY, '1');
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleTourTryAction = useCallback(
+    (actionId: NonNullable<TourStep['tryActionId']>) => {
+      if (actionId === 'open-command-palette') {
+        setPaletteOpen(true);
+      } else if (actionId === 'open-tailmesh-matrix') {
+        setTailmeshViewMode('matrix');
+        navigate('tailmesh');
+      } else if (actionId === 'run-audit') {
+        if (page === 'audit' && auditRunRef.current) {
+          void auditRunRef.current();
+        } else {
+          setPendingAuditRun(true);
+          navigate('audit');
+        }
+      } else if (actionId === 'open-containers') {
+        setServersSectionTab('containers');
+        navigate('servers');
+      } else if (actionId === 'open-demo-shell') {
+        const target = config.servers.find((s) => s.sshEnabled) || config.servers[0];
+        if (target) openTerminal(target);
+      } else if (actionId === 'toggle-privacy') {
+        privacy.toggle();
+      }
+    },
+    [config.servers, navigate, openTerminal, page, privacy],
+  );
+
   const hosts = overview?.hosts || {};
   const containers = overview?.containers || [];
   const appHealth = overview?.appHealth || {};
@@ -485,6 +564,28 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            {(staticDemo || config.demoMode) && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (tourOpen) {
+                    handleCloseTour();
+                  } else {
+                    handleSelectTourStep(tourStep);
+                  }
+                }}
+                title="Interactive Feature Walkthrough"
+                aria-label="Toggle interactive feature tour"
+                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs font-medium border cursor-pointer transition ${
+                  tourOpen ? 'liquid-pill ink-1' : 'surface-chip ink-2 hover:ink-1'
+                }`}
+              >
+                <Sparkles className="w-3.5 h-3.5 text-[#8dc7ff]" />
+                <span className="hidden sm:inline">
+                  Tour {tourStep + 1}/{TOUR_STEPS.length}
+                </span>
+              </button>
+            )}
             <button
               type="button"
               onClick={privacy.toggle}
@@ -777,6 +878,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 open={true}
                 fullPage={true}
                 readOnly={config.readOnly}
+                staticMode={staticDemo}
                 servers={config.servers}
                 pinRequired={config.terminalPinRequired}
                 dozzleUrl={config.integrations.dozzleUrl}
@@ -796,6 +898,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             open={drawerOpen}
             embeddedDocked={true}
             readOnly={config.readOnly}
+            staticMode={staticDemo}
             servers={config.servers}
             pinRequired={config.terminalPinRequired}
             dozzleUrl={config.integrations.dozzleUrl}
@@ -912,6 +1015,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         onOpenFiles={(srv) => openFiles(srv.id)}
         onOpenTerminal={openTerminal}
         onOpenLogs={openLogs}
+        onStartTour={() => handleSelectTourStep(0)}
         onOpenGoblinEasterEgg={() => setGoblinOpen(true)}
       />
 
@@ -924,16 +1028,30 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         containers={containers}
         appHealth={appHealth}
       />
+
+      {/* Interactive Feature Walkthrough (Static Demo / ?tour=1) */}
+      <DemoTourGuide
+        open={tourOpen}
+        stepIndex={tourStep}
+        privacyEnabled={privacy.enabled}
+        onSelectStep={handleSelectTourStep}
+        onTryAction={handleTourTryAction}
+        onClose={handleCloseTour}
+      />
     </div>
   );
 };
 
 export const App: React.FC = () => {
-  const [config, setConfig] = useState<SanitizedHomelabConfig | null>(null);
-  const [overview, setOverview] = useState<OverviewPayload | null>(null);
+  const [config, setConfig] = useState<SanitizedHomelabConfig | null>(() =>
+    IS_BUILD_STATIC_DEMO ? STATIC_DEMO_CONFIG : null,
+  );
+  const [overview, setOverview] = useState<OverviewPayload | null>(() =>
+    IS_BUILD_STATIC_DEMO ? buildStaticDemoOverview(STATIC_DEMO_CONFIG) : null,
+  );
   const [cpuHistory, setCpuHistory] = useState<Record<string, number[]>>({});
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [staticDemo, setStaticDemo] = useState(false);
+  const [staticDemo, setStaticDemo] = useState<boolean>(() => IS_BUILD_STATIC_DEMO || isUrlDemoRequested());
   const [authRequired, setAuthRequired] = useState<{ mode: 'proxy' | 'password'; reason?: string } | null>(null);
   const [passwordInput, setPasswordInput] = useState('');
   const [loginError, setLoginError] = useState('');
@@ -976,6 +1094,12 @@ export const App: React.FC = () => {
   const demoSuffix = urlDemo ? '?demo=1' : '';
 
   const fetchConfig = useCallback(async () => {
+    if (IS_BUILD_STATIC_DEMO) {
+      setStaticDemo(true);
+      setConfig(STATIC_DEMO_CONFIG);
+      applyOverviewSnapshot(buildStaticDemoOverview(STATIC_DEMO_CONFIG));
+      return true;
+    }
     try {
       const res = await fetch(`/api/config${demoSuffix}`);
       if (res.status === 401) {

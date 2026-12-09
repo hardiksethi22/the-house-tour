@@ -38,6 +38,7 @@ interface CommandPaletteProps {
   onOpenFiles: (server: SanitizedServerConfig) => void;
   onOpenTerminal: (server: SanitizedServerConfig) => void;
   onOpenLogs: (serverId: string, containerName: string) => void;
+  onStartTour?: () => void;
   onOpenGoblinEasterEgg: () => void;
 }
 
@@ -59,6 +60,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onOpenFiles,
   onOpenTerminal,
   onOpenLogs,
+  onStartTour,
   onOpenGoblinEasterEgg,
 }) => {
   const privacy = usePrivacy();
@@ -143,6 +145,20 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           onClose();
         },
       },
+      ...(onStartTour
+        ? [
+            {
+              id: 'cmd-start-tour',
+              kind: 'egg' as PaletteKind,
+              title: 'Start Interactive House Tour',
+              subtitle: 'Step-by-step guided walkthrough of every dashboard feature',
+              onRun: () => {
+                onStartTour();
+                onClose();
+              },
+            },
+          ]
+        : []),
     );
 
     pages.forEach((p) => {
@@ -302,6 +318,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onOpenFiles,
     onOpenTerminal,
     onOpenLogs,
+    onStartTour,
     onOpenGoblinEasterEgg,
     onClose,
   ]);

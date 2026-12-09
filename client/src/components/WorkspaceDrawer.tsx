@@ -61,7 +61,8 @@ export const SshTerminalPane: React.FC<{
   active: boolean;
   pin: string;
   layoutKey: string;
-}> = ({ tab, active, pin, layoutKey }) => {
+  staticMode?: boolean;
+}> = ({ tab, active, pin, layoutKey, staticMode = false }) => {
   const privacy = usePrivacy();
   const [maskOutput, setMaskOutput] = useState(true);
   const privacyRef = useRef(privacy);
@@ -137,6 +138,129 @@ export const SshTerminalPane: React.FC<{
 
     setStatus('connecting');
 
+    if (staticMode) {
+      const hostLabel = privacyRef.current.enabled
+        ? privacyRef.current.redactHostName(tab.serverId, tab.serverId)
+        : tab.serverId;
+      const promptStr = `\x1b[38;5;114mops@${hostLabel}\x1b[0m:\x1b[38;5;75m~\x1b[0m$ `;
+      let lineBuf = '';
+
+      const writeLine = (txt: string) => {
+        const p = privacyRef.current;
+        const safe = p.enabled && maskOutputRef.current ? p.redactText(txt) : txt;
+        term.writeln(safe);
+      };
+
+      const runMockCommand = (cmdRaw: string) => {
+        const cmd = cmdRaw.trim();
+        if (!cmd) return;
+        if (cmd === 'help' || cmd === '?') {
+          writeLine('\x1b[1mInteractive Demo Shell — available commands:\x1b[0m');
+          writeLine('  help             Show available commands');
+          writeLine('  uname -a         Kernel & CPU architecture');
+          writeLine('  uptime           System uptime & load averages');
+          writeLine('  df -h            Disk & NFS mount utilization');
+          writeLine('  docker ps        Running containers on this host');
+          writeLine('  tailscale status WireGuard mesh peer transport state');
+          writeLine('  ls               List files in ~/stacks');
+          writeLine('  clear            Clear terminal screen');
+          return;
+        }
+        if (cmd === 'clear') {
+          term.clear();
+          return;
+        }
+        if (cmd === 'whoami') {
+          writeLine('ops');
+          return;
+        }
+        if (cmd === 'uname -a') {
+          writeLine(
+            tab.serverId.includes('cloud')
+              ? `Linux ${hostLabel} 6.8.0-1019-oracle #20-Ubuntu SMP aarch64 GNU/Linux`
+              : `Linux ${hostLabel} 6.8.0-51-generic #52-Ubuntu SMP PREEMPT_DYNAMIC x86_64 GNU/Linux`,
+          );
+          return;
+        }
+        if (cmd === 'uptime') {
+          writeLine(' 01:36:14 up 28 days, 14:22,  1 user,  load average: 0.31, 0.28, 0.24');
+          return;
+        }
+        if (cmd === 'df -h') {
+          writeLine('Filesystem            Size  Used Avail Use% Mounted on');
+          writeLine('/dev/sda1             194G   46G  148G  24% /');
+          writeLine('192.0.2.20:/srv/media 3.6T  2.1T  1.5T  59% /mnt/shared-storage');
+          return;
+        }
+        if (cmd === 'ls' || cmd.startsWith('ls ')) {
+          writeLine('compose.yaml  .env  caddy/  tailscale-acl.hujson  healthcheck.sh');
+          return;
+        }
+        if (cmd === 'docker ps') {
+          writeLine('CONTAINER ID   IMAGE                                        STATUS                   NAMES');
+          writeLine('a41f92c810e2   ghcr.io/hardiksethi22/the-house-tour:latest  Up 4 days (healthy)      the-house-tour');
+          writeLine('7b12c409e31a   caddy:2-alpine                               Up 6 days                caddy');
+          writeLine('9e31a05f2d11   ghcr.io/immich-app/immich-server:latest      Up 6 days (healthy)      immich-server');
+          return;
+        }
+        if (cmd === 'tailscale status') {
+          writeLine('100.64.0.10  cloud-arm-01   ops@      linux   -');
+          writeLine('100.64.0.20  home-node-01   tagged    linux   active; direct 203.0.113.20:41641, tx 1420980 rx 984210');
+          writeLine('100.64.0.30  edge-node-01   tagged    android active; relay "bom", tx 44210 rx 89120');
+          return;
+        }
+        if (cmd === 'exit') {
+          writeLine('Demo shell session remains active — explore any view anytime.');
+          return;
+        }
+        writeLine(`bash: ${cmd.split(/\s+/)[0]}: demo sandbox supports: help, uname -a, uptime, df -h, docker ps, tailscale status, ls, clear`);
+      };
+
+      const demoTimer = setTimeout(() => {
+        if (disposed) return;
+        safeFit();
+        setStatus('connected');
+        writeLine(`\x1b[38;5;245m[demo] Connected to simulated PTY on ${hostLabel} (100.64.0.10)\x1b[0m`);
+        writeLine('\x1b[38;5;245m[demo] Type "help" or "tailscale status", then press Enter.\x1b[0m');
+        term.write(promptStr);
+        term.focus();
+      }, 80);
+
+      dataDispose = term.onData((data) => {
+        for (const ch of data) {
+          if (ch === '\r') {
+            term.write('\r\n');
+            const cmd = lineBuf;
+            lineBuf = '';
+            runMockCommand(cmd);
+            term.write(promptStr);
+          } else if (ch === '\x7f' || ch === '\b') {
+            if (lineBuf.length > 0) {
+              lineBuf = lineBuf.slice(0, -1);
+              term.write('\b \b');
+            }
+          } else if (ch === '\x03') {
+            lineBuf = '';
+            term.write('^C\r\n' + promptStr);
+          } else if (ch === '\x0c') {
+            term.clear();
+            term.write(promptStr + lineBuf);
+          } else if (ch >= ' ') {
+            lineBuf += ch;
+            term.write(ch);
+          }
+        }
+      });
+
+      return () => {
+        disposed = true;
+        clearTimeout(demoTimer);
+        resizeObserver.disconnect();
+        dataDispose?.dispose();
+        term.dispose();
+      };
+    }
+
     const connectTimer = setTimeout(() => {
       if (disposed) return;
       safeFit();
@@ -199,7 +323,7 @@ export const SshTerminalPane: React.FC<{
       ws?.close();
       term.dispose();
     };
-  }, [tab.serverId, pin, sessionNonce]);
+  }, [tab.serverId, pin, sessionNonce, staticMode]);
 
   // Update xterm font size dynamically without dropping SSH session
   useEffect(() => {
@@ -321,7 +445,8 @@ export const ContainerLogsPane: React.FC<{
   tab: Extract<DrawerTab, { kind: 'logs' }>;
   active: boolean;
   dozzleUrl?: string;
-}> = ({ tab, active, dozzleUrl }) => {
+  staticMode?: boolean;
+}> = ({ tab, active, dozzleUrl, staticMode = false }) => {
   const privacy = usePrivacy();
   const [lines, setLines] = useState<string[]>([]);
   const [paused, setPaused] = useState(false);
@@ -335,6 +460,31 @@ export const ContainerLogsPane: React.FC<{
 
   useEffect(() => {
     setLines([]);
+    if (staticMode) {
+      setSource('demo-stream');
+      const iso = () => new Date().toISOString();
+      const seed = [
+        `${iso()} INFO  [${tab.containerName}] worker pool initialized (4 threads)`,
+        `${iso()} INFO  [${tab.containerName}] bound HTTP health endpoint /api/health`,
+        `${iso()} INFO  [${tab.containerName}] peer mesh verified on 100.64.0.10`,
+        `${iso()} INFO  [${tab.containerName}] GET /api/health -> 200 OK (1.8ms)`,
+        `${iso()} DEBUG [${tab.containerName}] telemetry cache refreshed (12 metrics)`,
+        `${iso()} INFO  [${tab.containerName}] background scheduled check completed`,
+      ];
+      setLines(seed.slice(-tail));
+      const iv = window.setInterval(() => {
+        if (pausedRef.current) return;
+        const nextLine = `${iso()} INFO  [${tab.containerName}] GET /healthz -> 200 OK (1.4ms) peer=100.64.0.20`;
+        setLines((prev) => {
+          const next = [...prev, nextLine];
+          return next.length > 1500 ? next.slice(-1500) : next;
+        });
+      }, 2600);
+      return () => {
+        window.clearInterval(iv);
+      };
+    }
+
     let cancelled = false;
     let ws: WebSocket | null = null;
 
@@ -384,7 +534,7 @@ export const ContainerLogsPane: React.FC<{
       clearTimeout(timer);
       ws?.close();
     };
-  }, [tab.serverId, tab.containerName, tail]);
+  }, [tab.serverId, tab.containerName, tail, staticMode]);
 
   const filteredLines = useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -503,6 +653,7 @@ interface WorkspaceDrawerProps {
   fullPage?: boolean;
   embeddedDocked?: boolean;
   readOnly?: boolean;
+  staticMode?: boolean;
   servers: SanitizedServerConfig[];
   pinRequired: boolean;
   dozzleUrl?: string;
@@ -519,6 +670,7 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
   fullPage = false,
   embeddedDocked = false,
   readOnly = false,
+  staticMode = false,
   servers,
   pinRequired,
   dozzleUrl,
@@ -779,6 +931,7 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
                   active={activeTab?.id === tab.id}
                   pin={pin}
                   layoutKey={layoutKey}
+                  staticMode={staticMode}
                 />
               ) : (
                 <ContainerLogsPane
@@ -786,6 +939,7 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
                   tab={tab}
                   active={activeTab?.id === tab.id}
                   dozzleUrl={dozzleUrl}
+                  staticMode={staticMode}
                 />
               ),
             )
