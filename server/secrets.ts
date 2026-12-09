@@ -15,6 +15,7 @@ export interface HomelabSecrets {
   UPTIME_KUMA_SLUG?: string;
   WUD_USERNAME?: string;
   WUD_PASSWORD?: string;
+  TAILSCALE_API_KEY?: string;
 }
 
 export const ALLOWED_SECRET_KEYS: ReadonlyArray<keyof HomelabSecrets> = [
@@ -31,6 +32,7 @@ export const ALLOWED_SECRET_KEYS: ReadonlyArray<keyof HomelabSecrets> = [
   'UPTIME_KUMA_SLUG',
   'WUD_USERNAME',
   'WUD_PASSWORD',
+  'TAILSCALE_API_KEY',
 ];
 
 export function resolveSecretsPath(cwd = process.cwd()): string {

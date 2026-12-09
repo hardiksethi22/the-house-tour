@@ -33,6 +33,7 @@ services:
       - UPTIME_KUMA_SLUG=${UPTIME_KUMA_SLUG:-}
       - WUD_USERNAME=${WUD_USERNAME:-}
       - WUD_PASSWORD=${WUD_PASSWORD:-}
+      - TAILSCALE_API_KEY=${TAILSCALE_API_KEY:-}
     volumes:
       - ./config/config.yaml:/app/config/config.yaml:ro
       - ./data:/app/data

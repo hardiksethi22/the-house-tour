@@ -5,7 +5,9 @@ import type {
   AppConfig,
   HomelabConfig,
   SanitizedHomelabConfig,
+  SanitizedSecurityAuditConfig,
   SanitizedServerConfig,
+  SanitizedTailscaleConfig,
   ServerConfig,
 } from '../shared/types.js';
 import { validateAndNormalizeConfig } from './schema.js';
@@ -101,6 +103,31 @@ function sanitizeApp(app: AppConfig): AppConfig {
   };
 }
 
+function sanitizeTailscale(tailscale?: HomelabConfig['tailscale']): SanitizedTailscaleConfig | undefined {
+  if (!tailscale) return undefined;
+  const { policyPath, ...rest } = tailscale;
+  return {
+    ...rest,
+    policyConfigured: Boolean(policyPath),
+  };
+}
+
+function sanitizeSecurityAudit(audit?: HomelabConfig['securityAudit']): SanitizedSecurityAuditConfig | undefined {
+  if (!audit) return undefined;
+  const { externalProviders, ...rest } = audit;
+  return {
+    ...rest,
+    ...(externalProviders
+      ? {
+          externalProviders: {
+            oci: externalProviders.oci,
+            jsonReportConfigured: Boolean(externalProviders.jsonReportPath),
+          },
+        }
+      : {}),
+  };
+}
+
 export function sanitizeConfig(
   config: HomelabConfig,
   terminalPinRequired: boolean,
@@ -123,6 +150,7 @@ export function sanitizeConfig(
     servers: config.servers.map(sanitizeServer),
     apps: config.apps.map(sanitizeApp),
     flows: config.flows,
-    tailscale: config.tailscale,
+    tailscale: sanitizeTailscale(config.tailscale),
+    securityAudit: sanitizeSecurityAudit(config.securityAudit),
   };
 }

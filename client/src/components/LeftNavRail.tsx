@@ -10,6 +10,8 @@ import {
   Network,
   PanelLeftClose,
   PanelLeftOpen,
+  Share2,
+  ShieldAlert,
   SlidersHorizontal,
   Terminal,
   X,
@@ -17,7 +19,15 @@ import {
 import type { BrandConfig } from '../../../shared/types';
 import { usePrivacy } from '../utils/privacy';
 
-export type LeftNavPage = 'overview' | 'apps' | 'flows' | 'servers' | 'files' | 'terminals';
+export type LeftNavPage =
+  | 'overview'
+  | 'apps'
+  | 'flows'
+  | 'tailmesh'
+  | 'audit'
+  | 'servers'
+  | 'files'
+  | 'terminals';
 
 export const WORKSPACE_NAV_ITEMS: Array<{
   id: LeftNavPage;
@@ -27,6 +37,8 @@ export const WORKSPACE_NAV_ITEMS: Array<{
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'apps', label: 'Apps', icon: AppWindow },
   { id: 'flows', label: 'Flows', icon: GitBranch },
+  { id: 'tailmesh', label: 'Tailmesh', icon: Share2 },
+  { id: 'audit', label: 'Security Audit', icon: ShieldAlert },
   { id: 'servers', label: 'Servers & Disks', icon: HardDrive },
   { id: 'files', label: 'Files', icon: FolderOpen },
   { id: 'terminals', label: 'Terminals', icon: Terminal },
@@ -39,6 +51,7 @@ interface LeftNavRailProps {
   appsCount: number;
   upgradesCount: number;
   tabsCount: number;
+  auditCriticalCount?: number;
   activePage: LeftNavPage;
   collapsed: boolean;
   mobileOpen: boolean;
@@ -60,6 +73,7 @@ export const LeftNavRail: React.FC<LeftNavRailProps> = ({
   appsCount,
   upgradesCount,
   tabsCount,
+  auditCriticalCount = 0,
   activePage,
   collapsed,
   mobileOpen,
@@ -188,7 +202,12 @@ export const LeftNavRail: React.FC<LeftNavRailProps> = ({
                     />
                   )}
                   <span className={`flex items-center gap-2.5 min-w-0 ${slim ? '' : 'pl-1'}`}>
-                    <Icon className="w-4 h-4 shrink-0" />
+                    <span className="relative shrink-0">
+                      <Icon className="w-4 h-4" />
+                      {slim && item.id === 'audit' && auditCriticalCount > 0 && (
+                        <span className="absolute -top-1 -right-1 h-2 w-2 rounded-full bg-rose-400" />
+                      )}
+                    </span>
                     {!slim && <span className="truncate">{label}</span>}
                   </span>
 
@@ -196,6 +215,11 @@ export const LeftNavRail: React.FC<LeftNavRailProps> = ({
                     <>
                       {item.id === 'apps' && (
                         <span className="font-mono text-[10px] ink-3">{appsCount}</span>
+                      )}
+                      {item.id === 'audit' && auditCriticalCount > 0 && (
+                        <span className="pill-err rounded-full border px-1.5 py-0.5 font-mono text-[10px] leading-none">
+                          {auditCriticalCount}
+                        </span>
                       )}
                       {item.id === 'servers' && upgradesCount > 0 && (
                         <span className="pill-warn rounded-full border px-1.5 py-0.5 font-mono text-[10px] leading-none">

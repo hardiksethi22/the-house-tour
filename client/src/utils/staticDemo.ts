@@ -3,6 +3,13 @@ import type {
   AppConfig,
   AppHealthStatus,
   AppInsight,
+  AuditFinding,
+  AuditHistoryEntry,
+  AuditLayerStatus,
+  AuditNodeSummary,
+  AuditRunCounts,
+  AuditRunRequest,
+  AuditRunResult,
   ContainerInfo,
   FileListResponse,
   FileReadResponse,
@@ -10,6 +17,11 @@ import type {
   OverviewPayload,
   SanitizedHomelabConfig,
   SanitizedServerConfig,
+  TailmeshPeer,
+  TailmeshPingRequest,
+  TailmeshPingResult,
+  TailmeshReachabilityCell,
+  TailmeshSnapshot,
 } from '../../../shared/types';
 
 export const STATIC_DEMO_CONFIG: SanitizedHomelabConfig = {
@@ -440,4 +452,482 @@ export function buildStaticDemoFileContent(serverId: string, filePath: string): 
     content,
     source: 'demo',
   };
+}
+
+export function buildStaticDemoTailmeshSnapshot(cfg: SanitizedHomelabConfig): TailmeshSnapshot {
+  const now = new Date().toISOString();
+  const tailnetName = cfg.tailscale?.tailnetName || 'example.ts.net';
+  const srvCloud = cfg.servers.find((s) => s.id === 'cloud-node') || cfg.servers[0];
+  const srvHome = cfg.servers.find((s) => s.id === 'home-node') || cfg.servers[1];
+  const srvEdge = cfg.servers.find((s) => s.id === 'edge-node') || cfg.servers[2];
+
+  const peers: TailmeshPeer[] = [
+    {
+      id: 'workstation',
+      hostName: 'workstation',
+      dnsName: `workstation.${tailnetName}`,
+      tailscaleIp: '100.64.0.2',
+      os: 'macOS',
+      role: 'Admin Workstation',
+      connectionType: 'self',
+      tags: [],
+      userLogin: 'ops@example.com',
+      expiryDisabled: false,
+      keyExpiry: new Date(Date.now() + 92 * 86400_000).toISOString(),
+      advertisedRoutes: [],
+      approvedRoutes: [],
+      online: true,
+      active: true,
+      latencyMs: 0.2,
+      txBytes: 142_800_000,
+      rxBytes: 389_100_000,
+      zone: 'admin',
+    },
+    {
+      id: srvCloud?.id || 'cloud-node',
+      nodeId: srvCloud?.id || 'cloud-node',
+      hostName: srvCloud?.name || 'cloud-arm-01',
+      dnsName: `${srvCloud?.hostname || 'cloud-control'}.${tailnetName}`,
+      tailscaleIp: srvCloud?.tailscaleIp || '100.64.0.10',
+      os: 'linux',
+      role: srvCloud?.role || 'Cloud Control & Photos',
+      connectionType: 'direct',
+      curAddr: '198.51.100.10:41641',
+      tags: ['tag:cloud'],
+      expiryDisabled: true,
+      advertisedRoutes: [],
+      approvedRoutes: [],
+      online: true,
+      active: true,
+      latencyMs: 14.2,
+      txBytes: 512_400_000,
+      rxBytes: 842_900_000,
+      zone: 'cloud-edge',
+      exposedPorts: ['80/443 Proxy', '2283 Immich', '3000 Dashboard'],
+    },
+    {
+      id: srvHome?.id || 'home-node',
+      nodeId: srvHome?.id || 'home-node',
+      hostName: srvHome?.name || 'home-server',
+      dnsName: `${srvHome?.hostname || 'home-vault'}.${tailnetName}`,
+      tailscaleIp: srvHome?.tailscaleIp || '100.64.0.20',
+      os: 'linux',
+      role: srvHome?.role || 'Media Stack & Storage Vault',
+      connectionType: 'direct',
+      curAddr: '203.0.113.42:41641',
+      tags: ['tag:homeserver'],
+      expiryDisabled: true,
+      advertisedRoutes: ['192.168.1.0/24'],
+      approvedRoutes: ['192.168.1.0/24'],
+      online: true,
+      active: true,
+      latencyMs: 28.6,
+      txBytes: 1_240_000_000,
+      rxBytes: 420_500_000,
+      zone: 'homeserver',
+      exposedPorts: ['2049 NFS4', '2375 Socket Proxy', '7007/9001 Agents', '45876 Beszel'],
+    },
+    {
+      id: srvEdge?.id || 'edge-node',
+      nodeId: srvEdge?.id || 'edge-node',
+      hostName: srvEdge?.name || 'edge-phone',
+      dnsName: `${srvEdge?.hostname || 'mobile-edge'}.${tailnetName}`,
+      tailscaleIp: srvEdge?.tailscaleIp || '100.64.0.30',
+      os: 'android',
+      role: srvEdge?.role || 'Edge Backup Client',
+      connectionType: 'derp',
+      relay: 'bom',
+      tags: ['tag:edge'],
+      expiryDisabled: true,
+      advertisedRoutes: [],
+      approvedRoutes: [],
+      online: true,
+      active: false,
+      latencyMs: 46.8,
+      txBytes: 64_100_000,
+      rxBytes: 192_300_000,
+      zone: 'cloud-edge',
+      exposedPorts: ['8022 SSH'],
+    },
+  ];
+
+  const cloudId = peers[1].id;
+  const homeId = peers[2].id;
+  const edgeId = peers[3].id;
+  const subnetId = `subnet:${homeId}:192.168.1.0/24`;
+
+  const isolationChecks: TailmeshSnapshot['isolationChecks'] = [
+    {
+      id: 'demo-cloud-to-home-ssh-blocked',
+      name: 'Cloud -> Home SSH (:22)',
+      fromNodeId: cloudId,
+      targetHost: peers[2].tailscaleIp,
+      port: 22,
+      expect: 'blocked',
+      status: 'pass',
+      detail: 'TCP connect timed out after 3000ms (verified blocked)',
+      checkedAt: now,
+    },
+    {
+      id: 'demo-cloud-to-lan-blocked',
+      name: 'Cloud -> Home LAN (192.168.1.0/24)',
+      fromNodeId: cloudId,
+      targetHost: '192.168.1.1',
+      port: 22,
+      expect: 'blocked',
+      status: 'pass',
+      detail: 'TCP connect timed out after 3000ms (LAN subnet blocked)',
+      checkedAt: now,
+    },
+    {
+      id: 'demo-cloud-to-home-nfs-allowed',
+      name: 'Cloud -> Home NFSv4 (:2049)',
+      fromNodeId: cloudId,
+      targetHost: peers[2].tailscaleIp,
+      port: 2049,
+      expect: 'allowed',
+      status: 'pass',
+      detail: 'TCP handshake succeeded in 28.4ms',
+      checkedAt: now,
+    },
+  ];
+
+  const rules: TailmeshSnapshot['policySummary']['rules'] = [
+    { index: 0, ruleType: 'acl', action: 'accept', src: ['autogroup:member'], dst: ['*:*'], ports: ['*'] },
+    { index: 1, ruleType: 'acl', action: 'accept', src: ['tag:cloud'], dst: ['tag:homeserver:2049,2375,7007,9001,45876'], ports: ['2049', '2375', '7007', '9001', '45876'] },
+    { index: 2, ruleType: 'acl', action: 'accept', src: ['tag:edge'], dst: ['tag:cloud:2283,8384,22000'], ports: ['2283', '8384', '22000'] },
+  ];
+
+  const peerIds = peers.map((p) => p.id);
+  const cells: TailmeshReachabilityCell[][] = peers.map((src) =>
+    peers.map((dst) => {
+      if (src.id === dst.id) {
+        return { srcPeerId: src.id, dstPeerId: dst.id, access: 'self', ports: [], ruleTypes: [], matchingRules: [], isolationChecks: [] };
+      }
+      if (src.id === 'workstation') {
+        return { srcPeerId: src.id, dstPeerId: dst.id, access: 'full', ports: ['*'], ruleTypes: ['acl'], matchingRules: [rules[0]], isolationChecks: [] };
+      }
+      if (src.id === cloudId && dst.id === homeId) {
+        return {
+          srcPeerId: src.id,
+          dstPeerId: dst.id,
+          access: 'scoped',
+          ports: ['2049', '2375', '7007', '9001', '45876'],
+          ruleTypes: ['acl', 'grant'],
+          matchingRules: [rules[1]],
+          isolationChecks,
+        };
+      }
+      if (src.id === edgeId && dst.id === cloudId) {
+        return {
+          srcPeerId: src.id,
+          dstPeerId: dst.id,
+          access: 'scoped',
+          ports: ['2283', '8384', '22000'],
+          ruleTypes: ['acl'],
+          matchingRules: [rules[2]],
+          isolationChecks: [],
+        };
+      }
+      return { srcPeerId: src.id, dstPeerId: dst.id, access: 'denied', ports: [], ruleTypes: [], matchingRules: [], isolationChecks: [] };
+    }),
+  );
+
+  return {
+    self: peers[0],
+    peers,
+    subnetZones: [
+      {
+        id: subnetId,
+        cidr: '192.168.1.0/24',
+        routerPeerId: homeId,
+        routerNodeId: peers[2].nodeId,
+        routerName: peers[2].hostName,
+        approved: true,
+        reachableFromPeers: ['workstation'],
+      },
+    ],
+    edges: [
+      { id: `p-ws-c`, sourcePeerId: 'workstation', targetPeerId: cloudId, kind: 'policy', connectionType: 'direct', ports: ['*'], ruleType: 'acl', fullAccess: true, allowed: true, latencyMs: 14.2, label: '*:*' },
+      { id: `p-ws-h`, sourcePeerId: 'workstation', targetPeerId: homeId, kind: 'policy', connectionType: 'direct', ports: ['*'], ruleType: 'acl', fullAccess: true, allowed: true, latencyMs: 28.6, label: '*:*' },
+      { id: `p-ws-e`, sourcePeerId: 'workstation', targetPeerId: edgeId, kind: 'policy', connectionType: 'derp', relay: 'bom', ports: ['*'], ruleType: 'acl', fullAccess: true, allowed: true, latencyMs: 46.8, label: '*:*' },
+      { id: `p-c-h`, sourcePeerId: cloudId, targetPeerId: homeId, kind: 'policy', connectionType: 'direct', ports: ['2049', '2375', '7007', '9001', '45876'], ruleType: 'grant', fullAccess: false, allowed: true, latencyMs: 28.6, label: ':2049, :2375, :7007, :9001, :45876' },
+      { id: `p-e-c`, sourcePeerId: edgeId, targetPeerId: cloudId, kind: 'policy', connectionType: 'derp', relay: 'bom', ports: ['2283', '8384', '22000'], ruleType: 'acl', fullAccess: false, allowed: true, latencyMs: 46.8, label: ':2283, :8384, :22000' },
+      { id: `sub-h`, sourcePeerId: homeId, targetPeerId: subnetId, kind: 'subnet', connectionType: 'direct', ports: ['*'], allowed: true, label: 'Subnet 192.168.1.0/24' },
+      { id: `iso-ssh`, sourcePeerId: cloudId, targetPeerId: homeId, kind: 'isolation-blocked', ports: ['22'], ruleType: 'isolation', allowed: false, isolationRuleId: 'demo-cloud-to-home-ssh-blocked', isolationStatus: 'pass', label: 'Blocked: :22' },
+      { id: `iso-lan`, sourcePeerId: cloudId, targetPeerId: subnetId, kind: 'isolation-blocked', ports: ['22'], ruleType: 'isolation', allowed: false, isolationRuleId: 'demo-cloud-to-lan-blocked', isolationStatus: 'pass', label: 'Blocked: LAN (192.168.1.0/24)' },
+    ],
+    policySummary: {
+      loaded: true,
+      source: 'demo',
+      groupsCount: 0,
+      hostsCount: 0,
+      tagOwnersCount: 3,
+      aclsCount: 3,
+      grantsCount: 1,
+      tags: ['tag:cloud', 'tag:homeserver', 'tag:edge'],
+      tagOwners: {
+        'tag:cloud': ['autogroup:admin'],
+        'tag:homeserver': ['autogroup:admin'],
+        'tag:edge': ['autogroup:admin'],
+      },
+      rules,
+      warnings: [],
+    },
+    reachabilityMatrix: { peerIds, cells },
+    isolationChecks,
+    collectedAt: now,
+    source: 'demo',
+    tailnetName,
+    warnings: [],
+  };
+}
+
+export function simulateStaticDemoPing(req: TailmeshPingRequest, cfg: SanitizedHomelabConfig): TailmeshPingResult {
+  const snap = buildStaticDemoTailmeshSnapshot(cfg);
+  const peer = snap.peers.find((p) => p.tailscaleIp === req.targetIp);
+  const rtt = peer?.latencyMs ?? 19.2;
+  const isDerp = peer?.connectionType === 'derp';
+  return {
+    targetIp: req.targetIp,
+    fromNodeId: req.fromNodeId,
+    reachable: true,
+    connectionType: peer?.connectionType === 'self' ? 'local' : isDerp ? 'derp' : 'direct',
+    latencyMs: rtt,
+    endpoint: isDerp ? undefined : peer?.curAddr,
+    relay: isDerp ? peer?.relay || 'bom' : undefined,
+    samples: [{ latencyMs: rtt, via: isDerp ? `DERP(${peer?.relay || 'bom'})` : peer?.curAddr || 'direct' }],
+    checkedAt: new Date().toISOString(),
+  };
+}
+
+export function buildStaticDemoAuditLatest(
+  cfg: SanitizedHomelabConfig,
+  acks: Record<string, { reason: string; expiresAt?: string }> = {},
+): AuditRunResult {
+  const now = new Date().toISOString();
+  const cloud = cfg.servers[0];
+  const home = cfg.servers[1] || cloud;
+  const edge = cfg.servers[2] || cloud;
+
+  const baseFindings: AuditFinding[] = [
+    {
+      id: `${cloud.id}:public-exposure:closed-22`,
+      nodeId: cloud.id,
+      nodeLabel: cloud.name,
+      category: 'public-exposure',
+      layer: 'public-internet',
+      severity: 'pass',
+      title: 'Public port :22 unreachable (timeout)',
+      summary: 'External TCP probe to 198.51.100.10:22 timed out after 3000ms as expected.',
+      evidence: 'TCP connect to 198.51.100.10:22 timed out after 3000ms',
+      checkedAt: now,
+    },
+    {
+      id: `${cloud.id}:ssh:key-only`,
+      nodeId: cloud.id,
+      nodeLabel: cloud.name,
+      category: 'ssh',
+      layer: 'cloud-edge',
+      severity: 'pass',
+      title: 'SSH key-only authentication enforced (00-hardening.conf precedence)',
+      summary: 'PasswordAuthentication=no, KbdInteractiveAuthentication=no, PermitRootLogin=no.',
+      evidence: 'PasswordAuthentication = no (/etc/ssh/sshd_config.d/00-hardening.conf:1)',
+      checkedAt: now,
+    },
+    {
+      id: `${cloud.id}:docker:wildcard-ports`,
+      nodeId: cloud.id,
+      nodeLabel: cloud.name,
+      category: 'docker',
+      layer: 'cloud-edge',
+      severity: 'warn',
+      title: 'Docker containers publishing wildcard ports (2)',
+      summary: '2 container(s) bind 0.0.0.0/:: (Docker iptables bypasses UFW, mitigated by cloud VCN firewall).',
+      evidence: 'immich-server: 0.0.0.0:2283->2283/tcp\nuptime-kuma: 0.0.0.0:3001->3001/tcp',
+      remediation: {
+        explanation: 'Bind published Docker ports explicitly to Tailscale IP or 127.0.0.1 in Compose.',
+        commands: [`ports:\n  - "${cloud.tailscaleIp}:2283:2283"`],
+      },
+      acceptedRisk: {
+        reason: 'Cloud VCN security list drops non-HTTP ingress before Docker iptables',
+        source: 'config',
+      },
+      checkedAt: now,
+    },
+    {
+      id: 'oci:seclist:vcn-default:icmp-pmtud',
+      nodeId: 'cloud-control-plane',
+      nodeLabel: 'Cloud Control Plane',
+      category: 'cloud',
+      layer: 'cloud-edge',
+      severity: 'info',
+      title: 'OCI Security List "vcn-default" permits ICMP Type 3 Code 4 (PMTUD)',
+      summary: 'Standard Path MTU Discovery ingress rule (0.0.0.0/0 ICMP 3:4); safe for WireGuard.',
+      checkedAt: now,
+    },
+    {
+      id: 'isolation:demo-cloud-to-lan-blocked',
+      nodeId: cloud.id,
+      nodeLabel: cloud.name,
+      category: 'mesh-isolation',
+      layer: 'tailnet-mesh',
+      severity: 'pass',
+      title: 'Verified blocked: Cloud -> Home LAN (192.168.1.0/24)',
+      summary: `${cloud.name} -> 192.168.1.1:22 blocked as expected (timeout).`,
+      checkedAt: now,
+    },
+    {
+      id: 'isolation:demo-cloud-to-home-nfs-allowed',
+      nodeId: cloud.id,
+      nodeLabel: cloud.name,
+      category: 'mesh-isolation',
+      layer: 'tailnet-mesh',
+      severity: 'pass',
+      title: 'Verified allowed: Cloud -> Home NFSv4 (:2049)',
+      summary: `${cloud.name} -> ${home.tailscaleIp}:2049 reachable as required.`,
+      checkedAt: now,
+    },
+    {
+      id: `${home.id}:firewall:active`,
+      nodeId: home.id,
+      nodeLabel: home.name,
+      category: 'firewall',
+      layer: 'home-lan',
+      severity: 'pass',
+      title: 'Host firewall active (IPv4 + IPv6)',
+      summary: 'UFW active with IPv6 filtering enabled.',
+      checkedAt: now,
+    },
+    {
+      id: `${home.id}:docker:wildcard-ports`,
+      nodeId: home.id,
+      nodeLabel: home.name,
+      category: 'docker',
+      layer: 'home-lan',
+      severity: 'warn',
+      title: 'Docker containers publishing wildcard ports (1)',
+      summary: '1 container(s) bind 0.0.0.0/:: (mitigated by LAN NAT).',
+      evidence: 'jellyfin: 0.0.0.0:8096->8096/tcp',
+      remediation: {
+        explanation: 'Bind Jellyfin explicitly to your Tailscale IP in Compose.',
+        commands: [`ports:\n  - "${home.tailscaleIp}:8096:8096"`],
+      },
+      drift: 'persisting',
+      checkedAt: now,
+    },
+    {
+      id: `${edge.id}:ssh:key-only`,
+      nodeId: edge.id,
+      nodeLabel: edge.name,
+      category: 'ssh',
+      layer: 'home-lan',
+      severity: 'pass',
+      title: 'SSH key-only authentication enforced',
+      summary: 'PasswordAuthentication=no in $PREFIX/etc/ssh/sshd_config.',
+      checkedAt: now,
+    },
+  ];
+
+  const findings = baseFindings.map((f) =>
+    acks[f.id] && f.severity !== 'pass'
+      ? { ...f, acceptedRisk: { reason: acks[f.id].reason, expiresAt: acks[f.id].expiresAt, source: 'ui' as const } }
+      : f,
+  );
+
+  const counts: AuditRunCounts = {
+    crit: findings.filter((f) => !f.acceptedRisk && f.severity === 'crit').length,
+    warn: findings.filter((f) => !f.acceptedRisk && f.severity === 'warn').length,
+    pass: findings.filter((f) => f.severity === 'pass').length,
+    info: findings.filter((f) => !f.acceptedRisk && f.severity === 'info').length,
+    accepted: findings.filter((f) => Boolean(f.acceptedRisk)).length,
+    total: findings.length,
+  };
+
+  const layerIds: Array<{ id: AuditLayerStatus['id']; label: string; subtitle: string }> = [
+    { id: 'public-internet', label: 'Public Internet', subtitle: 'External TCP ingress probes' },
+    { id: 'cloud-edge', label: 'Cloud / Edge', subtitle: 'VCN, cloud host & edge hardening' },
+    { id: 'tailnet-mesh', label: 'Tailnet Mesh', subtitle: 'WireGuard ACLs & isolation rules' },
+    { id: 'home-lan', label: 'Home LAN & Hosts', subtitle: 'UFW, SSH, listeners & containers' },
+  ];
+  const layers: AuditLayerStatus[] = layerIds.map((m) => {
+    const items = findings.filter((f) => f.layer === m.id);
+    const critCount = items.filter((f) => !f.acceptedRisk && f.severity === 'crit').length;
+    const warnCount = items.filter((f) => !f.acceptedRisk && f.severity === 'warn').length;
+    const passCount = items.filter((f) => f.severity === 'pass').length;
+    const acceptedCount = items.filter((f) => Boolean(f.acceptedRisk)).length;
+    return {
+      ...m,
+      status: critCount > 0 ? 'exposed' : warnCount > 0 ? 'warning' : passCount > 0 || acceptedCount > 0 ? 'verified' : 'unknown',
+      critCount,
+      warnCount,
+      passCount,
+      acceptedCount,
+    };
+  });
+
+  const nodeSummaries: AuditNodeSummary[] = cfg.servers.map((s) => {
+    const nf = findings.filter((f) => f.nodeId === s.id);
+    const categories: AuditNodeSummary['categories'] = {};
+    for (const f of nf) {
+      categories[f.category] = f.acceptedRisk ? 'pass' : f.severity;
+    }
+    return {
+      nodeId: s.id,
+      nodeLabel: s.name,
+      role: s.role,
+      reachable: true,
+      counts: {
+        crit: nf.filter((f) => !f.acceptedRisk && f.severity === 'crit').length,
+        warn: nf.filter((f) => !f.acceptedRisk && f.severity === 'warn').length,
+        pass: nf.filter((f) => f.severity === 'pass').length,
+        info: nf.filter((f) => !f.acceptedRisk && f.severity === 'info').length,
+        accepted: nf.filter((f) => Boolean(f.acceptedRisk)).length,
+      },
+      categories,
+      checkedAt: now,
+    };
+  });
+
+  return {
+    runId: 'audit-demo-003',
+    startedAt: now,
+    finishedAt: now,
+    durationMs: 920,
+    mode: 'demo',
+    counts,
+    layers,
+    nodeSummaries,
+    findings,
+    diff: {
+      previousRunId: 'audit-demo-002',
+      resolvedIds: ['home-node:firewall:public-ipv6-unfiltered'],
+      newIds: [],
+      resolvedTitles: [
+        { id: 'home-node:firewall:public-ipv6-unfiltered', title: 'Global IPv6 address exposed without active IPv6 firewall', nodeLabel: home.name, severity: 'crit' },
+      ],
+      deltaCrit: -1,
+      deltaWarn: counts.warn - 2,
+      deltaPass: counts.pass - 5,
+    },
+  };
+}
+
+export function buildStaticDemoAuditHistory(cfg: SanitizedHomelabConfig): AuditHistoryEntry[] {
+  const latest = buildStaticDemoAuditLatest(cfg);
+  const t1 = new Date(Date.now() - 48 * 3600_000).toISOString();
+  const t2 = new Date(Date.now() - 24 * 3600_000).toISOString();
+  return [
+    { runId: latest.runId, startedAt: latest.startedAt, finishedAt: latest.finishedAt, durationMs: latest.durationMs, mode: 'demo', counts: latest.counts, diff: latest.diff },
+    { runId: 'audit-demo-002', startedAt: t2, finishedAt: t2, durationMs: 1120, mode: 'demo', counts: { crit: 1, warn: 2, pass: 5, info: 1, accepted: 1, total: 10 }, diff: { previousRunId: 'audit-demo-001', resolvedIds: ['cloud-node:ssh:weak-auth'], newIds: [], deltaCrit: -1, deltaWarn: -1, deltaPass: 2 } },
+    { runId: 'audit-demo-001', startedAt: t1, finishedAt: t1, durationMs: 1350, mode: 'demo', counts: { crit: 2, warn: 3, pass: 3, info: 1, accepted: 0, total: 9 }, diff: { resolvedIds: [], newIds: ['cloud-node:ssh:weak-auth', 'home-node:firewall:public-ipv6-unfiltered'], deltaCrit: 2, deltaWarn: 3 } },
+  ];
+}
+
+export function runStaticDemoAudit(
+  cfg: SanitizedHomelabConfig,
+  _req?: AuditRunRequest,
+  acks: Record<string, { reason: string; expiresAt?: string }> = {},
+): AuditRunResult {
+  return buildStaticDemoAuditLatest(cfg, acks);
 }

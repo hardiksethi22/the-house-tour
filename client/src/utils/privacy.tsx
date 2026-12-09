@@ -59,6 +59,8 @@ export interface PrivacyContextValue {
   redactPath: (rawPath?: string) => string;
   redactText: (rawText: string) => string;
   redactNetworkOnly: (rawText: string) => string;
+  redactRelay: (rawRelay?: string) => string;
+  redactObject: <T>(value: T) => T;
   redactBrandName: (rawName?: string) => string;
   redactBrandSubtitle: (rawSubtitle?: string) => string;
   safeHref: (rawUrl?: string) => string;
@@ -76,6 +78,8 @@ const DEFAULT_VALUE: PrivacyContextValue = {
   redactPath: (p) => p || '',
   redactText: (t) => t,
   redactNetworkOnly: (t) => t,
+  redactRelay: (r) => r || '',
+  redactObject: <T,>(v: T) => v,
   redactBrandName: (n) => n || '',
   redactBrandSubtitle: (s) => s || '',
   safeHref: (u) => u || '#',
@@ -93,9 +97,16 @@ export function usePrivacy(): PrivacyContextValue {
   return useContext(PrivacyContext);
 }
 
-const IPV4_RE = /\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b/g;
-const IPV6_RE = /\b(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{0,4}\b/g;
+const IPV4_OR_CIDR_RE =
+  /\b((?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d))(\/(?:3[0-2]|[12]?\d))?\b/g;
+const IPV6_COMPRESSED_RE =
+  /(^|[^0-9a-fA-F:])((?:[0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{0,4}(?::[0-9a-fA-F]{1,4}){0,5}|::(?:[0-9a-fA-F]{1,4}:){0,5}[0-9a-fA-F]{1,4})(?=\/\d+|[^0-9a-fA-F:]|$)/g;
+const IPV6_FULL_RE = /\b(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}\b/g;
 const TS_DOMAIN_RE = /\b([a-zA-Z0-9-]+)\.[a-zA-Z0-9-]+\.ts\.net\b/g;
+const OCID_RE = /\bocid1\.[a-z0-9._-]+\b/gi;
+const AWS_ARN_RE = /\barn:aws[a-z-]*:[a-z0-9-]+:[a-z0-9-]*:[0-9*]*:[a-zA-Z0-9/_.:-]+\b/gi;
+const GCP_PROJ_RE = /\bprojects\/[a-zA-Z0-9._-]+\b/g;
+const EMAIL_RE = /\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+\b/g;
 
 export const PrivacyProvider: React.FC<{
   config: SanitizedHomelabConfig | null;
@@ -243,12 +254,13 @@ export function buildPrivacyRedactor(config: SanitizedHomelabConfig | null): Pri
     };
 
     const redactHostName = (serverId?: string, rawName?: string): string => {
+      if (serverId === 'cloud-control-plane') return 'Cloud Control Plane';
       if (serverId && hostAliasById.has(serverId)) return hostAliasById.get(serverId)!;
       if (rawName && tokenReplacements.has(rawName)) return tokenReplacements.get(rawName)!;
-      if (serverId?.startsWith('live-') && rawName) {
+      if (rawName) {
         return allocPeerAlias(rawName);
       }
-      return rawName || 'node-01';
+      return 'node-01';
     };
 
     const redactUser = (rawUser?: string): string => {
@@ -258,11 +270,25 @@ export function buildPrivacyRedactor(config: SanitizedHomelabConfig | null): Pri
 
     const redactNetworkOnly = (rawText: string): string => {
       if (!rawText) return rawText;
-      let out = rawText.replace(IPV4_RE, (match) => redactIp(match));
-      out = out.replace(IPV6_RE, (match) => {
-        if (match === '::1') return match;
-        return redactIp(match);
+      let out = rawText.replace(IPV4_OR_CIDR_RE, (_full, ip: string, cidr?: string) => {
+        if (cidr) {
+          if (ip === '0.0.0.0' || ip === '127.0.0.1') return `${ip}${cidr}`;
+          const prefix = Number(cidr.slice(1));
+          const masked = redactIp(ip);
+          const octets = masked.split('.');
+          if (octets.length === 4 && prefix <= 24) {
+            octets[3] = '0';
+            return `${octets.join('.')}${cidr}`;
+          }
+          return `${masked}${cidr}`;
+        }
+        return redactIp(ip);
       });
+      out = out.replace(IPV6_COMPRESSED_RE, (_full, lead: string, addr: string) => {
+        if (addr === '::1' || addr === '::') return `${lead}${addr}`;
+        return `${lead}${redactIp(addr)}`;
+      });
+      out = out.replace(IPV6_FULL_RE, (match) => redactIp(match));
       out = out.replace(TS_DOMAIN_RE, (_full, sub: string) => {
         const mapped = tokenReplacements.get(sub) || `node-${(stableHash(sub) % 89) + 10}`;
         return `${mapped}.example.ts.net`;
@@ -286,13 +312,27 @@ export function buildPrivacyRedactor(config: SanitizedHomelabConfig | null): Pri
       .filter(([k]) => k.length >= 2)
       .sort((a, b) => b[0].length - a[0].length);
 
+    const redactRelay = (rawRelay?: string): string => {
+      if (!rawRelay) return '';
+      return 'rel';
+    };
+
     const redactText = (rawText: string): string => {
       if (!rawText) return rawText;
       let out = redactNetworkOnly(rawText);
       // Container registry owner redaction (ghcr.io/<owner>/repo -> ghcr.io/demo-org/repo)
       out = out.replace(/\bghcr\.io\/([a-zA-Z0-9._-]+)\//gi, 'ghcr.io/demo-org/');
-      // Tailnet DERP region redaction (DERP:bom / DERP bom -> DERP:rel / DERP rel)
+      // Tailnet DERP region redaction (DERP:bom / DERP bom / DERP(bom) -> DERP:rel / DERP rel / DERP(rel))
       out = out.replace(/\bDERP(:|\s+)[a-z0-9_-]{2,8}\b/gi, 'DERP$1rel');
+      out = out.replace(/\bDERP\(([a-z0-9_-]{2,8})\)/gi, 'DERP(rel)');
+      // Cloud resource IDs, ARNs, GCP projects, emails & cloud bucket names
+      out = out.replace(OCID_RE, 'ocid1.resource.oc1.redacted');
+      out = out.replace(AWS_ARN_RE, 'arn:aws:service:region:000000000000:redacted');
+      out = out.replace(GCP_PROJ_RE, 'projects/redacted-project');
+      out = out.replace(EMAIL_RE, (email) => {
+        if (email.endsWith('.ts.net') || email.endsWith('.local')) return email;
+        return 'admin@example.com';
+      });
       // Personal lab dirs, mounts, hardware names & cloud provider hints
       out = out.replace(/sethihomelab([a-zA-Z0-9._-]*)/gi, 'homelab$1');
       out = out.replace(/\/mnt\/dell-immich\b/gi, '/mnt/nas-photos');
@@ -317,6 +357,23 @@ export function buildPrivacyRedactor(config: SanitizedHomelabConfig | null): Pri
         );
       }
       return out;
+    };
+
+    const redactObject = <T,>(value: T): T => {
+      if (typeof value === 'string') {
+        return redactText(value) as unknown as T;
+      }
+      if (Array.isArray(value)) {
+        return value.map((item) => redactObject(item)) as unknown as T;
+      }
+      if (value && typeof value === 'object') {
+        const out: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+          out[k] = redactObject(v);
+        }
+        return out as T;
+      }
+      return value;
     };
 
     const redactPath = (rawPath?: string): string => {
@@ -354,6 +411,8 @@ export function buildPrivacyRedactor(config: SanitizedHomelabConfig | null): Pri
       redactPath,
       redactText,
       redactNetworkOnly,
+      redactRelay,
+      redactObject,
       redactBrandName,
       redactBrandSubtitle,
       safeHref,

@@ -192,3 +192,58 @@ flows:
         target: media
         label: Tailnet
         accent: lavender
+
+# Optional Tailmesh topology, ACL/grants policy, & zero-trust isolation assertions
+# tailscale:
+#   tailnetName: example.ts.net
+#   sourceNodeId: cloud-node         # SSH host to query `tailscale status --json` / `tailscale ping`
+#   tailnet: example.ts.net          # Optional tailnet slug for Tailscale REST API (uses TAILSCALE_API_KEY env/secret)
+#   policySource: none               # none | local-file | tailscale-api
+#   policyPath: ./config/tailscale-acl.hujson
+#   expectedIsolation:
+#     - id: cloud-to-home-ssh-blocked
+#       name: Block SSH from cloud hub to home vault
+#       fromNodeId: cloud-node
+#       targetHost: 100.64.0.20
+#       port: 22
+#       expect: blocked
+#       description: Cloud node must not reach home SSH port over tailnet
+#     - id: cloud-to-home-nfs-allowed
+#       name: Allow NFSv4 from cloud hub to home vault
+#       fromNodeId: cloud-node
+#       targetHost: 100.64.0.20
+#       port: 2049
+#       expect: allowed
+#       description: Immich photo storage NFSv4 mount over Tailscale
+
+# Optional strictly read-only Security Audit engine configuration
+# securityAudit:
+#   enabled: true
+#   maxHistory: 20
+#   checks:
+#     firewall: true
+#     ssh: true
+#     listeners: true
+#     docker: true
+#     meshIsolation: true
+#     publicExposure: true
+#     externalProviders: true
+#   nodeOverrides:
+#     cloud-node:
+#       ignoreUfwInactive: true
+#       ignoreUfwReason: Filtered at Cloud VCN / Security Group layer
+#       publicIp: 198.51.100.10
+#       expectedClosedPublicPorts: [22]
+#       expectedOpenPublicPorts: [80, 443]
+#     edge-node:
+#       isTermux: true
+#       sshPort: 8022
+#   acceptedRisks:
+#     - findingId: cloud-node:docker:wildcard-ports
+#       reason: Cloud VCN security list drops external traffic on non-HTTP ports
+#   externalProviders:
+#     oci:
+#       enabled: false
+#       region: us-ashburn-1
+#       compartmentId: ocid1.compartment.oc1..example
+#     jsonReportPath: ./data/external-audit.json

@@ -6,6 +6,8 @@ import {
   GitBranch,
   ScrollText,
   Search,
+  Share2,
+  ShieldAlert,
   Sparkles,
   Terminal,
   X,
@@ -30,6 +32,8 @@ interface CommandPaletteProps {
   integrations: IntegrationsConfig;
   onClose: () => void;
   onNavigate: (page: NavPage) => void;
+  onOpenTailmeshMatrix: () => void;
+  onRunFullAudit: () => void;
   onOpenFlow: (flowId: string) => void;
   onOpenFiles: (server: SanitizedServerConfig) => void;
   onOpenTerminal: (server: SanitizedServerConfig) => void;
@@ -37,7 +41,7 @@ interface CommandPaletteProps {
   onOpenGoblinEasterEgg: () => void;
 }
 
-type PaletteKind = 'nav' | 'flow' | 'files' | 'ssh' | 'app' | 'logs' | 'egg';
+type PaletteKind = 'nav' | 'tailmesh' | 'audit' | 'flow' | 'files' | 'ssh' | 'app' | 'logs' | 'egg';
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
   open,
@@ -49,6 +53,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   integrations,
   onClose,
   onNavigate,
+  onOpenTailmeshMatrix,
+  onRunFullAudit,
   onOpenFlow,
   onOpenFiles,
   onOpenTerminal,
@@ -89,10 +95,55 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       { id: 'overview', label: 'Overview', desc: 'Dashboard summary & node health' },
       { id: 'apps', label: 'Apps', desc: 'Service launchpad & insights' },
       { id: 'flows', label: 'Flows', desc: 'Interactive architecture topology' },
+      { id: 'tailmesh', label: 'Tailmesh', desc: 'Tailscale mesh topology, ACLs & peer ping' },
+      { id: 'audit', label: 'Security Audit', desc: 'Multi-node posture audit & drift tracking' },
       { id: 'servers', label: 'Servers & Disks', desc: 'Storage health & Docker containers' },
       { id: 'files', label: 'Files', desc: 'Browse server filesystems & configs' },
       { id: 'terminals', label: 'Terminals', desc: 'Full-page SSH & logs workspace' },
     ];
+
+    list.push(
+      {
+        id: 'cmd-tailmesh-graph',
+        kind: 'tailmesh',
+        title: 'Open Tailmesh Graph',
+        subtitle: 'Interactive WireGuard mesh peers, DERP relays & subnet zones',
+        onRun: () => {
+          onNavigate('tailmesh');
+          onClose();
+        },
+      },
+      {
+        id: 'cmd-tailmesh-matrix',
+        kind: 'tailmesh',
+        title: 'Open Tailmesh Reachability Matrix',
+        subtitle: 'Inspect source -> destination ACL/grant ports & isolation checks',
+        onRun: () => {
+          onOpenTailmeshMatrix();
+          onClose();
+        },
+      },
+      {
+        id: 'cmd-security-audit',
+        kind: 'audit',
+        title: 'Open Security Audit',
+        subtitle: 'Inspect perimeter layers, node scorecards & findings',
+        onRun: () => {
+          onNavigate('audit');
+          onClose();
+        },
+      },
+      {
+        id: 'cmd-run-security-audit',
+        kind: 'audit',
+        title: 'Run Full Security Audit',
+        subtitle: 'Execute strictly read-only multi-node posture & isolation checks',
+        onRun: () => {
+          onRunFullAudit();
+          onClose();
+        },
+      },
+    );
 
     pages.forEach((p) => {
       list.push({
@@ -245,6 +296,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     readOnly,
     privacy,
     onNavigate,
+    onOpenTailmeshMatrix,
+    onRunFullAudit,
     onOpenFlow,
     onOpenFiles,
     onOpenTerminal,
@@ -320,6 +373,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                 <div className="flex items-center gap-2.5 min-w-0">
                   {item.kind === 'nav' ? (
                     <Compass className="w-4 h-4 text-zinc-300 shrink-0" />
+                  ) : item.kind === 'tailmesh' ? (
+                    <Share2 className="w-4 h-4 text-emerald-300 shrink-0" />
+                  ) : item.kind === 'audit' ? (
+                    <ShieldAlert className="w-4 h-4 text-amber-300 shrink-0" />
                   ) : item.kind === 'flow' ? (
                     <GitBranch className="w-4 h-4 text-zinc-300 shrink-0" />
                   ) : item.kind === 'files' ? (

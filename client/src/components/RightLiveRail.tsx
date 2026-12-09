@@ -40,6 +40,7 @@ interface RightLiveRailProps {
   integrations: IntegrationsConfig;
   tailscaleLivePeers: TailscaleLivePeer[];
   tailscaleConfigPeers?: TailscalePeerConfig[];
+  onOpenTailmesh?: () => void;
   onCloseMobile: () => void;
   onToggleOpen: () => void;
   onOpenLogs: (serverId: string, containerName: string) => void;
@@ -68,6 +69,7 @@ export const RightLiveRail: React.FC<RightLiveRailProps> = ({
   integrations,
   tailscaleLivePeers,
   tailscaleConfigPeers = [],
+  onOpenTailmesh,
   onCloseMobile,
   onToggleOpen,
   onOpenLogs,
@@ -557,9 +559,23 @@ export const RightLiveRail: React.FC<RightLiveRailProps> = ({
                 <Network className="w-3 h-3" />
                 Tailnet Mesh
               </span>
-              <span className="font-mono text-[11px] ink-3">
-                {meshPeers.filter((p) => p.online).length}/{meshPeers.length} online
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="font-mono text-[11px] ink-3">
+                  {meshPeers.filter((p) => p.online).length}/{meshPeers.length} online
+                </span>
+                {onOpenTailmesh && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onOpenTailmesh();
+                      if (isMobileDrawer) onCloseMobile();
+                    }}
+                    className="text-[10.5px] font-medium text-emerald-300 hover:underline cursor-pointer"
+                  >
+                    Open Full Mesh →
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="liquid-glass-subtle rounded-2xl divide-y divide-white/[0.06] overflow-hidden">

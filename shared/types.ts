@@ -1,3 +1,9 @@
+import type { SanitizedSecurityAuditConfig, SecurityAuditConfig } from './audit.js';
+import type { SanitizedTailscaleConfig, TailscaleConfig } from './tailmesh.js';
+
+export * from './audit.js';
+export * from './tailmesh.js';
+
 export type MascotKind = 'cloud-chan' | 'home-kun' | 'pocket-bot';
 export type AccentTone = 'sky' | 'peach' | 'mint' | 'lavender' | 'rose' | 'amber';
 export type AppCategory = 'media' | 'photos' | 'observability' | 'productivity' | 'network';
@@ -187,26 +193,6 @@ export interface IntegrationsConfig {
   ntfyUrl?: string;
 }
 
-export interface TailscalePeerConfig {
-  id: string;
-  name: string;
-  tailscaleIp: string;
-  os: string;
-  role: string;
-  lanIp?: string;
-  exposedPorts?: string[];
-  accent?: AccentTone;
-}
-
-export interface TailscaleRouteConfig {
-  id: string;
-  from: string;
-  to: string;
-  protocol: string;
-  purpose: string;
-  accent?: AccentTone;
-}
-
 export interface HomelabConfig {
   demoMode?: boolean;
   pollIntervalMs?: number;
@@ -215,12 +201,8 @@ export interface HomelabConfig {
   servers: ServerConfig[];
   apps: AppConfig[];
   flows: FlowGroupConfig[];
-  tailscale?: {
-    tailnetName?: string;
-    peers: TailscalePeerConfig[];
-    routes: TailscaleRouteConfig[];
-    topology?: FlowGroupConfig;
-  };
+  tailscale?: TailscaleConfig;
+  securityAudit?: SecurityAuditConfig;
 }
 
 export interface SanitizedServerConfig extends Omit<ServerConfig, 'ssh' | 'docker'> {
@@ -243,21 +225,32 @@ export interface SanitizedHomelabConfig {
   servers: SanitizedServerConfig[];
   apps: AppConfig[];
   flows: FlowGroupConfig[];
-  tailscale?: HomelabConfig['tailscale'];
+  tailscale?: SanitizedTailscaleConfig;
+  securityAudit?: SanitizedSecurityAuditConfig;
 }
 
 export interface TailscaleLivePeer {
   hostName: string;
   dnsName: string;
   tailscaleIp: string;
+  tailscaleIps?: string[];
   os: string;
   online: boolean;
+  active?: boolean;
   isSelf?: boolean;
   curAddr?: string;
   relay?: string;
   rxBytes?: number;
   txBytes?: number;
   lastSeen?: string;
+  tags?: string[];
+  userLogin?: string;
+  expiryDisabled?: boolean;
+  keyExpiry?: string;
+  advertisedRoutes?: string[];
+  approvedRoutes?: string[];
+  exitNode?: boolean;
+  exitNodeOption?: boolean;
 }
 
 export interface ContainerImageUpdate {
@@ -283,6 +276,8 @@ export interface ContainerInfo {
   project?: string;
   restartPolicy?: string;
   ports: string[];
+  portBindings?: Array<{ ip?: string; publicPort?: number; privatePort: number; type: string }>;
+  privileged?: boolean;
   networks: string[];
   mounts: string[];
   cpuPercent: number | null;

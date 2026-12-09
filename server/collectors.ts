@@ -38,7 +38,8 @@ const DOCKER_STATS_CACHE_TTL_MS = 60 * 1000;
 const SSH_DOCKER_CACHE_TTL_MS = 90 * 1000;
 const SSH_DOCKER_STATS_FALLBACK_TTL_MS = 120 * 1000;
 const TERMUX_CACHE_TTL_MS = 25 * 1000;
-const TAILSCALE_CACHE_TTL_MS = 15 * 1000;
+const TAILSCALE_CACHE_TTL_MS = 2 * 1000;
+const TAILSCALE_LOCAL_WATCH_MS = 2500;
 const APP_PROBE_CACHE_TTL_MS = 20 * 1000;
 const PROXY_NO_STATS_TTL_MS = 5 * 60 * 1000;
 
@@ -58,7 +59,11 @@ const sshDockerCache = new Map<string, { containers: ContainerInfo[]; fetchedAt:
 const proxyNoStatsUntil = new Map<string, number>();
 const termuxCache = new Map<string, { result: { host: HostTelemetry; containers: ContainerInfo[] }; fetchedAt: number }>();
 const prevTailnetOnline = new Map<string, boolean>();
-let tailscaleCache: { peers: TailscaleLivePeer[]; fetchedAt: number } | null = null;
+let tailscaleCache: { peers: TailscaleLivePeer[]; fetchedAt: number; viaLocalCli?: boolean } | null = null;
+
+export function invalidateTailscaleOverviewCache(): void {
+  tailscaleCache = null;
+}
 let appProbeCache: {
   appHealth: Record<string, AppHealthStatus>;
   appInsights: OverviewPayload['appInsights'];
@@ -571,6 +576,14 @@ async function collectContainersViaDockerApi(server: ServerConfig, docker: Docke
   return list.map((item) => {
     const cleanName = (item.Names?.[0] || item.Id.slice(0, 12)).replace(/^\//, '');
     const st = statsMap.get(item.Id);
+    const portBindings = (item.Ports || [])
+      .filter((p) => p.PrivatePort)
+      .map((p) => ({
+        ip: p.IP || undefined,
+        publicPort: p.PublicPort || undefined,
+        privatePort: p.PrivatePort,
+        type: p.Type || 'tcp',
+      }));
     const ports = Array.from(
       new Set(
         (item.Ports || [])
@@ -605,6 +618,7 @@ async function collectContainersViaDockerApi(server: ServerConfig, docker: Docke
       project: item.Labels?.['com.docker.compose.project'],
       restartPolicy: item.HostConfig?.NetworkMode,
       ports,
+      portBindings: portBindings.length > 0 ? portBindings : undefined,
       networks: Object.keys(item.NetworkSettings?.Networks || {}),
       mounts: (item.Mounts || []).map((m) => `${m.Source || m.Name || ''}->${m.Destination}`),
       cpuPercent: st?.cpu ?? null,
@@ -672,6 +686,18 @@ async function collectContainersViaSsh(server: ServerConfig): Promise<ContainerI
     const cleanName = name.trim();
     const st = statsMap.get(cleanName);
     const ports = portsRaw ? portsRaw.split(',').map((p) => p.trim()).filter(Boolean) : [];
+    const portBindings = ports
+      .map((p) => {
+        const m = p.match(/^(\[[^\]]+\]|[^:]+):(\d+)->(\d+)\/(tcp|udp)$/i);
+        if (!m) return null;
+        return {
+          ip: m[1].replace(/^\[|\]$/g, ''),
+          publicPort: Number(m[2]),
+          privatePort: Number(m[3]),
+          type: m[4].toLowerCase(),
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => Boolean(x));
     const envPort = envPortByName.get(cleanName);
     if (ports.length === 0 && envPort) {
       ports.push(`${envPort}:${envPort}/tcp`);
@@ -690,6 +716,7 @@ async function collectContainersViaSsh(server: ServerConfig): Promise<ContainerI
       health: parseHealthFromStatus(status || ''),
       project: project || undefined,
       ports,
+      ...(portBindings.length > 0 ? { portBindings } : {}),
       networks: [],
       mounts: [],
       cpuPercent: st?.cpu ?? null,
@@ -949,61 +976,106 @@ export async function probeAppHealth(app: AppConfig, hostOnline?: boolean): Prom
   };
 }
 
+interface RawTailscaleNodeJson {
+  HostName?: string;
+  DNSName?: string;
+  TailscaleIPs?: string[];
+  OS?: string;
+  Online?: boolean;
+  Active?: boolean;
+  CurAddr?: string;
+  Relay?: string;
+  RxBytes?: number;
+  TxBytes?: number;
+  LastSeen?: string;
+  Tags?: string[];
+  UserID?: number;
+  KeyExpiry?: string;
+  Expired?: boolean;
+  PrimaryRoutes?: string[];
+  AllowedIPs?: string[];
+  ExitNode?: boolean;
+  ExitNodeOption?: boolean;
+}
+
+function extractSubnetRoutes(node: RawTailscaleNodeJson): {
+  advertisedRoutes: string[];
+  approvedRoutes: string[];
+} {
+  const isHostCidr = (cidr: string) =>
+    cidr.endsWith('/32') || cidr.endsWith('/128') || cidr === '0.0.0.0/0' || cidr === '::/0';
+  const approved = (node.PrimaryRoutes || []).filter((r) => !isHostCidr(r));
+  const allowed = (node.AllowedIPs || []).filter((r) => !isHostCidr(r));
+  const combined = Array.from(new Set([...approved, ...allowed]));
+  return {
+    advertisedRoutes: combined,
+    approvedRoutes: approved,
+  };
+}
+
 export function parseTailscaleStatusJson(raw: string): TailscaleLivePeer[] {
   try {
     const parsed = JSON.parse(raw) as {
-      Self?: {
-        HostName?: string;
-        DNSName?: string;
-        TailscaleIPs?: string[];
-        OS?: string;
-        Online?: boolean;
-        RxBytes?: number;
-        TxBytes?: number;
-      };
-      Peer?: Record<
-        string,
-        {
-          HostName?: string;
-          DNSName?: string;
-          TailscaleIPs?: string[];
-          OS?: string;
-          Online?: boolean;
-          CurAddr?: string;
-          Relay?: string;
-          RxBytes?: number;
-          TxBytes?: number;
-          LastSeen?: string;
-        }
-      >;
+      Self?: RawTailscaleNodeJson;
+      Peer?: Record<string, RawTailscaleNodeJson>;
+      User?: Record<string, { LoginName?: string; DisplayName?: string }>;
+    };
+
+    const userLoginFor = (uid?: number): string | undefined => {
+      if (uid === undefined || !parsed.User) return undefined;
+      return parsed.User[String(uid)]?.LoginName;
     };
 
     const peers: TailscaleLivePeer[] = [];
     if (parsed.Self) {
+      const routes = extractSubnetRoutes(parsed.Self);
+      const hasExpiry = Boolean(parsed.Self.KeyExpiry && !parsed.Self.KeyExpiry.startsWith('0001-'));
       peers.push({
         hostName: parsed.Self.HostName || 'self',
         dnsName: (parsed.Self.DNSName || '').replace(/\.$/, ''),
         tailscaleIp: parsed.Self.TailscaleIPs?.[0] || '',
+        tailscaleIps: parsed.Self.TailscaleIPs,
         os: parsed.Self.OS || 'linux',
         online: parsed.Self.Online ?? true,
+        active: parsed.Self.Active,
         isSelf: true,
         rxBytes: parsed.Self.RxBytes,
         txBytes: parsed.Self.TxBytes,
+        tags: parsed.Self.Tags,
+        userLogin: userLoginFor(parsed.Self.UserID),
+        expiryDisabled: parsed.Self.KeyExpiry ? !hasExpiry : undefined,
+        keyExpiry: hasExpiry ? parsed.Self.KeyExpiry : undefined,
+        advertisedRoutes: routes.advertisedRoutes,
+        approvedRoutes: routes.approvedRoutes,
+        exitNode: parsed.Self.ExitNode,
+        exitNodeOption: parsed.Self.ExitNodeOption,
       });
     }
     if (parsed.Peer) {
       for (const p of Object.values(parsed.Peer)) {
+        const routes = extractSubnetRoutes(p);
+        const hasExpiry = Boolean(p.KeyExpiry && !p.KeyExpiry.startsWith('0001-'));
         peers.push({
           hostName: p.HostName || 'peer',
           dnsName: (p.DNSName || '').replace(/\.$/, ''),
           tailscaleIp: p.TailscaleIPs?.[0] || '',
+          tailscaleIps: p.TailscaleIPs,
           os: p.OS || 'unknown',
           online: Boolean(p.Online),
+          active: p.Active,
           curAddr: p.CurAddr || undefined,
           relay: p.Relay || undefined,
           rxBytes: p.RxBytes,
           txBytes: p.TxBytes,
           lastSeen: p.LastSeen,
+          tags: p.Tags,
+          userLogin: userLoginFor(p.UserID),
+          expiryDisabled: p.KeyExpiry ? !hasExpiry : undefined,
+          keyExpiry: hasExpiry ? p.KeyExpiry : undefined,
+          advertisedRoutes: routes.advertisedRoutes,
+          approvedRoutes: routes.approvedRoutes,
+          exitNode: p.ExitNode,
+          exitNodeOption: p.ExitNodeOption,
         });
       }
     }
@@ -1020,13 +1092,21 @@ async function collectTailscaleLive(config: HomelabConfig, bypassCache = false):
   }
 
   let peers: TailscaleLivePeer[] = [];
+  let viaLocalCli = false;
   try {
     const { stdout } = await execFileAsync('tailscale', ['status', '--json'], { timeout: 2000 });
     const parsed = parseTailscaleStatusJson(stdout);
-    if (parsed.length > 0) peers = parsed;
+    if (parsed.length > 0) {
+      peers = parsed;
+      viaLocalCli = true;
+    }
   } catch {
-    // Try SSH on first Linux server if local tailscale CLI isn't available (e.g. inside container)
-    const sshHost = config.servers.find((s) => s.ssh?.enabled && s.metricsMode !== 'ssh-termux');
+    // Try SSH on configured sourceNodeId or first Linux server if local tailscale CLI isn't available (e.g. inside container)
+    const sshHost =
+      (config.tailscale?.sourceNodeId
+        ? config.servers.find((s) => s.id === config.tailscale?.sourceNodeId && s.ssh?.enabled)
+        : undefined) ||
+      config.servers.find((s) => s.ssh?.enabled && s.metricsMode !== 'ssh-termux');
     if (sshHost) {
       try {
         const out = await execSshCommand(sshHost, 'tailscale status --json', 3000);
@@ -1036,8 +1116,18 @@ async function collectTailscaleLive(config: HomelabConfig, bypassCache = false):
       }
     }
   }
-  tailscaleCache = { peers, fetchedAt: Date.now() };
+  tailscaleCache = { peers, fetchedAt: Date.now(), viaLocalCli };
   return peers;
+}
+
+function buildTailscalePeerSignature(peers: TailscaleLivePeer[]): string {
+  return peers
+    .map(
+      (p) =>
+        `${p.tailscaleIp}|${p.hostName}|${p.online ? 1 : 0}|${p.isSelf ? 1 : 0}|${p.curAddr || ''}|${p.relay || ''}`,
+    )
+    .sort()
+    .join(';');
 }
 
 function findMatchingTailnetPeer(
@@ -1088,7 +1178,13 @@ export async function collectLiveOverview(
       ? {
           ...res.host,
           tailnetOnline: peer.online,
-          tailnetEndpoint: peer.relay ? `DERP ${peer.relay}` : peer.curAddr ? 'Direct' : undefined,
+          tailnetEndpoint: !peer.online
+            ? 'Offline'
+            : peer.curAddr
+              ? 'Direct'
+              : peer.relay
+                ? `DERP ${peer.relay}`
+                : undefined,
         }
       : res.host;
     rawContainers.push(...res.containers);
@@ -1163,6 +1259,8 @@ export async function collectLiveOverview(
 export class TelemetryService {
   private latest: OverviewPayload | null = null;
   private timer: NodeJS.Timeout | null = null;
+  private tailscaleWatchTimer: NodeJS.Timeout | null = null;
+  private lastTailscaleSig = '';
   private pollingEnabled = false;
   private inFlight: Promise<OverviewPayload> | null = null;
   private lastCollectedAt = 0;
@@ -1183,6 +1281,7 @@ export class TelemetryService {
     this.demoMode = enabled;
     this.latest = null;
     this.lastCollectedAt = 0;
+    this.lastTailscaleSig = '';
     if (this.listeners.size > 0) {
       void this.tickAndNotify();
     }
@@ -1201,13 +1300,78 @@ export class TelemetryService {
     if (wasEmpty && this.pollingEnabled && !this.timer && !this.inFlight) {
       void this.tickAndNotify();
     }
+    if (wasEmpty && this.pollingEnabled) {
+      this.startTailscaleWatch();
+    }
     return () => {
       this.listeners.delete(listener);
-      if (this.listeners.size === 0 && this.timer) {
-        clearTimeout(this.timer);
-        this.timer = null;
+      if (this.listeners.size === 0) {
+        if (this.timer) {
+          clearTimeout(this.timer);
+          this.timer = null;
+        }
+        if (this.tailscaleWatchTimer) {
+          clearInterval(this.tailscaleWatchTimer);
+          this.tailscaleWatchTimer = null;
+        }
       }
     };
+  }
+
+  private startTailscaleWatch(): void {
+    if (this.tailscaleWatchTimer || !this.pollingEnabled || this.listeners.size === 0) return;
+    this.tailscaleWatchTimer = setInterval(() => {
+      if (!this.pollingEnabled || this.listeners.size === 0 || this.demoMode) return;
+      // Fast 2.5s watch when local tailscale CLI is available (instant IPC), or when cached TTL expired
+      if (tailscaleCache && tailscaleCache.viaLocalCli === false && Date.now() - tailscaleCache.fetchedAt < this.pollIntervalMs) {
+        return;
+      }
+      void this.refreshTailscaleNow();
+    }, TAILSCALE_LOCAL_WATCH_MS);
+    this.tailscaleWatchTimer.unref?.();
+  }
+
+  async refreshTailscaleNow(): Promise<void> {
+    if (this.demoMode || !this.latest) return;
+    try {
+      const peers = await collectTailscaleLive(this.config, true);
+      const nextSig = buildTailscalePeerSignature(peers);
+      if (nextSig === this.lastTailscaleSig) return;
+      this.lastTailscaleSig = nextSig;
+
+      const nextHosts: Record<string, HostTelemetry> = { ...this.latest.hosts };
+      for (const srv of this.config.servers) {
+        const prevHost = nextHosts[srv.id];
+        if (!prevHost) continue;
+        const peer = findMatchingTailnetPeer(srv, peers);
+        if (peer) {
+          nextHosts[srv.id] = {
+            ...prevHost,
+            tailnetOnline: peer.online,
+            tailnetEndpoint: !peer.online
+              ? 'Offline'
+              : peer.curAddr
+                ? 'Direct'
+                : peer.relay
+                  ? `DERP ${peer.relay}`
+                  : undefined,
+          };
+        }
+      }
+
+      const updated: OverviewPayload = {
+        ...this.latest,
+        timestamp: new Date().toISOString(),
+        hosts: nextHosts,
+        tailscalePeers: peers,
+      };
+      this.latest = updated;
+      for (const listener of this.listeners) {
+        listener(updated);
+      }
+    } catch {
+      // Non-fatal
+    }
   }
 
   private scheduleNext(): void {
@@ -1235,6 +1399,7 @@ export class TelemetryService {
     const task = collectLiveOverview(this.config, forceImageCheck, bypassProbeCaches).then((data) => {
       this.latest = data;
       this.lastCollectedAt = Date.now();
+      this.lastTailscaleSig = buildTailscalePeerSignature(data.tailscalePeers);
       return data;
     });
     if (!forceImageCheck && !bypassProbeCaches) {
@@ -1296,8 +1461,11 @@ export class TelemetryService {
 
   startPolling(): void {
     this.pollingEnabled = true;
-    if (this.listeners.size > 0 && !this.timer && !this.inFlight) {
-      void this.tickAndNotify();
+    if (this.listeners.size > 0) {
+      this.startTailscaleWatch();
+      if (!this.timer && !this.inFlight) {
+        void this.tickAndNotify();
+      }
     }
   }
 
@@ -1306,6 +1474,10 @@ export class TelemetryService {
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = null;
+    }
+    if (this.tailscaleWatchTimer) {
+      clearInterval(this.tailscaleWatchTimer);
+      this.tailscaleWatchTimer = null;
     }
     this.listeners.clear();
     closeAllPooledSshClients();

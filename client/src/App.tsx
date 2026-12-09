@@ -17,11 +17,14 @@ import {
 } from 'lucide-react';
 import { buildAutoDiscoveredApps } from '../../shared/autoApps';
 import type {
+  AuditRunRequest,
+  AuditRunResult,
   OverviewPayload,
   SanitizedHomelabConfig,
   SanitizedServerConfig,
 } from '../../shared/types';
 import { AppsAndInsights } from './components/AppsAndInsights';
+import { SecurityAuditView } from './components/audit/SecurityAuditView';
 import { CommandPalette } from './components/CommandPalette';
 import { CozyBackdrop, normalizeBackdropTheme } from './components/CozyBackdrop';
 import { FileExplorer } from './components/FileExplorer';
@@ -33,13 +36,34 @@ import { RightLiveRail } from './components/RightLiveRail';
 import { ServerCard } from './components/ServerCard';
 import { ServersAndDisks } from './components/ServersAndDisks';
 import { SlidersPopover, type AppearanceSettings } from './components/SlidersPopover';
+import {
+  TailmeshView,
+  type TailmeshViewMode,
+} from './components/tailmesh/TailmeshView';
 import { WorkspaceDrawer, type DrawerTab } from './components/WorkspaceDrawer';
 import { PrivacyProvider, usePrivacy } from './utils/privacy';
-import { buildStaticDemoOverview, STATIC_DEMO_CONFIG } from './utils/staticDemo';
+import { buildStaticDemoAuditLatest, buildStaticDemoOverview, STATIC_DEMO_CONFIG } from './utils/staticDemo';
 
-export type NavPage = 'overview' | 'apps' | 'flows' | 'servers' | 'files' | 'terminals';
+export type NavPage =
+  | 'overview'
+  | 'apps'
+  | 'flows'
+  | 'tailmesh'
+  | 'audit'
+  | 'servers'
+  | 'files'
+  | 'terminals';
 
-const VALID_PAGES = new Set<NavPage>(['overview', 'apps', 'flows', 'servers', 'files', 'terminals']);
+const VALID_PAGES = new Set<NavPage>([
+  'overview',
+  'apps',
+  'flows',
+  'tailmesh',
+  'audit',
+  'servers',
+  'files',
+  'terminals',
+]);
 
 function parsePageFromHash(): NavPage {
   const raw = window.location.hash.replace(/^#\/?/, '').trim() as NavPage;
@@ -80,6 +104,8 @@ const PAGE_TITLES: Record<NavPage, string> = {
   overview: 'Cluster Overview',
   apps: 'Apps & Services',
   flows: 'Topology & Data Flows',
+  tailmesh: 'Tailmesh Topology & ACLs',
+  audit: 'Security Posture & Audit',
   servers: 'Servers, Disks & Containers',
   files: 'Filesystem Explorer',
   terminals: 'Interactive Terminals & Logs',
@@ -164,6 +190,35 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [tabs, setTabs] = useState<DrawerTab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
+
+  // Tailmesh & Security Audit Workspace Sync
+  const [tailmeshViewMode, setTailmeshViewMode] = useState<TailmeshViewMode>('graph');
+  const [auditNodeFilter, setAuditNodeFilter] = useState<string | null>(null);
+  const [auditCriticalCount, setAuditCriticalCount] = useState(0);
+  const [pendingAuditRun, setPendingAuditRun] = useState(false);
+
+  const auditRunRef = useRef<((req?: AuditRunRequest) => Promise<void>) | null>(null);
+
+  useEffect(() => {
+    if (staticDemo) {
+      setAuditCriticalCount(buildStaticDemoAuditLatest(config).counts.crit);
+      return;
+    }
+    const qs = config.demoMode ? '?demo=1' : '';
+    void fetch(`/api/audit${qs}`)
+      .then((r) => (r.ok ? (r.json() as Promise<AuditRunResult | null>) : null))
+      .then((data) => {
+        if (data?.counts) setAuditCriticalCount(data.counts.crit);
+      })
+      .catch(() => {});
+  }, [config, staticDemo]);
+
+  useEffect(() => {
+    if (page === 'audit' && pendingAuditRun && auditRunRef.current) {
+      setPendingAuditRun(false);
+      void auditRunRef.current();
+    }
+  }, [page, pendingAuditRun]);
 
   const navigate = useCallback((nextPage: NavPage) => {
     setPage(nextPage);
@@ -350,6 +405,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         appsCount={combinedApps.length}
         upgradesCount={upgradesCount}
         tabsCount={tabs.length}
+        auditCriticalCount={auditCriticalCount}
         activePage={page}
         collapsed={leftCollapsed}
         mobileOpen={mobileNavOpen}
@@ -637,6 +693,43 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               />
             )}
 
+            {/* PAGE: TAILMESH */}
+            {page === 'tailmesh' && (
+              <TailmeshView
+                config={config}
+                demoMode={config.demoMode}
+                staticMode={staticDemo}
+                viewMode={tailmeshViewMode}
+                refreshIntervalMs={appearance.refreshIntervalSec * 1000}
+                overviewTimestamp={overview?.timestamp}
+                onChangeViewMode={setTailmeshViewMode}
+                onViewHost={(serverId) => {
+                  setServersHostFilter(serverId);
+                  setServersSectionTab('nodes');
+                  navigate('servers');
+                }}
+                onViewSecurityFindings={(nodeId) => {
+                  setAuditNodeFilter(nodeId ?? null);
+                  navigate('audit');
+                }}
+                onOpenTerminal={openTerminal}
+              />
+            )}
+
+            {/* PAGE: SECURITY AUDIT */}
+            {page === 'audit' && (
+              <SecurityAuditView
+                config={config}
+                demoMode={config.demoMode}
+                staticMode={staticDemo}
+                initialNodeFilter={auditNodeFilter}
+                onAuditUpdated={(res) => {
+                  setAuditCriticalCount(res?.counts.crit ?? 0);
+                }}
+                runTriggerRef={auditRunRef}
+              />
+            )}
+
             {/* PAGE: SERVERS & DISKS */}
             {page === 'servers' && (
               <ServersAndDisks
@@ -726,6 +819,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         integrations={config.integrations}
         tailscaleLivePeers={overview?.tailscalePeers || []}
         tailscaleConfigPeers={config.tailscale?.peers}
+        onOpenTailmesh={() => navigate('tailmesh')}
         onCloseMobile={() => setMobileInspectorOpen(false)}
         onToggleOpen={() => setRightOpen(false)}
         onOpenLogs={openLogs}
@@ -744,7 +838,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       {/* Mobile Bottom Navigation Bar */}
       <nav
         aria-label="Mobile quick navigation"
-        className="fixed bottom-0 inset-x-0 z-30 flex lg:hidden items-center justify-around border-t border-white/[0.08] bg-[#0c0c0f]/95 backdrop-blur-xl px-1 py-1.5"
+        className="fixed bottom-0 inset-x-0 z-30 flex lg:hidden items-center justify-around overflow-x-auto border-t border-white/[0.08] bg-[#0c0c0f]/95 backdrop-blur-xl px-1 py-1.5"
       >
         {WORKSPACE_NAV_ITEMS.map((item) => {
           const Icon = item.icon;
@@ -758,17 +852,24 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                   : 'Shell'
                 : item.id === 'overview'
                   ? 'Home'
-                  : item.label;
+                  : item.id === 'tailmesh'
+                    ? 'Mesh'
+                    : item.id === 'audit'
+                      ? 'Audit'
+                      : item.label;
           return (
             <button
               key={`mob-${item.id}`}
               type="button"
               onClick={() => navigate(item.id)}
-              className={`flex flex-1 flex-col items-center justify-center gap-0.5 rounded-xl py-1 px-1 text-[10px] font-medium transition cursor-pointer ${
+              className={`relative flex min-w-[46px] flex-1 flex-col items-center justify-center gap-0.5 rounded-xl py-1 px-1 text-[10px] font-medium transition cursor-pointer ${
                 active ? 'liquid-pill ink-1' : 'ink-3 hover:ink-1'
               }`}
             >
               <Icon className="w-4 h-4 shrink-0" />
+              {item.id === 'audit' && auditCriticalCount > 0 && (
+                <span className="absolute top-1 right-2 h-1.5 w-1.5 rounded-full bg-rose-400" />
+              )}
               <span className="truncate max-w-[54px]">{shortLabel}</span>
             </button>
           );
@@ -795,6 +896,18 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         integrations={config.integrations}
         onClose={() => setPaletteOpen(false)}
         onNavigate={navigate}
+        onOpenTailmeshMatrix={() => {
+          setTailmeshViewMode('matrix');
+          navigate('tailmesh');
+        }}
+        onRunFullAudit={() => {
+          if (page === 'audit' && auditRunRef.current) {
+            void auditRunRef.current();
+          } else {
+            setPendingAuditRun(true);
+            navigate('audit');
+          }
+        }}
         onOpenFlow={openFlow}
         onOpenFiles={(srv) => openFiles(srv.id)}
         onOpenTerminal={openTerminal}

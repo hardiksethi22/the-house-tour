@@ -10,6 +10,7 @@ import type {
   ServerConfig,
   ServerDockerConfig,
 } from '../shared/types.js';
+import { FindingIdSchema, IpAddressSchema, NodeIdSchema, PortSchema, TargetHostSchema } from './validation.js';
 
 const ACCENT_ENUM = z.enum(['sky', 'peach', 'mint', 'lavender', 'rose', 'amber']);
 const MASCOT_ENUM = z.enum(['cloud-chan', 'home-kun', 'pocket-bot']);
@@ -200,6 +201,65 @@ const FlowGroupSchema = z.object({
   edges: z.array(FlowEdgeSchema),
 });
 
+const TailscaleExpectedIsolationSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  fromNodeId: NodeIdSchema,
+  targetHost: TargetHostSchema,
+  port: PortSchema,
+  protocol: z.literal('tcp').optional(),
+  expect: z.enum(['allowed', 'blocked']),
+  description: z.string().optional(),
+});
+
+const SecurityAuditNodeOverrideSchema = z.object({
+  ignoreUfwInactive: z.boolean().optional(),
+  ignoreUfwReason: z.string().optional(),
+  isTermux: z.boolean().optional(),
+  publicIp: IpAddressSchema.optional(),
+  expectedClosedPublicPorts: z.array(PortSchema).optional(),
+  expectedOpenPublicPorts: z.array(PortSchema).optional(),
+  sshPort: PortSchema.optional(),
+});
+
+const SecurityAuditSchema = z.object({
+  enabled: z.boolean().optional(),
+  maxHistory: z.coerce.number().int().min(1).max(100).optional(),
+  checks: z
+    .object({
+      firewall: z.boolean().optional(),
+      ssh: z.boolean().optional(),
+      listeners: z.boolean().optional(),
+      docker: z.boolean().optional(),
+      meshIsolation: z.boolean().optional(),
+      publicExposure: z.boolean().optional(),
+      externalProviders: z.boolean().optional(),
+    })
+    .optional(),
+  nodeOverrides: z.record(z.string(), SecurityAuditNodeOverrideSchema).optional(),
+  acceptedRisks: z
+    .array(
+      z.object({
+        findingId: FindingIdSchema,
+        reason: z.string().min(1),
+        expiresAt: z.string().optional(),
+      }),
+    )
+    .optional(),
+  externalProviders: z
+    .object({
+      oci: z
+        .object({
+          enabled: z.boolean().optional(),
+          region: z.string().optional(),
+          compartmentId: z.string().optional(),
+        })
+        .optional(),
+      jsonReportPath: z.string().optional(),
+    })
+    .optional(),
+});
+
 const RawConfigSchema = z
   .object({
     demoMode: z.boolean().optional(),
@@ -224,6 +284,10 @@ const RawConfigSchema = z
     tailscale: z
       .object({
         tailnetName: z.string().optional(),
+        sourceNodeId: NodeIdSchema.optional(),
+        tailnet: z.string().min(1).optional(),
+        policySource: z.enum(['none', 'local-file', 'tailscale-api']).optional(),
+        policyPath: z.string().optional(),
         peers: z
           .array(
             z.object({
@@ -251,8 +315,10 @@ const RawConfigSchema = z
           )
           .default([]),
         topology: FlowGroupSchema.optional(),
+        expectedIsolation: z.array(TailscaleExpectedIsolationSchema).optional(),
       })
       .optional(),
+    securityAudit: SecurityAuditSchema.optional(),
   })
   .refine(
     (c) => (Array.isArray(c.servers) && c.servers.length > 0) || (Array.isArray(c.nodes) && c.nodes.length > 0),
@@ -399,6 +465,12 @@ export function validateAndNormalizeConfig(
     servers,
     apps,
     flows,
-    tailscale: parsed.tailscale,
+    tailscale: parsed.tailscale
+      ? {
+          ...parsed.tailscale,
+          policySource: parsed.tailscale.policySource ?? 'none',
+        }
+      : undefined,
+    securityAudit: parsed.securityAudit,
   };
 }

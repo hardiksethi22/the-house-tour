@@ -26,6 +26,8 @@ import {
 } from './files.js';
 import { getConfiguredSecretKeys, saveSecrets } from './secrets.js';
 import { execSshCommand } from './sshClient.js';
+import { registerAuditRoutes } from './routes/audit.js';
+import { registerTailmeshRoutes } from './routes/tailmesh.js';
 import { attachWebSockets, CONTAINER_NAME_RE, verifyTerminalPin } from './wsHandlers.js';
 
 export interface AppRuntime {
@@ -381,6 +383,9 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
       }
     },
   );
+
+  registerTailmeshRoutes(app, config, isReqDemo, telemetry);
+  registerAuditRoutes(app, config, telemetry, isReqDemo);
 
   const clientDist = path.resolve(process.cwd(), 'dist/client');
   if (fs.existsSync(clientDist)) {
