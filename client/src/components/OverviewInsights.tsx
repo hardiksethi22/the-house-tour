@@ -4,11 +4,13 @@ import {
   AlertTriangle,
   ArrowRight,
   ArrowUpCircle,
+  CheckCircle2,
   Cpu,
   ExternalLink,
   HardDrive,
   MemoryStick,
   Network,
+  ShieldAlert,
 } from 'lucide-react';
 import type {
   AppConfig,
@@ -25,6 +27,154 @@ import { DetailSideCard } from './DetailSideCard';
 import { getServiceHealthPresentation } from '../utils/health';
 import { usePrivacy } from '../utils/privacy';
 
+export type ClusterAttentionKind =
+  | 'offline-hosts'
+  | 'down-apps'
+  | 'audit-critical'
+  | 'disk-warnings'
+  | 'degraded-apps'
+  | 'container-updates';
+
+export type ClusterAttentionTone = 'critical' | 'warning';
+
+export type ClusterAttentionTarget = 'servers' | 'audit' | 'apps' | 'updates' | 'services-drawer';
+
+export interface ClusterAttentionItem {
+  id: string;
+  kind: ClusterAttentionKind;
+  tone: ClusterAttentionTone;
+  label: string;
+  count: number;
+  target: ClusterAttentionTarget;
+  serverId?: string;
+}
+
+export interface ClusterAttentionInput {
+  servers: SanitizedServerConfig[];
+  hosts: Record<string, HostTelemetry>;
+  containers: ContainerInfo[];
+  apps: AppConfig[];
+  appHealth: Record<string, AppHealthStatus>;
+  auditCriticalCount?: number;
+  redactHostName?: (serverId: string, name: string) => string;
+}
+
+/**
+ * Aggregates actionable cluster triage items in priority order (critical outages/findings first,
+ * then storage/telemetry/update warnings). Returns an empty array when the cluster is healthy.
+ */
+export function buildClusterAttentionItems({
+  servers,
+  hosts,
+  containers,
+  apps,
+  appHealth,
+  auditCriticalCount = 0,
+  redactHostName,
+}: ClusterAttentionInput): ClusterAttentionItem[] {
+  const formatHost = (srv: SanitizedServerConfig) =>
+    redactHostName ? redactHostName(srv.id, srv.name) : srv.name;
+
+  const items: ClusterAttentionItem[] = [];
+
+  const offlineHosts = servers.filter((s) => hosts[s.id] && !hosts[s.id].online);
+  if (offlineHosts.length > 0) {
+    items.push({
+      id: 'offline-hosts',
+      kind: 'offline-hosts',
+      tone: 'critical',
+      count: offlineHosts.length,
+      label:
+        offlineHosts.length === 1
+          ? `${formatHost(offlineHosts[0])} offline`
+          : `${offlineHosts.length} hosts offline`,
+      target: 'servers',
+      serverId: offlineHosts[0]?.id,
+    });
+  }
+
+  const downApps = apps.filter((a) => {
+    const h = appHealth[a.id];
+    return Boolean(h && (h.state === 'unreachable' || h.state === 'offline' || h.reachable === false));
+  });
+  if (downApps.length > 0) {
+    items.push({
+      id: 'down-apps',
+      kind: 'down-apps',
+      tone: 'critical',
+      count: downApps.length,
+      label:
+        downApps.length === 1
+          ? `${downApps[0].name} unreachable`
+          : `${downApps.length} services down`,
+      target: 'services-drawer',
+    });
+  }
+
+  if (auditCriticalCount > 0) {
+    items.push({
+      id: 'audit-critical',
+      kind: 'audit-critical',
+      tone: 'critical',
+      count: auditCriticalCount,
+      label: `${auditCriticalCount} critical audit ${auditCriticalCount === 1 ? 'finding' : 'findings'}`,
+      target: 'audit',
+    });
+  }
+
+  const diskWarnings = servers.filter((s) =>
+    (hosts[s.id]?.disks || []).some((d) => d.health !== 'healthy' || d.smartStatus === 'FAILED'),
+  );
+  if (diskWarnings.length > 0) {
+    items.push({
+      id: 'disk-warnings',
+      kind: 'disk-warnings',
+      tone: 'warning',
+      count: diskWarnings.length,
+      label:
+        diskWarnings.length === 1
+          ? `Storage warning (${formatHost(diskWarnings[0])})`
+          : `${diskWarnings.length} storage warnings`,
+      target: 'servers',
+      serverId: diskWarnings[0]?.id,
+    });
+  }
+
+  const degradedApps = apps.filter((a) => {
+    const h = appHealth[a.id];
+    return Boolean(h && h.state === 'degraded' && h.reachable !== false);
+  });
+  if (degradedApps.length > 0) {
+    items.push({
+      id: 'degraded-apps',
+      kind: 'degraded-apps',
+      tone: 'warning',
+      count: degradedApps.length,
+      label:
+        degradedApps.length === 1
+          ? `${degradedApps[0].name} degraded`
+          : `${degradedApps.length} services degraded`,
+      target: 'services-drawer',
+    });
+  }
+
+  const updatesReady = containers.filter(
+    (c) => c.imageUpdate?.status === 'update-available',
+  ).length;
+  if (updatesReady > 0) {
+    items.push({
+      id: 'container-updates',
+      kind: 'container-updates',
+      tone: 'warning',
+      count: updatesReady,
+      label: `${updatesReady} container ${updatesReady === 1 ? 'update' : 'updates'} ready`,
+      target: 'updates',
+    });
+  }
+
+  return items;
+}
+
 interface OverviewClusterStripProps {
   servers: SanitizedServerConfig[];
   hosts: Record<string, HostTelemetry>;
@@ -32,10 +182,28 @@ interface OverviewClusterStripProps {
   apps: AppConfig[];
   appHealth: Record<string, AppHealthStatus>;
   tailscalePeers?: TailscaleLivePeer[];
+  auditCriticalCount?: number;
   onNavigateServers: (serverId?: string) => void;
   onInspectUpdates?: () => void;
   onNavigateApps: () => void;
+  onNavigateAudit?: () => void;
   onOpenTailmesh?: () => void;
+}
+
+function renderAttentionIcon(kind: ClusterAttentionKind) {
+  switch (kind) {
+    case 'audit-critical':
+      return <ShieldAlert className="w-3.5 h-3.5 shrink-0" />;
+    case 'disk-warnings':
+      return <HardDrive className="w-3.5 h-3.5 shrink-0" />;
+    case 'container-updates':
+      return <ArrowUpCircle className="w-3.5 h-3.5 shrink-0" />;
+    case 'offline-hosts':
+    case 'down-apps':
+    case 'degraded-apps':
+    default:
+      return <AlertTriangle className="w-3.5 h-3.5 shrink-0" />;
+  }
 }
 
 export const OverviewClusterStrip: React.FC<OverviewClusterStripProps> = ({
@@ -45,9 +213,11 @@ export const OverviewClusterStrip: React.FC<OverviewClusterStripProps> = ({
   apps,
   appHealth,
   tailscalePeers = [],
+  auditCriticalCount = 0,
   onNavigateServers,
   onInspectUpdates,
   onNavigateApps,
+  onNavigateAudit,
   onOpenTailmesh,
 }) => {
   const privacy = usePrivacy();
@@ -119,11 +289,6 @@ export const OverviewClusterStrip: React.FC<OverviewClusterStripProps> = ({
         : null;
 
     const runningContainers = containers.filter((c) => c.state === 'running').length;
-    const updatesReady = containers.filter((c) => c.imageUpdate?.status === 'update-available').length;
-    const offlineHosts = servers.filter((s) => hosts[s.id] && !hosts[s.id].online);
-    const diskWarnings = servers.filter((s) =>
-      (hosts[s.id]?.disks || []).some((d) => d.health !== 'healthy' || d.smartStatus === 'FAILED'),
-    );
     const meshOnline = tailscalePeers.filter((p) => p.online).length;
     const meshTotal = tailscalePeers.length;
 
@@ -152,13 +317,46 @@ export const OverviewClusterStrip: React.FC<OverviewClusterStripProps> = ({
       avgLatency,
       runningContainers,
       totalContainers: containers.length,
-      updatesReady,
-      offlineHosts,
-      diskWarnings,
       meshOnline,
       meshTotal,
     };
   }, [servers, hosts, containers, apps, appHealth, tailscalePeers]);
+
+  const attentionItems = useMemo(
+    () =>
+      buildClusterAttentionItems({
+        servers,
+        hosts,
+        containers,
+        apps,
+        appHealth,
+        auditCriticalCount,
+        redactHostName: (id, name) => privacy.redactHostName(id, name),
+      }),
+    [servers, hosts, containers, apps, appHealth, auditCriticalCount, privacy],
+  );
+
+  const handleAttentionClick = (item: ClusterAttentionItem) => {
+    switch (item.target) {
+      case 'servers':
+        onNavigateServers(item.serverId);
+        break;
+      case 'audit':
+        if (onNavigateAudit) onNavigateAudit();
+        else onNavigateServers();
+        break;
+      case 'updates':
+        if (onInspectUpdates) onInspectUpdates();
+        else onNavigateServers();
+        break;
+      case 'services-drawer':
+        setServicesDrawerOpen(true);
+        break;
+      case 'apps':
+        onNavigateApps();
+        break;
+    }
+  };
 
   return (
     <>
@@ -302,68 +500,59 @@ export const OverviewClusterStrip: React.FC<OverviewClusterStripProps> = ({
           </div>
         </button>
 
-        {/* Unified Actionable Pulse + Tailmesh Link Strip */}
-        {(stats.updatesReady > 0 ||
-          stats.offlineHosts.length > 0 ||
-          stats.diskWarnings.length > 0 ||
-          stats.meshTotal > 0) && (
-          <div className="col-span-2 lg:col-span-4 border-t border-white/[0.07] px-4 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
-            <div className="flex flex-wrap items-center gap-3">
-              {stats.offlineHosts.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => onNavigateServers(stats.offlineHosts[0]?.id)}
-                  className="inline-flex items-center gap-1.5 text-rose-300 hover:underline cursor-pointer"
-                >
-                  <AlertTriangle className="w-3.5 h-3.5" />
-                  {stats.offlineHosts.length === 1
-                    ? `${privacy.redactHostName(stats.offlineHosts[0].id, stats.offlineHosts[0].name)} offline`
-                    : `${stats.offlineHosts.length} hosts offline`}
-                </button>
-              )}
-              {stats.diskWarnings.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => onNavigateServers(stats.diskWarnings[0]?.id)}
-                  className="inline-flex items-center gap-1.5 text-amber-300 hover:underline cursor-pointer"
-                >
-                  <HardDrive className="w-3.5 h-3.5" />
-                  Storage warning ({privacy.redactHostName(stats.diskWarnings[0].id, stats.diskWarnings[0].name)})
-                </button>
-              )}
-              {stats.updatesReady > 0 && (
-                <button
-                  type="button"
-                  onClick={() => (onInspectUpdates ? onInspectUpdates() : onNavigateServers())}
-                  className="inline-flex items-center gap-1.5 text-amber-300 hover:underline cursor-pointer"
-                >
-                  <ArrowUpCircle className="w-3.5 h-3.5" />
-                  {stats.updatesReady} container {stats.updatesReady === 1 ? 'update' : 'updates'} ready
-                </button>
-              )}
-              {stats.offlineHosts.length === 0 &&
-                stats.diskWarnings.length === 0 &&
-                stats.updatesReady === 0 && (
-                  <span className="ink-3">All systems, disks & containers nominal</span>
-                )}
-            </div>
-
-            {stats.meshTotal > 0 && onOpenTailmesh && (
-              <button
-                type="button"
-                onClick={onOpenTailmesh}
-                title={`Tailnet peers online (${stats.meshOnline} of ${stats.meshTotal}, including self)`}
-                className="inline-flex items-center gap-1.5 font-mono text-xs ink-2 hover:ink-1 cursor-pointer transition"
-              >
-                <Network className="w-3.5 h-3.5 text-emerald-400" />
-                <span>
-                  Tailnet {stats.meshOnline}/{stats.meshTotal} online
+        {/* Unified Cluster Attention Triage + Tailmesh Link Strip */}
+        <div
+          aria-label="Cluster attention"
+          className="col-span-2 lg:col-span-4 border-t border-white/[0.07] px-4 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs"
+        >
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            {attentionItems.length > 0 ? (
+              <>
+                <span className="text-[11px] font-medium uppercase tracking-wider ink-3 mr-0.5">
+                  Cluster Attention
                 </span>
-                <ArrowRight className="w-3 h-3 ink-3" />
-              </button>
+                {attentionItems.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => handleAttentionClick(item)}
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition hover:brightness-110 cursor-pointer ${
+                      item.tone === 'critical' ? 'pill-err' : 'pill-warn'
+                    }`}
+                  >
+                    {renderAttentionIcon(item.kind)}
+                    <span>{privacy.redactText(item.label)}</span>
+                    <ArrowRight className="w-3 h-3 opacity-75" />
+                  </button>
+                ))}
+              </>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 ink-3">
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <span>
+                  All {servers.length} {servers.length === 1 ? 'node' : 'nodes'}, {stats.totalApps}{' '}
+                  {stats.totalApps === 1 ? 'service' : 'services'}, and {stats.totalContainers}{' '}
+                  {stats.totalContainers === 1 ? 'container' : 'containers'} healthy
+                </span>
+              </span>
             )}
           </div>
-        )}
+
+          {stats.meshTotal > 0 && onOpenTailmesh && (
+            <button
+              type="button"
+              onClick={onOpenTailmesh}
+              title={`Tailnet peers online (${stats.meshOnline} of ${stats.meshTotal}, including self)`}
+              className="inline-flex items-center gap-1.5 font-mono text-xs ink-2 hover:ink-1 cursor-pointer transition shrink-0"
+            >
+              <Network className="w-3.5 h-3.5 text-emerald-400" />
+              <span>
+                Tailnet {stats.meshOnline}/{stats.meshTotal} online
+              </span>
+              <ArrowRight className="w-3 h-3 ink-3" />
+            </button>
+          )}
+        </div>
       </section>
 
       <DetailSideCard
@@ -587,14 +776,24 @@ export const OverviewInsights: React.FC<OverviewInsightsProps> = ({
           const accent = ACCENT_STYLES[app.accent] || ACCENT_STYLES.sky;
           const insight = appInsights[app.id];
           const health = appHealth[app.id];
-          const status = getServiceHealthPresentation(app, health, insight);
+          const status = getServiceHealthPresentation(
+            app,
+            health,
+            insight,
+            undefined,
+            hosts[app.serverId]?.online,
+          );
 
           return (
             <a
               key={app.id}
               {...privacy.linkProps(app.url)}
               title={`${privacy.redactText(app.description)} · ${status.label}: ${privacy.redactText(status.reason)}${
-                health?.latencyMs !== undefined ? ` · ${health.latencyMs}ms` : ''
+                health?.latencyMs !== undefined &&
+                health.probeSource !== 'docker-fallback' &&
+                health.probeSource !== 'docker'
+                  ? ` · ${health.latencyMs}ms`
+                  : ''
               }`}
               className="liquid-glass group flex flex-col justify-between rounded-2xl p-4 transition-all duration-200 hover:-translate-y-0.5 hover:border-white/20"
             >
@@ -604,7 +803,7 @@ export const OverviewInsights: React.FC<OverviewInsightsProps> = ({
                     <AppIcon name={app.icon} className="w-4 h-4" />
                   </div>
                   <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="truncate text-[13px] font-semibold ink-1 group-hover:text-white">
+                    <span className="truncate text-[13px] font-semibold ink-1">
                       {privacy.redactText(app.name)}
                     </span>
                     <ExternalLink className="w-3 h-3 ink-3 opacity-0 group-hover:opacity-100 transition shrink-0" />
@@ -617,7 +816,7 @@ export const OverviewInsights: React.FC<OverviewInsightsProps> = ({
                 />
               </div>
 
-              {insight && insight.metrics.length > 0 ? (
+              {insight && insight.status === 'ok' && insight.metrics.length > 0 ? (
                 <div className="mt-3.5 grid grid-cols-2 gap-3 border-t border-white/[0.06] pt-2.5">
                   {insight.metrics.slice(0, 2).map((m) => (
                     <div key={m.label} className="min-w-0">
@@ -630,7 +829,7 @@ export const OverviewInsights: React.FC<OverviewInsightsProps> = ({
                 </div>
               ) : (
                 <div className="mt-3.5 border-t border-white/[0.06] pt-2.5 text-xs ink-2 truncate">
-                  {privacy.redactText(insight?.summary || app.description)}
+                  {privacy.redactText(status.summary)}
                 </div>
               )}
             </a>

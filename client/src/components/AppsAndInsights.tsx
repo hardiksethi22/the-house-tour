@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Copy,
   ExternalLink,
+  KeyRound,
   PackagePlus,
   ScrollText,
   Search,
@@ -28,8 +29,9 @@ import {
   inferWebPort,
   isContainerMappedToApp,
 } from '../../../shared/autoApps';
-import { formatMemoryMb } from '../utils/format';
-import { getServiceHealthPresentation } from '../utils/health';
+import { formatImageUpdateLabel, formatMemoryMb } from '../utils/format';
+import { getServiceHealthPresentation, isInsightAuthAttention } from '../utils/health';
+import { getSecretKeyForInsightType } from '../utils/integrations';
 import { copyToClipboard } from '../utils/clipboard';
 import { usePrivacy } from '../utils/privacy';
 
@@ -47,6 +49,7 @@ interface AppsAndInsightsProps {
   onSelectHostFilter: (hostId: string | null) => void;
   onSearchChange: (q: string) => void;
   onOpenLogs: (serverId: string, containerName: string) => void;
+  onConfigureSecret?: (insightType: string) => void;
 }
 
 const CATEGORY_ORDER: AppCategory[] = [
@@ -65,15 +68,12 @@ const CATEGORY_LABELS: Record<AppCategory, string> = {
   network: 'Network',
 };
 
-function formatInlineInsight(app: AppConfig, insight?: AppInsight): string {
-  if (insight?.metrics && insight.metrics.length > 0 && insight.status === 'ok') {
-    return insight.metrics
-      .slice(0, 2)
-      .map((m) => `${m.value} ${m.label.toLowerCase()}`)
-      .join(' · ');
-  }
-  return insight?.summary || app.description;
-}
+const PROBE_SOURCE_LABELS: Record<NonNullable<AppHealthStatus['probeSource']>, string> = {
+  http: 'Direct HTTP probe',
+  'ssh-http': 'SSH HTTP probe',
+  'docker-fallback': 'Docker fallback (HTTP blocked)',
+  docker: 'Docker container check',
+};
 
 export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
   apps,
@@ -89,6 +89,7 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
   onSelectHostFilter,
   onSearchChange,
   onOpenLogs,
+  onConfigureSecret,
 }) => {
   const privacy = usePrivacy();
   const [category, setCategory] = useState<'all' | AppCategory>('all');
@@ -216,56 +217,58 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
 
   return (
     <div className="@container space-y-5">
-      {/* Slim Filter & Control Bar */}
-      <div className="liquid-glass rounded-2xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex flex-wrap items-center gap-2">
-          {hostOptions.length > 1 && (
-            <div className="surface-chip flex items-center gap-0.5 rounded-xl p-0.5">
+      {/* Single Responsive Filter & Control Bar */}
+      <div className="liquid-glass rounded-2xl px-3.5 py-2.5 flex flex-wrap items-center gap-x-3 gap-y-2">
+        {hostOptions.length > 1 && (
+          <div className="flex flex-wrap items-center gap-1">
+            <button
+              type="button"
+              onClick={() => onSelectHostFilter(null)}
+              className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
+                selectedHostFilter === null ? 'liquid-pill ink-1' : 'ink-3 hover:ink-1 hover:bg-white/[0.04]'
+              }`}
+            >
+              All Hosts
+            </button>
+            {hostOptions.map((s) => (
               <button
+                key={s.id}
                 type="button"
-                onClick={() => onSelectHostFilter(null)}
+                onClick={() => onSelectHostFilter(selectedHostFilter === s.id ? null : s.id)}
                 className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
-                  selectedHostFilter === null ? 'liquid-pill ink-1' : 'ink-2 hover:ink-1'
+                  selectedHostFilter === s.id ? 'liquid-pill ink-1' : 'ink-3 hover:ink-1 hover:bg-white/[0.04]'
                 }`}
               >
-                All Hosts
+                {s.name ? privacy.redactHostName(s.id, s.name) : s.id}
               </button>
-              {hostOptions.map((s) => (
-                <button
-                  key={s.id}
-                  type="button"
-                  onClick={() => onSelectHostFilter(selectedHostFilter === s.id ? null : s.id)}
-                  className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
-                    selectedHostFilter === s.id ? 'liquid-pill ink-1' : 'ink-2 hover:ink-1'
-                  }`}
-                >
-                  {s.name ? privacy.redactHostName(s.id, s.name) : s.id}
-                </button>
-              ))}
-            </div>
-          )}
+            ))}
+          </div>
+        )}
 
-          {availableCategories.length > 2 && (
-            <div className="flex flex-wrap items-center gap-1">
-              {availableCategories.map((cat) => (
-                <button
-                  key={cat.id}
-                  type="button"
-                  onClick={() => setCategory(cat.id)}
-                  className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition cursor-pointer border ${
-                    category === cat.id
-                      ? 'liquid-pill ink-1'
-                      : 'border-transparent ink-3 hover:ink-1 hover:bg-white/[0.04]'
-                  }`}
-                >
-                  {cat.label}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
+        {hostOptions.length > 1 && availableCategories.length > 2 && (
+          <span aria-hidden="true" className="hidden lg:block h-4 w-px bg-white/[0.08]" />
+        )}
 
-        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-between sm:justify-end">
+        {availableCategories.length > 2 && (
+          <div className="flex flex-wrap items-center gap-1">
+            {availableCategories.map((cat) => (
+              <button
+                key={cat.id}
+                type="button"
+                onClick={() => setCategory(cat.id)}
+                className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition cursor-pointer border ${
+                  category === cat.id
+                    ? 'liquid-pill ink-1'
+                    : 'border-transparent ink-3 hover:ink-1 hover:bg-white/[0.04]'
+                }`}
+              >
+                {cat.label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div className="ml-auto flex flex-wrap items-center gap-2 w-full sm:w-auto justify-between sm:justify-end min-w-0">
           {unmappedContainers.length > 0 && (
             <button
               type="button"
@@ -276,7 +279,7 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
               title="Headless / infrastructure containers not shown as Web Apps"
             >
               <PackagePlus className="w-3 h-3" />
-              {unmappedContainers.length} infra
+              Infra ({unmappedContainers.length})
             </button>
           )}
           <span
@@ -285,14 +288,14 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
           >
             {summaryStats.reachable}/{summaryStats.total} reachable
           </span>
-          <div className="relative flex-1 sm:w-52 sm:flex-initial">
+          <div className="relative min-w-0 flex-1 sm:w-48 sm:flex-initial">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 ink-3" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => onSearchChange(e.target.value)}
               placeholder="Filter apps..."
-              className="surface-chip w-full rounded-xl pl-8 pr-3 py-1 text-xs ink-1 placeholder:text-zinc-500 focus:outline-none focus:border-white/30"
+              className="surface-chip w-full rounded-xl pl-8 pr-3 py-1 text-xs ink-1 placeholder:opacity-50 focus:outline-none focus:border-white/30"
             />
           </div>
         </div>
@@ -424,13 +427,42 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
                     hosts[app.serverId]?.online,
                   );
                   const hasUpdate = linkedContainer?.imageUpdate?.status === 'update-available';
-                  const subtitle = formatInlineInsight(app, insight);
+                  const hasAuthAttention = Boolean(
+                    getSecretKeyForInsightType(app.insightConfig?.type) &&
+                      isInsightAuthAttention(insight),
+                  );
+                  const isDown = status.state === 'unreachable' || status.state === 'offline';
+                  const attentionBadge = hasUpdate
+                    ? {
+                        label: 'Update',
+                        className: 'pill-warn border',
+                        title: linkedContainer?.imageUpdate
+                          ? formatImageUpdateLabel(linkedContainer.imageUpdate)
+                          : 'Container image update available',
+                      }
+                    : isDown
+                      ? {
+                          label: status.label,
+                          className: 'pill-err border',
+                          title: status.reason,
+                        }
+                      : status.state === 'degraded'
+                        ? {
+                            label: hasAuthAttention ? 'Auth' : 'Degraded',
+                            className: 'pill-warn border',
+                            title: status.reason,
+                          }
+                        : null;
 
                   return (
                     <div
                       key={app.id}
                       title={`${privacy.redactText(app.description)} · Host: ${privacy.redactHostName(app.serverId, app.serverId)}\n${status.label}: ${privacy.redactText(status.reason)}${
-                        health?.latencyMs !== undefined ? ` · ${health.latencyMs}ms` : ''
+                        health?.latencyMs !== undefined &&
+                        health.probeSource !== 'docker-fallback' &&
+                        health.probeSource !== 'docker'
+                          ? ` · ${health.latencyMs}ms`
+                          : ''
                       }${
                         insight?.metrics?.length
                           ? `\n${insight.metrics.map((m) => `${m.label}: ${privacy.redactText(m.value)}`).join(' · ')}`
@@ -464,72 +496,47 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
                           </div>
                           <span
                             title={`${status.label}: ${privacy.redactText(status.reason)}`}
-                            className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-[#111114] ${status.dotClass}`}
+                            className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-[var(--bg-canvas)] ${status.dotClass}`}
                           />
                         </div>
 
                         <div className="min-w-0 flex-1 space-y-0.5">
                           <div className="flex items-center gap-1.5 min-w-0">
-                            <span className="truncate text-sm font-semibold tracking-tight ink-1 group-hover:text-white transition">
+                            <span className="truncate text-sm font-semibold tracking-tight ink-1 transition">
                               {privacy.redactText(app.name)}
                             </span>
-                            {app.autoDiscovered && (
+                            {attentionBadge && (
                               <span
-                                className="surface-chip rounded-full px-1.5 py-0 text-[11px] font-mono ink-2 shrink-0"
-                                title="Automatically discovered from running containers"
+                                title={privacy.redactText(attentionBadge.title)}
+                                className={`rounded-full px-1.5 py-0 text-[10.5px] font-medium shrink-0 ${attentionBadge.className}`}
                               >
-                                auto
-                              </span>
-                            )}
-                            {status.state === 'basic' && (
-                              <span
-                                className="surface-chip rounded-full px-1.5 py-0 text-[11px] font-mono ink-3 shrink-0"
-                                title="HTTP healthy · Optional telemetry API key not set"
-                              >
-                                No API
-                              </span>
-                            )}
-                            {hasUpdate && (
-                              <span className="pill-warn rounded-full border px-1.5 py-0 text-[11px] font-mono shrink-0">
-                                upd
+                                {attentionBadge.label}
                               </span>
                             )}
                             <ArrowUpRight className="w-3.5 h-3.5 ink-3 opacity-0 -translate-x-0.5 group-hover:opacity-100 group-hover:translate-x-0 transition shrink-0" />
                           </div>
 
                           <p className="truncate text-xs ink-2 leading-snug">
-                            {privacy.redactText(
-                              status.state === 'unreachable' || status.state === 'offline'
-                                ? status.reason
-                                : subtitle,
-                            )}
+                            {privacy.redactText(status.summary)}
                           </p>
 
                           <div className="flex items-center gap-1.5 font-mono text-[11px] ink-3 pt-0.5">
                             <span className="truncate">{privacy.redactHostName(app.serverId, app.serverId)}</span>
-                            {status.state === 'degraded' && (
-                              <span className="text-amber-300/90 truncate">· {status.label.toLowerCase()}</span>
-                            )}
-                            {(health?.probeSource === 'docker-fallback' || health?.probeSource === 'docker') && (
-                              <span
-                                title={privacy.redactText(status.reason)}
-                                className="surface-chip rounded-full px-1.5 py-0 text-[10px] ink-2 shrink-0"
-                              >
-                                via Docker
-                              </span>
-                            )}
-                            {health?.latencyMs !== undefined && health.reachable && health.probeSource !== 'docker-fallback' && health.probeSource !== 'docker' && (
-                              <>
-                                <span>·</span>
-                                <span className="tabular-nums">{health.latencyMs}ms</span>
-                              </>
-                            )}
+                            {health?.latencyMs !== undefined &&
+                              health.reachable &&
+                              health.probeSource !== 'docker-fallback' &&
+                              health.probeSource !== 'docker' && (
+                                <>
+                                  <span>·</span>
+                                  <span className="tabular-nums">{health.latencyMs}ms</span>
+                                </>
+                              )}
                           </div>
                         </div>
                       </a>
 
                       {/* Side Card Details & Logs Trigger */}
-                      <div className="flex flex-col items-end justify-center gap-1 shrink-0">
+                      <div className="flex flex-col items-end justify-center gap-1 shrink-0 opacity-75 sm:opacity-60 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
                         <button
                           type="button"
                           onClick={() => setInspectApp(app)}
@@ -570,6 +577,10 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
           ? containerByKey.get(`${app.serverId}:${app.containerName}`)
           : undefined;
         const status = getServiceHealthPresentation(app, health, insight, linked, hosts[app.serverId]?.online);
+        const mappedSecretKey = getSecretKeyForInsightType(app.insightConfig?.type);
+        const showConfigureSecretCta = Boolean(
+          onConfigureSecret && mappedSecretKey && isInsightAuthAttention(insight),
+        );
 
         return (
           <DetailSideCard
@@ -614,11 +625,26 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
               <div className="surface-chip rounded-xl p-3.5 space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="ink-3">Health</span>
-                  <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-medium ${status.badgeClass}`}>
-                    <span className={`h-2 w-2 rounded-full ${status.dotClass}`} />
-                    {status.label}
-                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {app.autoDiscovered && (
+                      <span className="surface-chip rounded-full px-2 py-0.5 text-[11px] font-mono ink-2">
+                        Auto-discovered
+                      </span>
+                    )}
+                    <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-medium ${status.badgeClass}`}>
+                      <span className={`h-2 w-2 rounded-full ${status.dotClass}`} />
+                      {status.label}
+                    </span>
+                  </div>
                 </div>
+                {health?.probeSource && (
+                  <div className="flex justify-between gap-2">
+                    <span className="ink-3">Probe Source</span>
+                    <span className="font-mono ink-1 text-right">
+                      {PROBE_SOURCE_LABELS[health.probeSource]}
+                    </span>
+                  </div>
+                )}
                 <div className="flex justify-between gap-2">
                   <span className="ink-3">Reason</span>
                   <span className="font-mono ink-1 text-right">{privacy.redactText(status.reason)}</span>
@@ -634,6 +660,30 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
                   <p className="break-all font-mono ink-1">{privacy.redactUrl(app.url)}</p>
                 </div>
               </div>
+
+              {showConfigureSecretCta && (
+                <div className="pill-warn rounded-xl border px-3.5 py-2.5 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-xs font-medium">
+                      {insight?.status === 'auth-needed'
+                        ? 'Telemetry API key not configured'
+                        : 'Telemetry credentials rejected'}
+                    </p>
+                    <p className="text-[11px] opacity-80 truncate font-mono">{mappedSecretKey}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInspectApp(null);
+                      onConfigureSecret!(app.insightConfig!.type);
+                    }}
+                    className="liquid-pill inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium shrink-0 cursor-pointer"
+                  >
+                    <KeyRound className="w-3.5 h-3.5" />
+                    Configure API Key →
+                  </button>
+                </div>
+              )}
 
               {insight && insight.metrics.length > 0 && (
                 <div className="grid grid-cols-2 gap-2.5">
@@ -664,6 +714,14 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
                       {linked.cpuPercent ?? '—'}% · {formatMemoryMb(linked.memoryUsedMb)}
                     </span>
                   </div>
+                  {linked.imageUpdate?.status === 'update-available' && (
+                    <div className="flex justify-between gap-2">
+                      <span className="ink-3">Image Update</span>
+                      <span className="pill-warn rounded-full border px-2 py-0.5 font-mono text-[11px]">
+                        {formatImageUpdateLabel(linked.imageUpdate)}
+                      </span>
+                    </div>
+                  )}
                   {app.autoDiscovered && (
                     <button
                       type="button"

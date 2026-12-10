@@ -9,8 +9,7 @@ import {
 import type { HostTelemetry, SanitizedServerConfig } from '../../../shared/types';
 import { AnimeMascot } from './AnimeMascots';
 import { ACCENT_STYLES, AppIcon } from './AppIcon';
-import { DetailSideCard } from './DetailSideCard';
-import { normalizeDisplayMountPath } from '../utils/format';
+import { HostDetailDrawer } from './HostDetailDrawer';
 import { copyToClipboard } from '../utils/clipboard';
 import { usePrivacy } from '../utils/privacy';
 
@@ -188,7 +187,7 @@ export const ServerCard: React.FC<ServerCardProps> = ({
   if (worstDisk && worstDisk.health !== 'healthy') {
     metaItems.push({
       text: `${worstDisk.usedPercent}% disk`,
-      toneClass: worstDisk.health === 'critical' ? 'text-rose-300 font-medium' : 'text-amber-300 font-medium',
+      toneClass: worstDisk.health === 'critical' ? 'text-rose-400 font-medium' : 'text-amber-400 font-medium',
     });
   }
 
@@ -197,7 +196,7 @@ export const ServerCard: React.FC<ServerCardProps> = ({
       <article
         onClick={() => setDetailsOpen(true)}
         className={`liquid-glass rounded-2xl ${
-          compact ? 'p-4' : 'p-5'
+          compact ? 'p-4' : 'p-4 sm:p-5'
         } flex flex-col justify-between transition-all duration-200 hover:-translate-y-0.5 hover:border-white/20 cursor-pointer`}
       >
         <div>
@@ -301,11 +300,11 @@ export const ServerCard: React.FC<ServerCardProps> = ({
             </div>
           </div>
 
-          {telemetry?.error && (
+          {telemetry?.error && (!online || probeUnavailable) && (
             <div
               title={privacy.redactText(telemetry.error)}
               className={`mt-2.5 truncate rounded-xl border px-2.5 py-1.5 text-xs ${
-                online ? 'pill-warn' : 'pill-err'
+                online || tailnetUp ? 'pill-warn' : 'pill-err'
               }`}
             >
               {privacy.redactText(telemetry.error)}
@@ -313,7 +312,7 @@ export const ServerCard: React.FC<ServerCardProps> = ({
           )}
         </div>
 
-        {/* Quiet Ghost Footer Actions */}
+        {/* Unified Ghost Footer Actions */}
         <div
           onClick={(e) => e.stopPropagation()}
           className="mt-3 flex flex-wrap items-center gap-1 pt-2.5 border-t border-white/[0.06]"
@@ -344,7 +343,7 @@ export const ServerCard: React.FC<ServerCardProps> = ({
               title={`Open ${
                 server.externalLinks.consoleLabel || (server.externalLinks.casaosUrl ? 'CasaOS' : 'Console')
               } on ${displayName}`}
-              className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium text-[#9dc3f2] hover:bg-white/[0.06] transition"
+              className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium ink-2 hover:bg-white/[0.06] hover:ink-1 transition"
             >
               <AppIcon name={server.externalLinks.consoleIcon || 'layout-grid'} className="w-3.5 h-3.5" />
               {server.externalLinks.consoleLabel || (server.externalLinks.casaosUrl ? 'CasaOS' : 'Console')}
@@ -354,130 +353,24 @@ export const ServerCard: React.FC<ServerCardProps> = ({
             type="button"
             onClick={() => setDetailsOpen(true)}
             title="Inspect full host telemetry, swap & disks"
-            className="ml-auto inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium ink-3 hover:ink-1 hover:bg-white/[0.06] transition cursor-pointer"
+            className="ml-auto inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium ink-2 hover:ink-1 hover:bg-white/[0.06] transition cursor-pointer"
           >
             Inspect <ArrowUpRight className="w-3.5 h-3.5" />
           </button>
         </div>
       </article>
 
-      <DetailSideCard
+      <HostDetailDrawer
         open={detailsOpen}
+        server={server}
+        telemetry={telemetry}
+        readOnly={readOnly}
+        hostFsPrefix={hostFsPrefix}
         onClose={() => setDetailsOpen(false)}
-        title={displayName}
-        subtitle={`${server.role} · ${server.os} (${server.arch})`}
-        footer={
-          <>
-            {!readOnly && server.sshEnabled && (
-              <button
-                type="button"
-                onClick={() => {
-                  setDetailsOpen(false);
-                  onOpenTerminal(server);
-                }}
-                className="liquid-pill inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium cursor-pointer"
-              >
-                <Terminal className="w-3.5 h-3.5" /> Open SSH
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => {
-                setDetailsOpen(false);
-                onBrowseFiles(server);
-              }}
-              className="surface-chip inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium ink-1 cursor-pointer"
-            >
-              <FolderOpen className="w-3.5 h-3.5" /> Browse Files
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setDetailsOpen(false);
-                onInspectDisks(server.id);
-              }}
-              className="ml-auto surface-chip inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium ink-1 cursor-pointer"
-            >
-              Disks & Stack <ArrowUpRight className="w-3.5 h-3.5" />
-            </button>
-          </>
-        }
-      >
-        <div className="liquid-glass-subtle rounded-2xl divide-y divide-white/[0.06] text-xs overflow-hidden">
-          <div className="flex items-center justify-between gap-2 px-4 py-2.5">
-            <span className="ink-3">Status & Uptime</span>
-            <span className="font-mono font-medium ink-1">
-              {online ? 'Online' : tailnetUp ? 'Tailnet Up' : 'Offline'} · {telemetry?.uptime || server.os}
-            </span>
-          </div>
-          <div className="flex items-center justify-between gap-2 px-4 py-2.5">
-            <span className="ink-3">CPU & Load</span>
-            <span className="font-mono font-medium ink-1 text-right">
-              {telemetry ? `${telemetry.cpuPercent}%` : '—'} · {server.specs.cores} cores
-              {telemetry?.loadAvg ? ` (${telemetry.loadAvg.map((v) => v.toFixed(2)).join(' ')})` : ''}
-            </span>
-          </div>
-          <div className="flex items-center justify-between gap-2 px-4 py-2.5">
-            <span className="ink-3">Memory & Swap</span>
-            <span className="font-mono font-medium ink-1 text-right">
-              {telemetry ? `${telemetry.memoryUsedGb} / ${telemetry.memoryTotalGb} GiB` : `${server.specs.memoryGb} GiB`}
-              {telemetry?.swapTotalGb ? ` · Swap ${telemetry.swapUsedGb ?? 0}/${telemetry.swapTotalGb}G` : ''}
-            </span>
-          </div>
-          <div className="flex items-center justify-between gap-2 px-4 py-2.5">
-            <span className="ink-3">Thermal & Power</span>
-            <span className="font-mono font-medium ink-1 text-right">
-              {telemetry?.temperatureC !== undefined ? `${telemetry.temperatureC}°C` : 'n/a'}
-              {telemetry?.batteryPercent !== undefined
-                ? ` · ${telemetry.batteryPercent}% (${telemetry.batteryStatus || 'Batt'})`
-                : ' · AC'}
-            </span>
-          </div>
-          <div className="flex items-center justify-between gap-2 px-4 py-2.5">
-            <span className="ink-3">Tailscale Mesh</span>
-            <span className="font-mono font-medium ink-1 text-right">
-              {displayIp}
-              {telemetry?.tailnetEndpoint ? ` · ${privacy.redactText(telemetry.tailnetEndpoint)}` : ''}
-            </span>
-          </div>
-          <div className="flex items-center justify-between gap-2 px-4 py-2.5">
-            <span className="ink-3">Processor</span>
-            <span className="font-mono ink-2 text-right">{server.specs.cpuModel}</span>
-          </div>
-        </div>
-
-        {telemetry?.error && !online && (
-          <div className={`rounded-xl border p-3 text-xs font-mono ${tailnetUp ? 'pill-warn' : 'pill-err'}`}>
-            {privacy.redactText(telemetry.error)}
-          </div>
-        )}
-
-        {(telemetry?.disks || []).length > 0 && (
-          <section className="space-y-2">
-            <h3 className="text-xs font-medium ink-3 px-0.5">
-              Mounted Storage ({telemetry!.disks!.length})
-            </h3>
-            <div className="liquid-glass-subtle rounded-2xl divide-y divide-white/[0.06] overflow-hidden">
-              {telemetry!.disks!.map((d) => (
-                <div key={d.mountpoint} className="px-4 py-2.5 space-y-1 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono font-semibold ink-1">
-                      {privacy.redactPath(normalizeDisplayMountPath(d.mountpoint, hostFsPrefix))}
-                    </span>
-                    <span className="font-mono ink-2 tabular-nums">
-                      {d.usedGb}/{d.totalGb} GB ({d.usedPercent}%)
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between gap-2 ink-3">
-                    <span className="truncate font-mono">{privacy.redactText(d.filesystem)}</span>
-                    <span>{d.smartStatus || (d.isNetworkMount ? 'NFS' : d.health)}</span>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </section>
-        )}
-      </DetailSideCard>
+        onOpenTerminal={onOpenTerminal}
+        onBrowseFiles={onBrowseFiles}
+        onInspectDisks={onInspectDisks}
+      />
     </>
   );
 };

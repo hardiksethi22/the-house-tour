@@ -1,7 +1,22 @@
 import { describe, expect, it } from 'vitest';
+import type {
+  AppConfig,
+  AppHealthStatus,
+  AppInsight,
+  ContainerInfo,
+  HostTelemetry,
+  SanitizedServerConfig,
+} from '../shared/types.js';
 import { ALLOWED_SECRET_KEYS } from '../server/secrets.js';
 import { resolveContainerNetworkMode } from '../client/src/components/ContainerDetailDrawer.js';
 import { WORKSPACE_NAV_GROUPS, WORKSPACE_NAV_ITEMS } from '../client/src/components/LeftNavRail.js';
+import { buildClusterAttentionItems } from '../client/src/components/OverviewInsights.js';
+import { getServiceHealthPresentation, isInsightAuthAttention } from '../client/src/utils/health.js';
+import {
+  buildStaticDemoAuditLatest,
+  buildStaticDemoOverview,
+  STATIC_DEMO_CONFIG,
+} from '../client/src/utils/staticDemo.js';
 import {
   INTEGRATION_SECRET_GROUPS,
   getIntegrationSecretMeta,
@@ -145,5 +160,411 @@ describe('Integration Secrets Metadata Helpers', () => {
     expect(inactiveIds).not.toContain('immich');
     expect(inactiveIds).not.toContain('wud');
     expect(inactiveIds).not.toContain('tailscale');
+  });
+});
+
+describe('Service Health Presentation & Cluster Attention Triage', () => {
+  const sampleApp: AppConfig = {
+    id: 'radarr',
+    name: 'Radarr',
+    description: 'Automated movie collection',
+    category: 'media',
+    serverId: 'home-node',
+    containerName: 'radarr',
+    url: 'http://100.64.0.20:7878',
+    icon: 'film',
+    accent: 'amber',
+    insightConfig: { type: 'radarr' },
+  };
+
+  const sampleContainer: ContainerInfo = {
+    id: 'home-node-radarr',
+    name: 'radarr',
+    serverId: 'home-node',
+    image: 'lscr.io/linuxserver/radarr:latest',
+    state: 'running',
+    status: 'Up 8 days (healthy)',
+    health: 'healthy',
+    ports: ['7878/tcp'],
+    networks: ['media_default'],
+    mounts: [],
+    cpuPercent: 0.4,
+    memoryUsedMb: 209,
+    memoryLimitMb: 4096,
+  };
+
+  it('returns calm non-timeout summary for docker-fallback while preserving reason for detail drawer', () => {
+    const now = '2026-12-10T18:00:00.000Z';
+    const dockerFallbackHealth: AppHealthStatus = {
+      appId: 'radarr',
+      state: 'healthy',
+      reachable: true,
+      probeSource: 'docker-fallback',
+      reason: 'via Docker · HTTP blocked by ACL',
+      checkedAt: now,
+    };
+    const timeoutInsight: AppInsight = {
+      appId: 'radarr',
+      status: 'degraded',
+      summary: 'Awaiting telemetry (Timeout (1.9s))',
+      metrics: [
+        { label: 'CPU', value: '0.4%' },
+        { label: 'RAM', value: '209 MiB' },
+      ],
+      updatedAt: now,
+    };
+
+    const pres = getServiceHealthPresentation(
+      sampleApp,
+      dockerFallbackHealth,
+      timeoutInsight,
+      sampleContainer,
+      true,
+    );
+
+    expect(pres.state).toBe('healthy');
+    expect(pres.label).toBe('Healthy');
+    expect(pres.reason).toBe('via Docker · HTTP blocked by ACL');
+    expect(pres.summary).toBe('Automated movie collection');
+    expect(pres.summary).not.toContain('Timeout');
+    expect(pres.summary).not.toContain('Awaiting telemetry');
+
+    const minimalDockerFallback = getServiceHealthPresentation(
+      { ...sampleApp, description: '' },
+      {
+        appId: 'radarr',
+        reachable: true,
+        probeSource: 'docker-fallback',
+        checkedAt: now,
+      } as AppHealthStatus,
+      timeoutInsight,
+      sampleContainer,
+      true,
+    );
+    expect(minimalDockerFallback.state).toBe('healthy');
+    expect(minimalDockerFallback.summary).toBe('Up 8 days (healthy)');
+    expect(minimalDockerFallback.summary).not.toContain('Timeout');
+    expect(minimalDockerFallback.reason).not.toContain('Timeout');
+
+    const basicNoKey = getServiceHealthPresentation(
+      sampleApp,
+      {
+        appId: 'radarr',
+        state: 'basic',
+        reachable: true,
+        statusCode: 200,
+        reason: 'Set RADARR_API_KEY in .env for inner telemetry',
+        checkedAt: now,
+      },
+      {
+        appId: 'radarr',
+        status: 'auth-needed',
+        summary: 'Set RADARR_API_KEY in .env for inner telemetry',
+        metrics: [],
+        updatedAt: now,
+      },
+      sampleContainer,
+      true,
+    );
+    expect(basicNoKey.state).toBe('basic');
+    expect(basicNoKey.summary).toBe('Automated movie collection');
+    expect(basicNoKey.summary).not.toContain('.env');
+    expect(basicNoKey.reason).toContain('RADARR_API_KEY');
+
+    const okMetrics = getServiceHealthPresentation(
+      sampleApp,
+      {
+        appId: 'radarr',
+        state: 'healthy',
+        reachable: true,
+        statusCode: 200,
+        checkedAt: now,
+      },
+      {
+        appId: 'radarr',
+        status: 'ok',
+        summary: '142/148 movies · 1 queued',
+        metrics: [
+          { label: 'Movies', value: '142/148' },
+          { label: 'Queue', value: '1' },
+        ],
+        updatedAt: now,
+      },
+    );
+    expect(okMetrics.summary).toBe('142/148 movies · 1 queue');
+  });
+
+  it('buildClusterAttentionItems returns empty when healthy and aggregates triage items in priority order', () => {
+    const servers: SanitizedServerConfig[] = [
+      {
+        id: 'cloud',
+        name: 'edge-proxy-01',
+        hostname: 'edge-proxy',
+        role: 'Edge',
+        mascot: 'cloud-chan',
+        accent: 'sky',
+        os: 'Ubuntu 24.04',
+        arch: 'x86_64',
+        tailscaleIp: '100.64.0.10',
+        specs: { cores: 4, cpuModel: 'EPYC', memoryGb: 8 },
+        metricsMode: 'local-linux',
+        sshEnabled: true,
+        dockerEnabled: true,
+        dockerMode: 'socket',
+      },
+      {
+        id: 'home',
+        name: 'core-server-01',
+        hostname: 'lab-core',
+        role: 'Media',
+        mascot: 'home-kun',
+        accent: 'peach',
+        os: 'Debian 12',
+        arch: 'x86_64',
+        tailscaleIp: '100.64.0.20',
+        specs: { cores: 8, cpuModel: 'Core i5', memoryGb: 32 },
+        metricsMode: 'ssh-linux',
+        sshEnabled: true,
+        dockerEnabled: true,
+        dockerMode: 'tcp',
+      },
+    ];
+
+    const healthyHosts: Record<string, HostTelemetry> = {
+      cloud: {
+        serverId: 'cloud',
+        online: true,
+        source: 'live',
+        lastUpdated: '2026-12-10T18:00:00Z',
+        uptime: 'up 5d',
+        cpuPercent: 12,
+        memoryUsedGb: 3,
+        memoryTotalGb: 8,
+        memoryPercent: 38,
+        disks: [
+          {
+            filesystem: '/dev/sda1',
+            mountpoint: '/',
+            usedGb: 30,
+            totalGb: 100,
+            usedPercent: 30,
+            health: 'healthy',
+          },
+        ],
+        containersRunning: 1,
+        containersTotal: 1,
+      },
+      home: {
+        serverId: 'home',
+        online: true,
+        source: 'live',
+        lastUpdated: '2026-12-10T18:00:00Z',
+        uptime: 'up 10d',
+        cpuPercent: 20,
+        memoryUsedGb: 10,
+        memoryTotalGb: 32,
+        memoryPercent: 31,
+        disks: [
+          {
+            filesystem: '/dev/nvme0n1',
+            mountpoint: '/',
+            usedGb: 200,
+            totalGb: 1000,
+            usedPercent: 20,
+            health: 'healthy',
+          },
+        ],
+        containersRunning: 1,
+        containersTotal: 1,
+      },
+    };
+
+    const healthyContainers: ContainerInfo[] = [
+      {
+        ...sampleContainer,
+        serverId: 'cloud',
+        imageUpdate: {
+          status: 'up-to-date',
+          currentTag: 'latest',
+          source: 'registry',
+          checkedAt: '2026-12-10T18:00:00Z',
+        },
+      },
+    ];
+
+    const healthyApps: AppConfig[] = [
+      sampleApp,
+      {
+        ...sampleApp,
+        id: 'beszel',
+        name: 'Beszel',
+        serverId: 'cloud',
+        insightConfig: { type: 'beszel' },
+      },
+    ];
+
+    const healthyAppHealth: Record<string, AppHealthStatus> = {
+      radarr: {
+        appId: 'radarr',
+        state: 'healthy',
+        reachable: true,
+        checkedAt: '2026-12-10T18:00:00Z',
+      },
+      beszel: {
+        appId: 'beszel',
+        state: 'basic',
+        reachable: true,
+        checkedAt: '2026-12-10T18:00:00Z',
+      },
+    };
+
+    expect(
+      buildClusterAttentionItems({
+        servers,
+        hosts: healthyHosts,
+        containers: healthyContainers,
+        apps: healthyApps,
+        appHealth: healthyAppHealth,
+        auditCriticalCount: 0,
+      }),
+    ).toEqual([]);
+
+    const items = buildClusterAttentionItems({
+      servers,
+      hosts: {
+        cloud: {
+          ...healthyHosts.cloud,
+          online: false,
+        },
+        home: {
+          ...healthyHosts.home,
+          disks: [
+            {
+              filesystem: '/dev/nvme0n1',
+              mountpoint: '/',
+              usedGb: 920,
+              totalGb: 1000,
+              usedPercent: 92,
+              health: 'warning',
+            },
+          ],
+        },
+      },
+      containers: [
+        {
+          ...sampleContainer,
+          serverId: 'home',
+          imageUpdate: {
+            status: 'update-available',
+            currentTag: '5.10.0',
+            latestTag: '5.11.0',
+            source: 'registry',
+            checkedAt: '2026-12-10T18:00:00Z',
+          },
+        },
+      ],
+      apps: healthyApps,
+      appHealth: {
+        radarr: {
+          appId: 'radarr',
+          state: 'unreachable',
+          reachable: false,
+          checkedAt: '2026-12-10T18:00:00Z',
+        },
+        beszel: {
+          appId: 'beszel',
+          state: 'degraded',
+          reachable: true,
+          checkedAt: '2026-12-10T18:00:00Z',
+        },
+      },
+      auditCriticalCount: 2,
+      redactHostName: (id) => `node-${id}`,
+    });
+
+    expect(items.map((item) => item.kind)).toEqual([
+      'offline-hosts',
+      'down-apps',
+      'audit-critical',
+      'disk-warnings',
+      'degraded-apps',
+      'container-updates',
+    ]);
+    expect(items[0]).toMatchObject({
+      kind: 'offline-hosts',
+      tone: 'critical',
+      count: 1,
+      target: 'servers',
+      serverId: 'cloud',
+      label: 'node-cloud offline',
+    });
+    expect(items[1]).toMatchObject({
+      kind: 'down-apps',
+      tone: 'critical',
+      count: 1,
+      target: 'services-drawer',
+    });
+    expect(items[2]).toMatchObject({
+      kind: 'audit-critical',
+      tone: 'critical',
+      count: 2,
+      target: 'audit',
+      label: '2 critical audit findings',
+    });
+    expect(items[3]).toMatchObject({
+      kind: 'disk-warnings',
+      tone: 'warning',
+      count: 1,
+      target: 'servers',
+      serverId: 'home',
+      label: 'Storage warning (node-home)',
+    });
+    expect(items[4]).toMatchObject({
+      kind: 'degraded-apps',
+      tone: 'warning',
+      count: 1,
+      target: 'services-drawer',
+    });
+    expect(items[5]).toMatchObject({
+      kind: 'container-updates',
+      tone: 'warning',
+      count: 1,
+      target: 'updates',
+      label: '1 container update ready',
+    });
+  });
+
+  it('isInsightAuthAttention gates API key CTA strictly on auth-needed or auth error summaries', () => {
+    const now = '2026-12-10T18:00:00.000Z';
+    expect(isInsightAuthAttention(undefined)).toBe(false);
+    expect(isInsightAuthAttention({ appId: 'immich', status: 'ok', summary: '100 photos', metrics: [], updatedAt: now })).toBe(false);
+    expect(isInsightAuthAttention({ appId: 'radarr', status: 'degraded', summary: 'Awaiting telemetry (Timeout (1.9s))', metrics: [], updatedAt: now })).toBe(false);
+    expect(isInsightAuthAttention({ appId: 'immich', status: 'auth-needed', summary: 'Set IMMICH_API_KEY in .env', metrics: [], updatedAt: now })).toBe(true);
+    expect(isInsightAuthAttention({ appId: 'beszel', status: 'degraded', summary: 'Waiting for Beszel API auth', metrics: [], updatedAt: now })).toBe(true);
+    expect(isInsightAuthAttention({ appId: 'wud', status: 'degraded', summary: 'WUD auth error (HTTP 401)', metrics: [], updatedAt: now })).toBe(true);
+    expect(isInsightAuthAttention({ appId: 'qbit', status: 'degraded', summary: 'qBittorrent auth error (invalid credentials)', metrics: [], updatedAt: now })).toBe(true);
+    expect(getSecretKeyForInsightType('nextcloud')).toBeUndefined();
+    expect(getSecretKeyForInsightType('beszel')).toBe('BESZEL_EMAIL');
+  });
+
+  it('staticDemo fixtures surface pending container updates and critical audit findings for Cluster Attention', () => {
+    const overview = buildStaticDemoOverview(STATIC_DEMO_CONFIG);
+    const auditLatest = buildStaticDemoAuditLatest(STATIC_DEMO_CONFIG);
+    const items = buildClusterAttentionItems({
+      servers: STATIC_DEMO_CONFIG.servers,
+      hosts: overview.hosts,
+      containers: overview.containers,
+      apps: [...STATIC_DEMO_CONFIG.apps, ...(overview.discoveredApps || [])],
+      appHealth: overview.appHealth,
+      auditCriticalCount: auditLatest.counts.crit,
+    });
+
+    expect(
+      overview.containers.filter((c) => c.imageUpdate?.status === 'update-available').length,
+    ).toBeGreaterThanOrEqual(1);
+    expect(auditLatest.counts.crit).toBeGreaterThanOrEqual(1);
+    expect(items.some((i) => i.kind === 'audit-critical')).toBe(true);
+    expect(items.some((i) => i.kind === 'degraded-apps')).toBe(true);
+    expect(items.some((i) => i.kind === 'container-updates')).toBe(true);
   });
 });

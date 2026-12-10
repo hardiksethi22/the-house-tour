@@ -12,6 +12,51 @@ export interface ServiceHealthPresentation {
   dotClass: string;
   badgeClass: string;
   reason: string;
+  summary: string;
+}
+
+const AUTH_ERROR_RE =
+  /auth error|auth failed|invalid credentials|http 401|http 403|beszel auth|api auth|\b401\b|\b403\b/i;
+
+/**
+ * Returns true when an app's telemetry insight signals missing or rejected credentials.
+ */
+export function isInsightAuthAttention(insight?: AppInsight): boolean {
+  if (!insight) return false;
+  if (insight.status === 'auth-needed') return true;
+  return insight.status === 'degraded' && AUTH_ERROR_RE.test(insight.summary);
+}
+
+function resolveCardSummary(
+  app: AppConfig,
+  state: ServiceHealthState,
+  reason: string,
+  isDockerProbe: boolean,
+  insight?: AppInsight,
+  linkedContainer?: ContainerInfo,
+): string {
+  if (state === 'unreachable' || state === 'offline') {
+    return reason || app.description || 'Service unavailable';
+  }
+  if (insight?.status === 'ok') {
+    if (insight.metrics && insight.metrics.length > 0) {
+      return insight.metrics
+        .slice(0, 2)
+        .map((m) => `${m.value} ${m.label.toLowerCase()}`)
+        .join(' · ');
+    }
+    return insight.summary || app.description || reason;
+  }
+  if (isDockerProbe) {
+    return app.description || linkedContainer?.status || 'Running via Docker';
+  }
+  if (state === 'basic') {
+    return app.description || linkedContainer?.status || 'Service reachable';
+  }
+  if (state === 'degraded') {
+    return insight?.summary || reason || app.description || 'Awaiting telemetry';
+  }
+  return app.description || insight?.summary || linkedContainer?.status || reason;
 }
 
 export function getServiceHealthPresentation(
@@ -21,6 +66,8 @@ export function getServiceHealthPresentation(
   linkedContainer?: ContainerInfo,
   hostOnline?: boolean,
 ): ServiceHealthPresentation {
+  const isDockerProbe =
+    health?.probeSource === 'docker-fallback' || health?.probeSource === 'docker';
   let state: ServiceHealthState;
   let reason = health?.reason || '';
 
@@ -33,7 +80,10 @@ export function getServiceHealthPresentation(
     state = 'unreachable';
     reason = reason || 'Endpoint unreachable';
   } else if (health?.reachable === true) {
-    if (insight?.status === 'auth-needed') {
+    if (isDockerProbe) {
+      state = 'healthy';
+      reason = reason || 'Healthy via Docker';
+    } else if (insight?.status === 'auth-needed') {
       state = 'basic';
       reason = reason || insight.summary || 'Reachable · No API key';
     } else if (
@@ -54,47 +104,52 @@ export function getServiceHealthPresentation(
     reason = 'Awaiting probe';
   }
 
+  let resolvedReason: string;
+  let label: string;
+  let dotClass: string;
+  let badgeClass: string;
+
   switch (state) {
     case 'healthy':
-      return {
-        state,
-        label: 'Healthy',
-        dotClass: 'bg-emerald-400',
-        badgeClass: 'pill-ok',
-        reason: reason || 'Reachable · Telemetry OK',
-      };
+      label = 'Healthy';
+      dotClass = 'bg-emerald-400';
+      badgeClass = 'pill-ok';
+      resolvedReason = reason || (isDockerProbe ? 'Healthy via Docker' : 'Reachable · Telemetry OK');
+      break;
     case 'basic':
-      return {
-        state,
-        label: 'No API',
-        dotClass: 'bg-emerald-400',
-        badgeClass: 'surface-chip ink-2',
-        reason: reason || insight?.summary || 'HTTP reachable · Optional API key unset',
-      };
+      label = 'No API';
+      dotClass = 'bg-emerald-400';
+      badgeClass = 'surface-chip ink-2';
+      resolvedReason = reason || insight?.summary || 'HTTP reachable · Optional API key unset';
+      break;
     case 'degraded':
-      return {
-        state,
-        label: 'Degraded',
-        dotClass: 'bg-amber-400 animate-pulse',
-        badgeClass: 'pill-warn',
-        reason: reason || insight?.summary || 'Reachable · Telemetry error',
-      };
+      label = 'Degraded';
+      dotClass = 'bg-amber-400 animate-pulse';
+      badgeClass = 'pill-warn';
+      resolvedReason = reason || insight?.summary || 'Reachable · Telemetry error';
+      break;
     case 'unreachable':
-      return {
-        state,
-        label: 'Unreachable',
-        dotClass: 'bg-rose-500',
-        badgeClass: 'pill-err',
-        reason: reason || 'Connection failed',
-      };
+      label = 'Unreachable';
+      dotClass = 'bg-rose-500';
+      badgeClass = 'pill-err';
+      resolvedReason = reason || 'Connection failed';
+      break;
     case 'offline':
     default:
-      return {
-        state: 'offline',
-        label: 'Offline',
-        dotClass: 'bg-zinc-500',
-        badgeClass: 'surface-chip ink-3',
-        reason: reason || 'Host offline',
-      };
+      state = 'offline';
+      label = 'Offline';
+      dotClass = 'bg-zinc-500';
+      badgeClass = 'surface-chip ink-3';
+      resolvedReason = reason || 'Host offline';
+      break;
   }
+
+  return {
+    state,
+    label,
+    dotClass,
+    badgeClass,
+    reason: resolvedReason,
+    summary: resolveCardSummary(app, state, resolvedReason, isDockerProbe, insight, linkedContainer),
+  };
 }

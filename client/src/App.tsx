@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Activity,
   Command,
   Eye,
   EyeOff,
@@ -47,6 +46,7 @@ import {
 } from './components/tailmesh/TailmeshView';
 import { WorkspaceDrawer, type DrawerTab } from './components/WorkspaceDrawer';
 import { ClipboardToastHost } from './components/ClipboardToastHost';
+import { getSecretKeyForInsightType } from './utils/integrations';
 import { PrivacyProvider, usePrivacy } from './utils/privacy';
 import { buildStaticDemoAuditLatest, buildStaticDemoOverview, STATIC_DEMO_CONFIG } from './utils/staticDemo';
 
@@ -450,8 +450,6 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     });
   }, [overview?.discoveredApps, config.apps, containers, config.servers]);
   const combinedApps = useMemo(() => [...config.apps, ...discoveredApps], [config.apps, discoveredApps]);
-  const onlineHostsCount = config.servers.filter((s) => hosts[s.id]?.online).length;
-  const runningContainersCount = containers.filter((c) => c.state === 'running').length;
   const upgradesCount = containers.filter((c) => c.imageUpdate?.status === 'update-available').length;
 
   const serverGridCols =
@@ -460,7 +458,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       : config.servers.length === 2 || config.servers.length === 4
         ? 'grid-cols-1 @lg:grid-cols-2'
         : config.servers.length === 3
-          ? 'grid-cols-1 sm:grid-cols-2 xl:grid-cols-3'
+          ? 'grid-cols-1 @[720px]:grid-cols-3'
           : 'grid-cols-1 @lg:grid-cols-2 @[820px]:grid-cols-3';
 
   const isDrawerHostedActive =
@@ -660,6 +658,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                   apps={combinedApps}
                   appHealth={appHealth}
                   tailscalePeers={overview?.tailscalePeers}
+                  auditCriticalCount={auditCriticalCount}
                   onNavigateServers={(serverId) => {
                     setServersHostFilter(serverId ?? null);
                     setServersSectionTab('nodes');
@@ -670,6 +669,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                     navigate('servers');
                   }}
                   onNavigateApps={() => navigate('apps')}
+                  onNavigateAudit={() => navigate('audit')}
                   onOpenTailmesh={() => navigate('tailmesh')}
                 />
 
@@ -694,42 +694,6 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                         }}
                       />
                     ))}
-
-                    {config.servers.length === 3 && (
-                      <button
-                        type="button"
-                        onClick={() => navigate('flows')}
-                        className="hidden sm:flex xl:hidden liquid-glass rounded-3xl p-4 sm:p-5 flex-col justify-between text-left hover:border-white/20 transition cursor-pointer"
-                      >
-                        <div className="space-y-2">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wider ink-3">
-                              <Activity className="w-3.5 h-3.5 text-[#7ac4a5]" />
-                              Mesh Pulse
-                            </span>
-                            <span
-                              title="Tailnet peers online (including self)"
-                              className="pill-ok rounded-full border px-2 py-0.5 text-[11px] font-mono"
-                            >
-                              {(overview?.tailscalePeers || []).filter((p) => p.online).length}/
-                              {(overview?.tailscalePeers || []).length > 0
-                                ? (overview?.tailscalePeers || []).length
-                                : config.servers.length}{' '}
-                              peers
-                            </span>
-                          </div>
-                          <h3 className="text-sm font-semibold ink-1">Tailnet Mesh & Flows</h3>
-                          <p className="text-xs ink-2 leading-relaxed">
-                            {onlineHostsCount}/{config.servers.length} servers reporting live telemetry ·{' '}
-                            {runningContainersCount}/{containers.length} running containers across cluster.
-                          </p>
-                        </div>
-                        <div className="pt-3 border-t border-white/10 flex items-center justify-between text-xs ink-2">
-                          <span>Inspect live topology</span>
-                          <span className="font-mono ink-1">{config.flows.length} flows →</span>
-                        </div>
-                      </button>
-                    )}
                   </div>
                 </section>
 
@@ -761,6 +725,9 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 onSelectHostFilter={setAppsHostFilter}
                 onSearchChange={setSearchQuery}
                 onOpenLogs={openLogs}
+                onConfigureSecret={(insightType) =>
+                  openSettings('integrations', getSecretKeyForInsightType(insightType) ?? null)
+                }
               />
             )}
 

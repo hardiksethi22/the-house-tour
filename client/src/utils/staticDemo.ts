@@ -285,11 +285,28 @@ export function buildStaticDemoOverview(cfg: SanitizedHomelabConfig): OverviewPa
       cfg.apps
         .filter((a: AppConfig) => a.serverId === srv.id && a.containerName)
         .forEach((a: AppConfig, cIdx: number) => {
+          const isImmich = a.containerName === 'immich-server';
           containers.push({
             id: `${srv.id}-${a.containerName}`,
             name: a.containerName!,
             serverId: srv.id,
-            image: `ghcr.io/example/${a.id}:latest`,
+            image: isImmich
+              ? 'ghcr.io/immich-app/immich-server:v1.124.2'
+              : `ghcr.io/example/${a.id}:latest`,
+            imageUpdate: isImmich
+              ? {
+                  status: 'update-available',
+                  currentTag: 'v1.124.2',
+                  latestTag: 'v1.125.0',
+                  source: 'demo',
+                  checkedAt: now,
+                }
+              : {
+                  status: 'up-to-date',
+                  currentTag: 'latest',
+                  source: 'demo',
+                  checkedAt: now,
+                },
             state: 'running',
             status: 'Up 8 days (healthy)',
             health: 'healthy',
@@ -313,6 +330,12 @@ export function buildStaticDemoOverview(cfg: SanitizedHomelabConfig): OverviewPa
         name: 'the-house-tour',
         serverId: cfg.servers[0].id,
         image: 'ghcr.io/demo-org/the-house-tour:latest',
+        imageUpdate: {
+          status: 'up-to-date',
+          currentTag: 'latest',
+          source: 'demo',
+          checkedAt: now,
+        },
         state: 'running',
         status: 'Up 8 days (healthy)',
         health: 'healthy',
@@ -328,7 +351,14 @@ export function buildStaticDemoOverview(cfg: SanitizedHomelabConfig): OverviewPa
         id: `${cfg.servers[0].id}-adguardhome`,
         name: 'adguardhome',
         serverId: cfg.servers[0].id,
-        image: 'adguard/adguardhome:latest',
+        image: 'adguard/adguardhome:v0.107.55',
+        imageUpdate: {
+          status: 'update-available',
+          currentTag: 'v0.107.55',
+          latestTag: 'v0.107.56',
+          source: 'demo',
+          checkedAt: now,
+        },
         state: 'running',
         status: 'Up 8 days (healthy)',
         health: 'healthy',
@@ -845,6 +875,23 @@ export function buildStaticDemoAuditLatest(
       checkedAt: now,
     },
     {
+      id: `${home.id}:firewall:ipv6-unfiltered`,
+      nodeId: home.id,
+      nodeLabel: home.name,
+      category: 'firewall',
+      layer: 'home-lan',
+      severity: 'crit',
+      title: 'UFW IPv6 filtering disabled (IPV6=no)',
+      summary: 'Host holds a global IPv6 address while UFW IPv6 rules are disabled.',
+      evidence: 'eth0 inet6 2001:db8:8001::20/128 scope global · /etc/default/ufw: IPV6=no',
+      remediation: {
+        explanation: 'Enable IPV6=yes in /etc/default/ufw and reload UFW so IPv6 ingress is filtered.',
+        commands: ['sudo sed -i "s/^IPV6=no/IPV6=yes/" /etc/default/ufw && sudo ufw reload'],
+      },
+      drift: 'new',
+      checkedAt: now,
+    },
+    {
       id: `${home.id}:docker:wildcard-ports`,
       nodeId: home.id,
       nodeLabel: home.name,
@@ -947,11 +994,11 @@ export function buildStaticDemoAuditLatest(
     diff: {
       previousRunId: 'audit-demo-002',
       resolvedIds: ['home-node:docker:privileged-container'],
-      newIds: [],
+      newIds: [`${home.id}:firewall:ipv6-unfiltered`],
       resolvedTitles: [
         { id: 'home-node:docker:privileged-container', title: 'Privileged sandbox container retired and replaced with rootless worker', nodeLabel: home.name, severity: 'crit' },
       ],
-      deltaCrit: -1,
+      deltaCrit: counts.crit - 1,
       deltaWarn: counts.warn - 2,
       deltaPass: counts.pass - 5,
     },
