@@ -5,7 +5,6 @@ import {
   BaseEdge,
   Controls,
   EdgeLabelRenderer,
-  getBezierPath,
   Handle,
   Position,
   ReactFlow,
@@ -45,7 +44,13 @@ interface MeshEdgeData extends Record<string, unknown> {
   meshEdge: TailmeshEdge;
   showAclPorts: boolean;
   isSelected: boolean;
-  routeMode: 'forward' | 'top-arch' | 'bottom-arch' | 'same-col-left' | 'side-gutter-right';
+  routeMode:
+    | 'forward'
+    | 'top-arch'
+    | 'bottom-arch'
+    | 'same-col-left'
+    | 'same-col-right'
+    | 'side-gutter-right';
   laneOffset: number;
   labelT: number;
   labelOffsetY: number;
@@ -122,13 +127,17 @@ const TailmeshPeerNode: React.FC<NodeProps<Node<PeerNodeData>>> = ({ data }) => 
       <Handle id="left-top" type="target" position={Position.Left} style={{ top: '28%' }} className="!h-1.5 !w-1.5 !border-0 !bg-transparent !opacity-0 !pointer-events-none" />
       <Handle id="left" type="target" position={Position.Left} className="!h-1.5 !w-1.5 !border-0 !bg-transparent !opacity-0 !pointer-events-none" />
       <Handle id="left-bottom" type="target" position={Position.Left} style={{ top: '72%' }} className="!h-1.5 !w-1.5 !border-0 !bg-transparent !opacity-0 !pointer-events-none" />
+      <Handle id="left-src-top" type="source" position={Position.Left} style={{ top: '28%' }} className="!h-1.5 !w-1.5 !border-0 !bg-transparent !opacity-0 !pointer-events-none" />
       <Handle id="left-src" type="source" position={Position.Left} className="!h-1.5 !w-1.5 !border-0 !bg-transparent !opacity-0 !pointer-events-none" />
+      <Handle id="left-src-bottom" type="source" position={Position.Left} style={{ top: '72%' }} className="!h-1.5 !w-1.5 !border-0 !bg-transparent !opacity-0 !pointer-events-none" />
 
       {/* Distributed Right Handles */}
       <Handle id="right-top" type="source" position={Position.Right} style={{ top: '28%' }} className="!h-1.5 !w-1.5 !border-0 !bg-transparent !opacity-0 !pointer-events-none" />
       <Handle id="right" type="source" position={Position.Right} className="!h-1.5 !w-1.5 !border-0 !bg-transparent !opacity-0 !pointer-events-none" />
       <Handle id="right-bottom" type="source" position={Position.Right} style={{ top: '72%' }} className="!h-1.5 !w-1.5 !border-0 !bg-transparent !opacity-0 !pointer-events-none" />
+      <Handle id="right-tgt-top" type="target" position={Position.Right} style={{ top: '28%' }} className="!h-1.5 !w-1.5 !border-0 !bg-transparent !opacity-0 !pointer-events-none" />
       <Handle id="right-tgt" type="target" position={Position.Right} className="!h-1.5 !w-1.5 !border-0 !bg-transparent !opacity-0 !pointer-events-none" />
+      <Handle id="right-tgt-bottom" type="target" position={Position.Right} style={{ top: '72%' }} className="!h-1.5 !w-1.5 !border-0 !bg-transparent !opacity-0 !pointer-events-none" />
 
       {/* Top & Bottom Skip-Lane Handles */}
       <Handle id="top" type="source" position={Position.Top} className="!h-1.5 !w-1.5 !border-0 !bg-transparent !opacity-0 !pointer-events-none" />
@@ -208,6 +217,7 @@ const TailmeshSubnetNode: React.FC<NodeProps<Node<SubnetNodeData>>> = ({ data })
   return (
     <div className="liquid-glass-subtle w-[228px] rounded-2xl border border-dashed border-amber-400/35 p-3">
       <Handle id="left" type="target" position={Position.Left} className="!h-1.5 !w-1.5 !border-0 !bg-transparent !opacity-0 !pointer-events-none" />
+      <Handle id="right-tgt" type="target" position={Position.Right} className="!h-1.5 !w-1.5 !border-0 !bg-transparent !opacity-0 !pointer-events-none" />
       <Handle id="top-tgt" type="target" position={Position.Top} className="!h-1.5 !w-1.5 !border-0 !bg-transparent !opacity-0 !pointer-events-none" />
       <div className="flex items-center justify-between gap-2">
         <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold ink-2">
@@ -256,7 +266,7 @@ const TailmeshEdgeRenderer: React.FC<EdgeProps<Edge<MeshEdgeData>>> = ({
   let labelY: number;
 
   if (routeMode === 'top-arch') {
-    const archY = Math.min(sourceY, targetY) - 96 - laneOffset;
+    const archY = Math.min(-72, Math.min(sourceY, targetY) - 86) - laneOffset;
     const c1x = sourceX + (targetX - sourceX) * 0.16;
     const c2x = targetX - (targetX - sourceX) * 0.16;
     edgePath = `M ${sourceX} ${sourceY} C ${c1x} ${archY}, ${c2x} ${archY}, ${targetX} ${targetY}`;
@@ -272,51 +282,60 @@ const TailmeshEdgeRenderer: React.FC<EdgeProps<Edge<MeshEdgeData>>> = ({
     labelX = pt.x;
     labelY = pt.y + (data?.labelOffsetY ?? 0);
   } else if (routeMode === 'same-col-left') {
-    const gutterX = Math.min(sourceX, targetX) - 72 - laneOffset;
+    const gutterX = Math.min(sourceX, targetX) - 56 - laneOffset;
     edgePath = `M ${sourceX} ${sourceY} C ${gutterX} ${sourceY}, ${gutterX} ${targetY}, ${targetX} ${targetY}`;
     const pt = cubicBezierPoint(labelT, sourceX, sourceY, gutterX, sourceY, gutterX, targetY, targetX, targetY);
     labelX = pt.x;
     labelY = pt.y + (data?.labelOffsetY ?? 0);
-  } else if (routeMode === 'side-gutter-right') {
-    const gutterX = Math.max(sourceX, targetX) + 72 + laneOffset;
+  } else if (routeMode === 'same-col-right' || routeMode === 'side-gutter-right') {
+    const gutterX = Math.max(sourceX, targetX) + 56 + laneOffset;
     edgePath = `M ${sourceX} ${sourceY} C ${gutterX} ${sourceY}, ${gutterX} ${targetY}, ${targetX} ${targetY}`;
     const pt = cubicBezierPoint(labelT, sourceX, sourceY, gutterX, sourceY, gutterX, targetY, targetX, targetY);
     labelX = pt.x;
     labelY = pt.y + (data?.labelOffsetY ?? 0);
   } else {
-    const dx = Math.max(40, Math.abs(targetX - sourceX) * 0.42);
-    const c1x = sourceX + dx;
-    const c1y = sourceY + laneOffset;
-    const c2x = targetX - dx;
-    const c2y = targetY + laneOffset;
+    const isVertical = sourcePosition === Position.Top || sourcePosition === Position.Bottom;
+    const span = isVertical ? Math.abs(targetY - sourceY) : Math.abs(targetX - sourceX);
+    const dist = Math.max(36, span * 0.44);
+
+    const cpFor = (x: number, y: number, pos: Position) => {
+      switch (pos) {
+        case Position.Left:
+          return { x: x - dist, y };
+        case Position.Right:
+          return { x: x + dist, y };
+        case Position.Top:
+          return { x, y: y - dist };
+        case Position.Bottom:
+        default:
+          return { x, y: y + dist };
+      }
+    };
+
+    const cp1 = cpFor(sourceX, sourceY, sourcePosition);
+    const cp2 = cpFor(targetX, targetY, targetPosition);
     if (laneOffset !== 0) {
-      edgePath = `M ${sourceX} ${sourceY} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${targetX} ${targetY}`;
-      const pt = cubicBezierPoint(labelT, sourceX, sourceY, c1x, c1y, c2x, c2y, targetX, targetY);
-      labelX = pt.x;
-      labelY = pt.y + (data?.labelOffsetY ?? 0);
-    } else {
-      const [bzPath] = getBezierPath({
-        sourceX,
-        sourceY,
-        sourcePosition,
-        targetX,
-        targetY,
-        targetPosition,
-        curvature: 0.32,
-      });
-      edgePath = bzPath;
-      const pt = cubicBezierPoint(labelT, sourceX, sourceY, c1x, sourceY, c2x, targetY, targetX, targetY);
-      labelX = pt.x;
-      labelY = pt.y + (data?.labelOffsetY ?? 0);
+      if (isVertical) {
+        cp1.x += laneOffset;
+        cp2.x += laneOffset;
+      } else {
+        cp1.y += laneOffset;
+        cp2.y += laneOffset;
+      }
     }
+
+    edgePath = `M ${sourceX} ${sourceY} C ${cp1.x} ${cp1.y}, ${cp2.x} ${cp2.y}, ${targetX} ${targetY}`;
+    const pt = cubicBezierPoint(labelT, sourceX, sourceY, cp1.x, cp1.y, cp2.x, cp2.y, targetX, targetY);
+    labelX = pt.x;
+    labelY = pt.y + (data?.labelOffsetY ?? 0);
   }
 
   const stroke = isBlocked
-    ? '#f43f5e'
+    ? '#fb7185'
     : isSubnet
-      ? '#d8b56b'
+      ? '#e5b95c'
       : isDerp
-        ? '#f59e0b'
+        ? '#fbbf24'
         : '#34d399';
   const markerKey = isBlocked
     ? 'tm-arrow-blocked'
@@ -326,7 +345,7 @@ const TailmeshEdgeRenderer: React.FC<EdgeProps<Edge<MeshEdgeData>>> = ({
         ? 'tm-arrow-derp'
         : 'tm-arrow-direct';
 
-  const dash = isBlocked ? '5 5' : isDerp ? '6 5' : isSubnet ? '3 4' : undefined;
+  const dash = isBlocked ? '5 4' : isDerp ? '6 4' : isSubnet ? '3 4' : undefined;
   const showLabel =
     isBlocked ||
     isSubnet ||
@@ -341,9 +360,9 @@ const TailmeshEdgeRenderer: React.FC<EdgeProps<Edge<MeshEdgeData>>> = ({
         markerEnd={`url(#${markerKey})`}
         style={{
           stroke,
-          strokeWidth: data?.isSelected ? 2.8 : 1.9,
+          strokeWidth: data?.isSelected ? 3.1 : 2.25,
           strokeDasharray: dash,
-          opacity: isBlocked ? 0.9 : 0.85,
+          opacity: isBlocked ? 0.95 : 0.92,
         }}
       />
       {showLabel && meshEdge?.label && (
@@ -501,13 +520,14 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
     });
 
     const rfNodes: Array<Node<PeerNodeData> | Node<SubnetNodeData> | Node<ZoneHeaderData>> = [];
-    const nodePosById = new Map<string, { colIdx: number; y: number }>();
+    const nodePosById = new Map<string, { colIdx: number; rowIdx: number; vIdx: number; y: number }>();
     const visibleZoneIds = new Set<string>();
+    let nextVIdx = 0;
 
     if (verticalLayout) {
       let cursorY = 16;
-      const V_NODE_STEP = 132;
-      const V_BAND_GAP = 64;
+      const V_NODE_STEP = 138;
+      const V_BAND_GAP = 54;
 
       for (const z of ['admin', 'cloud-edge', 'homeserver'] as const) {
         const list = cols[z];
@@ -531,7 +551,7 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
 
         list.forEach((peer, idx) => {
           const y = cursorY + idx * V_NODE_STEP;
-          nodePosById.set(peer.id, { colIdx, y });
+          nodePosById.set(peer.id, { colIdx, rowIdx: idx, vIdx: nextVIdx++, y });
           rfNodes.push({
             id: peer.id,
             type: 'tailmeshPeer',
@@ -567,7 +587,7 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
         visibleZones.forEach((zone, idx) => {
           visibleZoneIds.add(zone.id);
           const y = cursorY + idx * V_NODE_STEP;
-          nodePosById.set(zone.id, { colIdx, y });
+          nodePosById.set(zone.id, { colIdx, rowIdx: idx, vIdx: nextVIdx++, y });
           rfNodes.push({
             id: zone.id,
             type: 'tailmeshSubnet',
@@ -579,10 +599,10 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
     } else {
       const colXByKey = new Map<string, number>();
       activeColumns.forEach((c, idx) => {
-        colXByKey.set(c.key, 24 + idx * 396);
+        colXByKey.set(c.key, 24 + idx * 428);
       });
 
-      const ROW_GAP = 166;
+      const ROW_GAP = 140;
       const maxColCount = Math.max(1, ...activeColumns.map((c) => c.count));
       const totalHeight = maxColCount * ROW_GAP;
 
@@ -596,7 +616,7 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
         rfNodes.push({
           id: `header-${z}`,
           type: 'tailmeshZoneHeader',
-          position: { x, y: -42 },
+          position: { x, y: -36 },
           draggable: false,
           selectable: false,
           data: {
@@ -607,10 +627,10 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
         });
 
         const colHeight = list.length * ROW_GAP;
-        const startY = Math.max(10, (totalHeight - colHeight) / 2);
+        const startY = Math.max(8, (totalHeight - colHeight) / 2);
         list.forEach((peer, idx) => {
           const y = startY + idx * ROW_GAP;
-          nodePosById.set(peer.id, { colIdx, y });
+          nodePosById.set(peer.id, { colIdx, rowIdx: idx, vIdx: nextVIdx++, y });
           rfNodes.push({
             id: peer.id,
             type: 'tailmeshPeer',
@@ -631,7 +651,7 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
         rfNodes.push({
           id: 'header-subnets',
           type: 'tailmeshZoneHeader',
-          position: { x, y: -42 },
+          position: { x, y: -36 },
           draggable: false,
           selectable: false,
           data: {
@@ -642,11 +662,11 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
         });
 
         const zHeight = visibleZones.length * ROW_GAP;
-        const startY = Math.max(10, (totalHeight - zHeight) / 2);
+        const startY = Math.max(8, (totalHeight - zHeight) / 2);
         visibleZones.forEach((zone, idx) => {
           visibleZoneIds.add(zone.id);
           const y = startY + idx * ROW_GAP;
-          nodePosById.set(zone.id, { colIdx, y });
+          nodePosById.set(zone.id, { colIdx, rowIdx: idx, vIdx: nextVIdx++, y });
           rfNodes.push({
             id: zone.id,
             type: 'tailmeshSubnet',
@@ -665,13 +685,23 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
       return srcOk && dstOk;
     });
 
-    // Track fan-out counts and pair duplicates to separate handles, curves, and pill positions
-    const outGroups = new Map<string, TailmeshEdge[]>();
+    // Separate directional groups cleanly per source node
+    const forwardGroups = new Map<string, TailmeshEdge[]>();
+    const leftwardGroups = new Map<string, TailmeshEdge[]>();
     const pairGroups = new Map<string, TailmeshEdge[]>();
     for (const e of candidateEdges) {
-      const og = outGroups.get(e.sourcePeerId) || [];
-      og.push(e);
-      outGroups.set(e.sourcePeerId, og);
+      const sPos = nodePosById.get(e.sourcePeerId) ?? { colIdx: 0, rowIdx: 0, vIdx: 0, y: 0 };
+      const dPos = nodePosById.get(e.targetPeerId) ?? { colIdx: 1, rowIdx: 0, vIdx: 1, y: 0 };
+      const delta = dPos.colIdx - sPos.colIdx;
+      if (delta === -1) {
+        const lg = leftwardGroups.get(e.sourcePeerId) || [];
+        lg.push(e);
+        leftwardGroups.set(e.sourcePeerId, lg);
+      } else if (delta === 1) {
+        const fg = forwardGroups.get(e.sourcePeerId) || [];
+        fg.push(e);
+        forwardGroups.set(e.sourcePeerId, fg);
+      }
 
       const pk = `${e.sourcePeerId}->${e.targetPeerId}`;
       const pg = pairGroups.get(pk) || [];
@@ -679,24 +709,44 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
       pairGroups.set(pk, pg);
     }
 
-    // Sort outgoing edges by target Y so handles map top-to-bottom cleanly
-    for (const og of outGroups.values()) {
-      og.sort((a, b) => (nodePosById.get(a.targetPeerId)?.y ?? 0) - (nodePosById.get(b.targetPeerId)?.y ?? 0));
+    for (const fg of forwardGroups.values()) {
+      fg.sort((a, b) => (nodePosById.get(a.targetPeerId)?.y ?? 0) - (nodePosById.get(b.targetPeerId)?.y ?? 0));
     }
+    for (const lg of leftwardGroups.values()) {
+      lg.sort((a, b) => (nodePosById.get(a.targetPeerId)?.y ?? 0) - (nodePosById.get(b.targetPeerId)?.y ?? 0));
+    }
+
+    // Sort gutter/arch edges by span ascending so shorter paths nest inside longer arcs cleanly
+    const orderedEdges = [...candidateEdges].sort((a, b) => {
+      const aSrc = nodePosById.get(a.sourcePeerId);
+      const aDst = nodePosById.get(a.targetPeerId);
+      const bSrc = nodePosById.get(b.sourcePeerId);
+      const bDst = nodePosById.get(b.targetPeerId);
+      const aSpan = verticalLayout
+        ? Math.abs((aDst?.vIdx ?? 0) - (aSrc?.vIdx ?? 0))
+        : Math.abs((aDst?.colIdx ?? 0) - (aSrc?.colIdx ?? 0)) * 1000 + Math.abs((aDst?.y ?? 0) - (aSrc?.y ?? 0));
+      const bSpan = verticalLayout
+        ? Math.abs((bDst?.vIdx ?? 0) - (bSrc?.vIdx ?? 0))
+        : Math.abs((bDst?.colIdx ?? 0) - (bSrc?.colIdx ?? 0)) * 1000 + Math.abs((bDst?.y ?? 0) - (bSrc?.y ?? 0));
+      return aSpan - bSpan;
+    });
 
     let topArchCounter = 0;
     let bottomArchCounter = 0;
     let sameColCounter = 0;
     let rightGutterCounter = 0;
-    const LABEL_T_SLOTS = [0.42, 0.56, 0.68, 0.34, 0.62];
+    const FORWARD_T_SLOTS = [0.42, 0.58, 0.34, 0.66];
+    const GUTTER_T_SLOTS = [0.36, 0.64, 0.5, 0.28, 0.72];
 
-    const rfEdges: Edge<MeshEdgeData>[] = candidateEdges.map((e) => {
-      const srcPos = nodePosById.get(e.sourcePeerId) ?? { colIdx: 0, y: 0 };
-      const dstPos = nodePosById.get(e.targetPeerId) ?? { colIdx: 1, y: 0 };
+    const rfEdges: Edge<MeshEdgeData>[] = orderedEdges.map((e) => {
+      const srcPos = nodePosById.get(e.sourcePeerId) ?? { colIdx: 0, rowIdx: 0, vIdx: 0, y: 0 };
+      const dstPos = nodePosById.get(e.targetPeerId) ?? { colIdx: 1, rowIdx: 0, vIdx: 1, y: 0 };
       const colDelta = dstPos.colIdx - srcPos.colIdx;
 
-      const outList = outGroups.get(e.sourcePeerId) || [e];
-      const outIdx = outList.indexOf(e);
+      const fwdList = forwardGroups.get(e.sourcePeerId) || [];
+      const fwdIdx = Math.max(0, fwdList.indexOf(e));
+      const leftList = leftwardGroups.get(e.sourcePeerId) || [];
+      const leftIdx = Math.max(0, leftList.indexOf(e));
       const pairList = pairGroups.get(`${e.sourcePeerId}->${e.targetPeerId}`) || [e];
       const pairIdx = pairList.indexOf(e);
 
@@ -704,32 +754,12 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
       let targetHandle = 'left';
       let routeMode: MeshEdgeData['routeMode'] = 'forward';
       let laneOffset = 0;
-      let labelT = LABEL_T_SLOTS[outIdx % LABEL_T_SLOTS.length];
+      let labelT = 0.5;
       let labelOffsetY = 0;
 
       if (verticalLayout) {
-        if (colDelta >= 2) {
-          routeMode = 'same-col-left';
-          sourceHandle = 'left-src';
-          targetHandle = 'left';
-          laneOffset = 22 + sameColCounter * 28;
-          sameColCounter += 1;
-          labelT = 0.5;
-        } else if (colDelta < 0) {
-          routeMode = 'side-gutter-right';
-          sourceHandle = 'right';
-          targetHandle = 'right-tgt';
-          laneOffset = rightGutterCounter * 28;
-          rightGutterCounter += 1;
-          labelT = 0.5;
-        } else if (colDelta === 0) {
-          routeMode = 'same-col-left';
-          sourceHandle = 'left-src';
-          targetHandle = 'left';
-          laneOffset = sameColCounter * 26;
-          sameColCounter += 1;
-          labelT = 0.5;
-        } else {
+        if (dstPos.vIdx === srcPos.vIdx + 1) {
+          // Immediately adjacent card below with zero cards in between
           routeMode = 'forward';
           sourceHandle = 'bottom';
           targetHandle = 'top-tgt';
@@ -737,56 +767,102 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
             laneOffset = pairIdx === 0 ? -24 : 26;
             labelT = pairIdx === 0 ? 0.36 : 0.66;
           }
+        } else if (dstPos.vIdx < srcPos.vIdx || colDelta === 1) {
+          // Upward edges or adjacent-band downward skips route cleanly along right gutter lanes
+          routeMode = 'side-gutter-right';
+          sourceHandle = 'right';
+          targetHandle = 'right-tgt';
+          laneOffset = 22 + rightGutterCounter * 52;
+          labelT = GUTTER_T_SLOTS[rightGutterCounter % GUTTER_T_SLOTS.length];
+          rightGutterCounter += 1;
+        } else {
+          // Longer downward skips (same-band or colDelta >= 2) route along left gutter lanes
+          routeMode = 'same-col-left';
+          sourceHandle = 'left-src';
+          targetHandle = 'left';
+          laneOffset = 20 + sameColCounter * 48;
+          labelT = GUTTER_T_SLOTS[sameColCounter % GUTTER_T_SLOTS.length];
+          sameColCounter += 1;
         }
       } else if (colDelta >= 2) {
-        // Cross-column jump (e.g. Client -> Home Vault) cleanly arches OVER middle column
+        // Multi-column forward jump cleanly arches OVER middle columns
         routeMode = 'top-arch';
         sourceHandle = 'top';
         targetHandle = 'top-tgt';
-        laneOffset = topArchCounter * 34;
+        laneOffset = topArchCounter * 44;
+        labelT = GUTTER_T_SLOTS[topArchCounter % GUTTER_T_SLOTS.length];
         topArchCounter += 1;
-        labelT = 0.5;
         labelOffsetY = -2;
-      } else if (colDelta < 0) {
-        // Reverse jump (e.g. Right -> Left) cleanly arches UNDER columns
+      } else if (colDelta <= -2) {
+        // Multi-column reverse jump cleanly arches UNDER middle columns
         routeMode = 'bottom-arch';
         sourceHandle = 'bottom';
         targetHandle = 'bottom-tgt';
-        laneOffset = bottomArchCounter * 34;
+        laneOffset = bottomArchCounter * 36;
+        labelT = GUTTER_T_SLOTS[bottomArchCounter % GUTTER_T_SLOTS.length];
         bottomArchCounter += 1;
-        labelT = 0.5;
         labelOffsetY = 2;
-      } else if (colDelta === 0) {
-        // Same-column link cleanly loops through left gutter
-        routeMode = 'same-col-left';
-        sourceHandle = 'left-src';
-        targetHandle = 'left';
-        laneOffset = sameColCounter * 28;
-        sameColCounter += 1;
-        labelT = 0.5;
-      } else {
-        // Adjacent forward column (colDelta === 1)
-        const rightSlots = outList.length >= 3 ? ['right-top', 'right', 'right-bottom'] : ['right-top', 'right-bottom'];
-        sourceHandle = outList.length === 1 ? 'right' : rightSlots[Math.min(rightSlots.length - 1, Math.floor((outIdx / Math.max(1, outList.length - 1)) * (rightSlots.length - 1)))];
+      } else if (colDelta === -1) {
+        // Adjacent leftward column connects cleanly left<-right across inter-column gap
+        routeMode = 'forward';
+        const leftSlots = leftList.length >= 3 ? ['left-src-top', 'left-src', 'left-src-bottom'] : ['left-src-top', 'left-src-bottom'];
+        sourceHandle = leftList.length <= 1 ? 'left-src' : leftSlots[Math.min(leftSlots.length - 1, Math.floor((leftIdx / Math.max(1, leftList.length - 1)) * (leftSlots.length - 1)))];
+        targetHandle = dstPos.y < srcPos.y - 35 ? 'right-tgt-bottom' : dstPos.y > srcPos.y + 35 ? 'right-tgt-top' : 'right-tgt';
+        labelT = leftList.length <= 1 ? 0.5 : FORWARD_T_SLOTS[leftIdx % FORWARD_T_SLOTS.length];
 
         if (pairList.length > 1) {
-          // Separate parallel edges between identical pair (e.g. Allowed policy vs Blocked boundary)
+          if (pairIdx === 0) {
+            sourceHandle = 'left-src-top';
+            targetHandle = 'right-tgt-top';
+            laneOffset = -26;
+            labelT = 0.38;
+            labelOffsetY = -8;
+          } else {
+            sourceHandle = 'left-src-bottom';
+            targetHandle = 'right-tgt-bottom';
+            laneOffset = 28;
+            labelT = 0.64;
+            labelOffsetY = 10;
+          }
+        }
+      } else if (colDelta === 0) {
+        // Directly stacked vertical neighbor connects down cleanly; non-adjacent uses clear side gutter
+        if (dstPos.rowIdx === srcPos.rowIdx + 1) {
+          routeMode = 'forward';
+          sourceHandle = 'bottom';
+          targetHandle = 'top-tgt';
+        } else {
+          const useRightGutter = leftList.length > 0 && fwdList.length === 0;
+          routeMode = useRightGutter ? 'same-col-right' : 'same-col-left';
+          sourceHandle = useRightGutter ? 'right' : 'left-src';
+          targetHandle = useRightGutter ? 'right-tgt' : 'left';
+          laneOffset = sameColCounter * 34;
+          labelT = GUTTER_T_SLOTS[sameColCounter % GUTTER_T_SLOTS.length];
+          sameColCounter += 1;
+        }
+      } else {
+        // Adjacent forward column (colDelta === 1)
+        const rightSlots = fwdList.length >= 3 ? ['right-top', 'right', 'right-bottom'] : ['right-top', 'right-bottom'];
+        sourceHandle = fwdList.length <= 1 ? 'right' : rightSlots[Math.min(rightSlots.length - 1, Math.floor((fwdIdx / Math.max(1, fwdList.length - 1)) * (rightSlots.length - 1)))];
+        labelT = fwdList.length <= 1 ? 0.5 : FORWARD_T_SLOTS[fwdIdx % FORWARD_T_SLOTS.length];
+
+        if (pairList.length > 1) {
           if (pairIdx === 0) {
             sourceHandle = 'right-top';
             targetHandle = 'left-top';
-            laneOffset = -28;
+            laneOffset = -26;
             labelT = 0.38;
             labelOffsetY = -8;
           } else {
             sourceHandle = 'right-bottom';
             targetHandle = 'left-bottom';
-            laneOffset = 32;
+            laneOffset = 28;
             labelT = 0.64;
             labelOffsetY = 10;
           }
-        } else if (dstPos.y < srcPos.y - 40) {
+        } else if (dstPos.y < srcPos.y - 35) {
           targetHandle = 'left-bottom';
-        } else if (dstPos.y > srcPos.y + 40) {
+        } else if (dstPos.y > srcPos.y + 35) {
           targetHandle = 'left-top';
         }
       }
@@ -828,64 +904,41 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
   ]);
 
   const layoutKey = `${verticalLayout ? 'v' : 'h'}-${isFullscreen ? 'fs' : 'inline'}-${nodes.length}`;
-  const fitPadding = verticalLayout ? 0.12 : 0.18;
+  const fitPadding = verticalLayout ? 0.08 : 0.14;
 
   const canvasNode = (
     <div
       className={
         isFullscreen
-          ? 'fixed inset-0 z-[75] h-dvh w-screen bg-[var(--bg-canvas)] overflow-hidden'
-          : 'flow-canvas relative h-[560px] sm:h-[520px] lg:h-[calc(100vh-295px)] lg:min-h-[460px] overflow-hidden rounded-2xl'
+          ? 'fixed inset-0 z-[75] flex flex-col h-dvh w-screen bg-[var(--bg-canvas)] overflow-hidden'
+          : 'flow-canvas flex flex-col h-[600px] sm:h-[560px] lg:h-[calc(100vh-295px)] lg:min-h-[480px] overflow-hidden rounded-2xl'
       }
     >
-      {/* Directional Arrowheads */}
-      <svg className="absolute h-0 w-0 pointer-events-none" aria-hidden="true">
-        <defs>
-          {[
-            { id: 'tm-arrow-direct', fill: '#34d399' },
-            { id: 'tm-arrow-derp', fill: '#f59e0b' },
-            { id: 'tm-arrow-blocked', fill: '#f43f5e' },
-            { id: 'tm-arrow-subnet', fill: '#d8b56b' },
-          ].map((m) => (
-            <marker
-              key={m.id}
-              id={m.id}
-              viewBox="0 0 10 10"
-              refX="8.5"
-              refY="5"
-              markerWidth="6"
-              markerHeight="6"
-              orient="auto"
-            >
-              <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill={m.fill} />
-            </marker>
-          ))}
-        </defs>
-      </svg>
+      {/* Clean non-overlapping header strip for Legend & Fullscreen toggle */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] px-3 py-2 bg-black/15 shrink-0">
+        <div className="flex flex-wrap items-center gap-3 text-[11px] ink-2">
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-[2.5px] w-4 rounded bg-emerald-400" />
+            Direct
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-[2.5px] w-4 border-t-2 border-dashed border-amber-400" />
+            DERP
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-[2.5px] w-4 border-t-2 border-dashed border-rose-400" />
+            Blocked
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-[2.5px] w-4 border-t-2 border-dotted border-[#e5b95c]" />
+            Subnet
+          </span>
+        </div>
 
-      <ReactFlow
-        nodes={nodes}
-        edges={edges}
-        nodeTypes={nodeTypes}
-        edgeTypes={edgeTypes}
-        nodesConnectable={false}
-        fitView
-        fitViewOptions={{ padding: fitPadding }}
-        minZoom={0.28}
-        maxZoom={1.5}
-        proOptions={{ hideAttribution: true }}
-      >
-        <AutoFitOnLayoutChange layoutKey={layoutKey} padding={fitPadding} />
-        <Background color="rgba(255,255,255,0.06)" gap={24} size={1} />
-        <Controls showInteractive={false} />
-      </ReactFlow>
-
-      {/* Top-Right Fullscreen Graph Control */}
-      <div className="absolute right-3 top-3 z-20 flex items-center gap-2">
         <button
           type="button"
           onClick={() => setIsFullscreen((v) => !v)}
-          className="liquid-glass inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium ink-1 hover:border-white/30 cursor-pointer shadow-lg"
+          className="surface-chip inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1 text-xs font-medium ink-1 hover:border-white/30 cursor-pointer"
           title={isFullscreen ? 'Exit Fullscreen (Esc)' : 'Open Fullscreen Graph'}
         >
           {isFullscreen ? (
@@ -902,24 +955,49 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
         </button>
       </div>
 
-      {/* Compact Mesh Legend */}
-      <div className="liquid-glass pointer-events-none absolute left-3 top-3 z-10 flex flex-wrap items-center gap-2.5 sm:gap-3 rounded-xl px-2.5 sm:px-3 py-1.5 text-[10.5px] sm:text-[11px] ink-2 max-w-[calc(100%-160px)]">
-        <span className="inline-flex items-center gap-1.5">
-          <span className="h-0.5 w-3.5 rounded bg-emerald-400" />
-          Direct
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span className="h-0.5 w-3.5 border-t-2 border-dashed border-amber-400" />
-          DERP
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span className="h-0.5 w-3.5 border-t-2 border-dashed border-rose-400" />
-          Blocked
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span className="h-0.5 w-3.5 border-t-2 border-dotted border-[#d8b56b]" />
-          Subnet
-        </span>
+      {/* Interactive Canvas */}
+      <div className="relative flex-1 min-h-0">
+        {/* Directional Arrowheads */}
+        <svg className="absolute h-0 w-0 pointer-events-none" aria-hidden="true">
+          <defs>
+            {[
+              { id: 'tm-arrow-direct', fill: '#34d399' },
+              { id: 'tm-arrow-derp', fill: '#fbbf24' },
+              { id: 'tm-arrow-blocked', fill: '#fb7185' },
+              { id: 'tm-arrow-subnet', fill: '#e5b95c' },
+            ].map((m) => (
+              <marker
+                key={m.id}
+                id={m.id}
+                viewBox="0 0 10 10"
+                refX="8.5"
+                refY="5"
+                markerWidth="7"
+                markerHeight="7"
+                orient="auto"
+              >
+                <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill={m.fill} />
+              </marker>
+            ))}
+          </defs>
+        </svg>
+
+        <ReactFlow
+          nodes={nodes}
+          edges={edges}
+          nodeTypes={nodeTypes}
+          edgeTypes={edgeTypes}
+          nodesConnectable={false}
+          fitView
+          fitViewOptions={{ padding: fitPadding }}
+          minZoom={0.28}
+          maxZoom={1.5}
+          proOptions={{ hideAttribution: true }}
+        >
+          <AutoFitOnLayoutChange layoutKey={layoutKey} padding={fitPadding} />
+          <Background color="rgba(255,255,255,0.06)" gap={24} size={1} />
+          <Controls showInteractive={false} />
+        </ReactFlow>
       </div>
     </div>
   );
