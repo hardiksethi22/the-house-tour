@@ -11,6 +11,7 @@
 
     --bg-canvas: #08090c;
     --surface-rail: rgba(15, 16, 21, 0.72);
+    --surface-chrome: rgba(12, 13, 18, 0.96);
     --surface-card: rgba(24, 25, 31, 0.64);
     --surface-subcard: rgba(255, 255, 255, 0.032);
     --surface-chip: rgba(255, 255, 255, 0.048);
@@ -34,6 +35,7 @@
   :root[data-theme="obsidian"] {
     --bg-canvas: #030305;
     --surface-rail: rgba(10, 10, 13, 0.76);
+    --surface-chrome: rgba(7, 7, 10, 0.96);
     --surface-card: rgba(17, 17, 21, 0.70);
     --surface-subcard: rgba(255, 255, 255, 0.028);
     --surface-chip: rgba(255, 255, 255, 0.044);
@@ -50,6 +52,7 @@
   :root[data-theme="warm-charcoal"] {
     --bg-canvas: #0c0b0a;
     --surface-rail: rgba(20, 18, 16, 0.74);
+    --surface-chrome: rgba(16, 14, 12, 0.96);
     --surface-card: rgba(28, 25, 22, 0.66);
     --surface-subcard: rgba(255, 248, 238, 0.032);
     --surface-chip: rgba(255, 248, 238, 0.05);
@@ -70,6 +73,7 @@
     color-scheme: light;
     --bg-canvas: #f3f6fb;
     --surface-rail: rgba(255, 255, 255, 0.72);
+    --surface-chrome: rgba(255, 255, 255, 0.96);
     --surface-card: rgba(255, 255, 255, 0.78);
     --surface-subcard: rgba(255, 255, 255, 0.56);
     --surface-chip: rgba(15, 23, 42, 0.045);
@@ -153,6 +157,21 @@
     background: var(--surface-rail);
     backdrop-filter: blur(28px) saturate(165%);
     -webkit-backdrop-filter: blur(28px) saturate(165%);
+  }
+
+  /* High-opacity sticky/fixed navigation chrome to prevent scroll bleed-through */
+  .glass-chrome {
+    background: var(--surface-chrome);
+    backdrop-filter: blur(22px) saturate(165%);
+    -webkit-backdrop-filter: blur(22px) saturate(165%);
+  }
+
+  .scrollbar-none {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+  .scrollbar-none::-webkit-scrollbar {
+    display: none;
   }
 
   /* Recessed quiet glass control well */

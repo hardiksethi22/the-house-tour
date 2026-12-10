@@ -626,7 +626,10 @@ export const TailmeshView: React.FC<TailmeshViewProps> = ({
 
         {/* Unified Mesh Summary Strip */}
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 divide-y sm:divide-y-0 sm:divide-x divide-white/[0.08] rounded-2xl surface-chip overflow-hidden">
-          <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
+          <div
+            title={`Peers online (${summary.online} of ${summary.total}, including self)`}
+            className="px-3.5 py-2.5 flex items-center justify-between gap-2"
+          >
             <span className="inline-flex items-center gap-1.5 text-[11px] font-medium ink-3">
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
               Online

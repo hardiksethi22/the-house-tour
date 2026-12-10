@@ -62,24 +62,34 @@ export const SshTerminalPane: React.FC<{
   pin: string;
   layoutKey: string;
   staticMode?: boolean;
-}> = ({ tab, active, pin, layoutKey, staticMode = false }) => {
+  isFullscreen?: boolean;
+  onToggleFullscreen?: () => void;
+}> = ({ tab, active, pin, layoutKey, staticMode = false, isFullscreen = false, onToggleFullscreen }) => {
   const privacy = usePrivacy();
   const [maskOutput, setMaskOutput] = useState(true);
+  const [ctrlActive, setCtrlActive] = useState(false);
   const privacyRef = useRef(privacy);
   const maskOutputRef = useRef(maskOutput);
+  const ctrlActiveRef = useRef(ctrlActive);
   privacyRef.current = privacy;
   maskOutputRef.current = maskOutput;
+  ctrlActiveRef.current = ctrlActive;
 
+  const wrapperRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<XTerm | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const demoInputRef = useRef<((data: string) => void) | null>(null);
   const [status, setStatus] = useState<'connecting' | 'connected' | 'closed' | 'error'>('connecting');
-  const [fontSize, setFontSize] = useState(14);
+  const [fontSize, setFontSize] = useState(() =>
+    typeof window !== 'undefined' && window.innerWidth < 640 ? 13 : 14,
+  );
   const [sessionNonce, setSessionNonce] = useState(0);
 
   useEffect(() => {
     const el = containerRef.current;
+    const wrapper = wrapperRef.current;
     if (!el) return;
 
     let disposed = false;
@@ -125,6 +135,11 @@ export const SshTerminalPane: React.FC<{
       if (disposed || el.clientWidth === 0 || el.clientHeight === 0) return;
       try {
         fitAddon.fit();
+        // Guard against 1-col horizontal wrapping overflow on narrow viewports/fonts
+        const screenEl = el.querySelector('.xterm-screen') as HTMLElement | null;
+        if (screenEl && screenEl.getBoundingClientRect().width > el.clientWidth + 0.5 && term.cols > 20) {
+          term.resize(term.cols - 1, term.rows);
+        }
         if (ws && ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
         }
@@ -135,6 +150,23 @@ export const SshTerminalPane: React.FC<{
 
     const resizeObserver = new ResizeObserver(() => safeFit());
     resizeObserver.observe(el);
+    if (wrapper) resizeObserver.observe(wrapper);
+
+    const onViewportResize = () => safeFit();
+    window.visualViewport?.addEventListener('resize', onViewportResize);
+    void document.fonts?.ready.then(() => {
+      if (!disposed) safeFit();
+    });
+
+    const applyCtrlModifier = (raw: string): string => {
+      if (!ctrlActiveRef.current || raw.length !== 1) return raw;
+      const code = raw.toUpperCase().charCodeAt(0);
+      if (code >= 64 && code <= 95) {
+        setCtrlActive(false);
+        return String.fromCharCode(code - 64);
+      }
+      return raw;
+    };
 
     setStatus('connecting');
 
@@ -222,7 +254,22 @@ export const SshTerminalPane: React.FC<{
         term.focus();
       }, 80);
 
-      dataDispose = term.onData((data) => {
+      const handleDemoInput = (rawData: string) => {
+        const data = applyCtrlModifier(rawData);
+        if (data === '\t') {
+          const matches = ['help', 'uname -a', 'uptime', 'df -h', 'docker ps', 'tailscale status', 'clear'].filter((c) =>
+            c.startsWith(lineBuf),
+          );
+          if (matches.length === 1 && matches[0].length > lineBuf.length) {
+            const rest = matches[0].slice(lineBuf.length);
+            lineBuf += rest;
+            term.write(rest);
+          }
+          return;
+        }
+        if (data.startsWith('\x1b')) {
+          return;
+        }
         for (const ch of data) {
           if (ch === '\r') {
             term.write('\r\n');
@@ -246,11 +293,16 @@ export const SshTerminalPane: React.FC<{
             term.write(ch);
           }
         }
-      });
+      };
+
+      demoInputRef.current = handleDemoInput;
+      dataDispose = term.onData(handleDemoInput);
 
       return () => {
         disposed = true;
+        demoInputRef.current = null;
         clearTimeout(demoTimer);
+        window.visualViewport?.removeEventListener('resize', onViewportResize);
         resizeObserver.disconnect();
         dataDispose?.dispose();
         term.dispose();
@@ -304,7 +356,8 @@ export const SshTerminalPane: React.FC<{
       ws.onerror = () => setStatus('error');
       ws.onclose = () => setStatus((prev) => (prev === 'error' ? 'error' : 'closed'));
 
-      dataDispose = term.onData((data) => {
+      dataDispose = term.onData((rawData) => {
+        const data = applyCtrlModifier(rawData);
         if (ws && ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify({ type: 'input', data }));
         }
@@ -314,6 +367,7 @@ export const SshTerminalPane: React.FC<{
     return () => {
       disposed = true;
       clearTimeout(connectTimer);
+      window.visualViewport?.removeEventListener('resize', onViewportResize);
       resizeObserver.disconnect();
       dataDispose?.dispose();
       ws?.close();
@@ -345,6 +399,15 @@ export const SshTerminalPane: React.FC<{
         const el = containerRef.current;
         if (!el || el.clientHeight === 0) return;
         fitRef.current?.fit();
+        const screenEl = el.querySelector('.xterm-screen') as HTMLElement | null;
+        if (
+          screenEl &&
+          screenEl.getBoundingClientRect().width > el.clientWidth + 0.5 &&
+          termRef.current &&
+          termRef.current.cols > 20
+        ) {
+          termRef.current.resize(termRef.current.cols - 1, termRef.current.rows);
+        }
         termRef.current?.focus();
         if (wsRef.current?.readyState === WebSocket.OPEN && termRef.current) {
           wsRef.current.send(
@@ -360,12 +423,21 @@ export const SshTerminalPane: React.FC<{
     }
   }, [active, layoutKey]);
 
+  const sendVirtualKey = (seq: string) => {
+    if (staticMode) {
+      demoInputRef.current?.(seq);
+    } else if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'input', data: seq }));
+    }
+    termRef.current?.focus();
+  };
+
   return (
     <div className={active ? 'flex flex-1 min-h-0 flex-col' : 'hidden'}>
-      <div className="flex items-center justify-between px-3 py-1.5 text-[11px] text-zinc-300 border-b border-white/10 bg-[#121215]">
-        <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 text-[11px] text-zinc-300 border-b border-white/10 bg-[#121215]">
+        <div className="flex items-center gap-2 min-w-0">
           <span
-            className={`h-2 w-2 rounded-full ${
+            className={`h-2 w-2 rounded-full shrink-0 ${
               status === 'connected'
                 ? 'bg-emerald-400'
                 : status === 'connecting'
@@ -373,15 +445,15 @@ export const SshTerminalPane: React.FC<{
                   : 'bg-rose-400'
             }`}
           />
-          <span className="font-mono text-white/95">
+          <span className="font-mono text-white/95 truncate">
             {privacy.enabled
               ? privacy.redactText(tab.sshTarget || privacy.redactHostName(tab.serverId, tab.serverName))
               : tab.sshTarget || tab.serverName}
           </span>
-          <span className="text-white/45">({status})</span>
+          <span className="text-white/45 shrink-0">({status})</span>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 shrink-0">
           {privacy.enabled && (
             <button
               type="button"
@@ -420,8 +492,20 @@ export const SshTerminalPane: React.FC<{
             onClick={() => setSessionNonce((n) => n + 1)}
             className="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2 py-0.5 text-white/85 hover:bg-white/20 cursor-pointer"
           >
-            <RotateCw className="w-3 h-3" /> Reconnect
+            <RotateCw className="w-3 h-3" />
+            <span className="hidden sm:inline">Reconnect</span>
           </button>
+          {onToggleFullscreen && (
+            <button
+              type="button"
+              onClick={onToggleFullscreen}
+              className="inline-flex items-center justify-center rounded-lg bg-white/10 p-1 text-white/85 hover:bg-white/20 cursor-pointer"
+              title={isFullscreen ? 'Exit fullscreen (⌘⇧F)' : 'Fullscreen terminal (⌘⇧F)'}
+              aria-label={isFullscreen ? 'Exit fullscreen' : 'Fullscreen terminal'}
+            >
+              {isFullscreen ? <Shrink className="w-3.5 h-3.5" /> : <Expand className="w-3.5 h-3.5" />}
+            </button>
+          )}
         </div>
       </div>
       {privacy.enabled && (
@@ -432,7 +516,72 @@ export const SshTerminalPane: React.FC<{
           </span>
         </div>
       )}
-      <div ref={containerRef} className="flex-1 min-h-0 overflow-hidden px-3 py-2 bg-[#0c0c0e]" />
+      <div
+        ref={wrapperRef}
+        className="flex-1 min-h-0 min-w-0 flex overflow-hidden px-2 py-1.5 bg-[#0c0c0e]"
+      >
+        <div ref={containerRef} className="flex-1 min-w-0 min-h-0 overflow-hidden" />
+      </div>
+      {/* Mobile touch ergonomics key bar */}
+      <div
+        aria-label="Mobile terminal keys"
+        className="md:hidden flex items-center gap-1 overflow-x-auto scrollbar-none border-t border-white/10 bg-[#121215] px-2 py-1.5 shrink-0"
+      >
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => {
+            setCtrlActive(false);
+            sendVirtualKey('\x1b');
+          }}
+          className="rounded-lg border border-white/15 bg-white/8 px-2.5 py-1 font-mono text-[11px] font-medium text-zinc-200 active:bg-white/20 shrink-0"
+        >
+          Esc
+        </button>
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => sendVirtualKey('\t')}
+          className="rounded-lg border border-white/15 bg-white/8 px-2.5 py-1 font-mono text-[11px] font-medium text-zinc-200 active:bg-white/20 shrink-0"
+        >
+          Tab
+        </button>
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => {
+            setCtrlActive((v) => !v);
+            termRef.current?.focus();
+          }}
+          aria-pressed={ctrlActive}
+          className={`rounded-lg border px-2.5 py-1 font-mono text-[11px] font-medium shrink-0 transition ${
+            ctrlActive
+              ? 'border-emerald-400/60 bg-emerald-500/25 text-emerald-200'
+              : 'border-white/15 bg-white/8 text-zinc-200 active:bg-white/20'
+          }`}
+        >
+          Ctrl
+        </button>
+        {[
+          { label: '↑', seq: '\x1b[A', title: 'Up arrow' },
+          { label: '↓', seq: '\x1b[B', title: 'Down arrow' },
+          { label: '←', seq: '\x1b[D', title: 'Left arrow' },
+          { label: '→', seq: '\x1b[C', title: 'Right arrow' },
+          { label: '|', seq: '|', title: 'Pipe' },
+          { label: '/', seq: '/', title: 'Slash' },
+        ].map((k) => (
+          <button
+            key={k.label}
+            type="button"
+            title={k.title}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => sendVirtualKey(k.seq)}
+            className="rounded-lg border border-white/15 bg-white/8 px-2.5 py-1 font-mono text-[11px] font-medium text-zinc-200 active:bg-white/20 shrink-0"
+          >
+            {k.label}
+          </button>
+        ))}
+      </div>
     </div>
   );
 };
@@ -442,7 +591,9 @@ export const ContainerLogsPane: React.FC<{
   active: boolean;
   dozzleUrl?: string;
   staticMode?: boolean;
-}> = ({ tab, active, dozzleUrl, staticMode = false }) => {
+  isFullscreen?: boolean;
+  onToggleFullscreen?: () => void;
+}> = ({ tab, active, dozzleUrl, staticMode = false, isFullscreen = false, onToggleFullscreen }) => {
   const privacy = usePrivacy();
   const [lines, setLines] = useState<string[]>([]);
   const [paused, setPaused] = useState(false);
@@ -612,6 +763,17 @@ export const ContainerLogsPane: React.FC<{
               Dozzle <ExternalLink className="w-3 h-3" />
             </a>
           )}
+          {onToggleFullscreen && (
+            <button
+              type="button"
+              onClick={onToggleFullscreen}
+              className="inline-flex items-center justify-center rounded-lg bg-white/10 p-1 text-white/85 hover:bg-white/20 cursor-pointer"
+              title={isFullscreen ? 'Exit fullscreen (⌘⇧F)' : 'Fullscreen logs (⌘⇧F)'}
+              aria-label={isFullscreen ? 'Exit fullscreen' : 'Fullscreen logs'}
+            >
+              {isFullscreen ? <Shrink className="w-3.5 h-3.5" /> : <Expand className="w-3.5 h-3.5" />}
+            </button>
+          )}
         </div>
       </div>
 
@@ -679,12 +841,35 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [viewportMetrics, setViewportMetrics] = useState<{
+    height: number;
+    width: number;
+    keyboardOpen: boolean;
+  } | null>(null);
   const [pin, setPin] = useState(() => sessionStorage.getItem('homelab_pin') || '');
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState('');
   const [unlocked, setUnlocked] = useState(
     () => !pinRequired || Boolean(sessionStorage.getItem('homelab_pin')),
   );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const syncViewport = () => {
+      const vv = window.visualViewport;
+      const height = vv ? vv.height : window.innerHeight;
+      const width = window.innerWidth;
+      const keyboardOpen = vv ? window.innerHeight - vv.height > 120 : false;
+      setViewportMetrics({ height, width, keyboardOpen });
+    };
+    syncViewport();
+    window.addEventListener('resize', syncViewport);
+    window.visualViewport?.addEventListener('resize', syncViewport);
+    return () => {
+      window.removeEventListener('resize', syncViewport);
+      window.visualViewport?.removeEventListener('resize', syncViewport);
+    };
+  }, []);
 
   useEffect(() => {
     if (!pinRequired) setUnlocked(true);
@@ -739,25 +924,43 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
   const heightClass = isFullscreen
     ? 'flex-1 min-h-0'
     : fullPage
-      ? 'h-[calc(100dvh-200px)] sm:h-[calc(100vh-120px)] min-h-[320px]'
+      ? 'h-[calc(100dvh-188px-env(safe-area-inset-bottom))] lg:h-[calc(100dvh-160px)] min-h-[240px]'
       : expanded
         ? 'h-[48vh] max-h-[48vh]'
         : 'h-[260px] max-h-[260px]';
 
+  const bodyDynamicStyle: React.CSSProperties | undefined = useMemo(() => {
+    if (isFullscreen || !fullPage || !viewportMetrics) return undefined;
+    const isDesktop = viewportMetrics.width >= 1024;
+    const chromeOffset = isDesktop
+      ? 156
+      : viewportMetrics.keyboardOpen
+        ? 112
+        : 188;
+    return {
+      height: `${Math.max(200, Math.round(viewportMetrics.height - chromeOffset))}px`,
+    };
+  }, [isFullscreen, fullPage, viewportMetrics]);
+
   const cardShell = (
     <div
       ref={rootRef}
+      style={
+        isFullscreen && viewportMetrics
+          ? { height: `${Math.round(viewportMetrics.height)}px` }
+          : undefined
+      }
       className={
         isFullscreen
-          ? 'fixed inset-0 z-[100] flex h-screen w-screen flex-col overflow-hidden bg-[#0c0c0e]'
+          ? 'fixed inset-0 z-[100] flex h-dvh w-screen flex-col overflow-hidden bg-[#0c0c0e]'
           : `liquid-glass pointer-events-auto flex flex-col overflow-hidden rounded-3xl shadow-2xl ${
               fullPage ? '' : 'max-h-[75vh]'
             }`
       }
     >
       {/* Tab Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-b border-white/10 bg-[#121215] shrink-0">
-        <div className="flex items-center gap-1.5 overflow-x-auto">
+      <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-white/10 bg-[#121215] shrink-0">
+        <div className="flex flex-1 min-w-0 items-center gap-1.5 overflow-x-auto scrollbar-none">
           {tabs.map((tab) => {
             const isActive = (open || fullPage || isFullscreen) && activeTab?.id === tab.id;
             return (
@@ -799,7 +1002,7 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
           })}
 
           {(fullPage || isFullscreen) && !readOnly && (
-            <div className="flex items-center gap-1 pl-1">
+            <div className="flex items-center gap-1 pl-1 shrink-0">
               {servers
                 .filter((s) => s.sshEnabled)
                 .map((s) => (
@@ -807,7 +1010,7 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
                     key={s.id}
                     type="button"
                     onClick={() => onOpenTerminal(s)}
-                    className="surface-chip rounded-xl px-2.5 py-1 text-[11px] font-medium ink-2 hover:ink-1 cursor-pointer"
+                    className="surface-chip rounded-xl px-2.5 py-1 text-[11px] font-medium ink-2 hover:ink-1 cursor-pointer shrink-0"
                   >
                     + {privacy.redactHostName(s.id, s.name)}
                   </button>
@@ -816,44 +1019,49 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-1 shrink-0">
-          {(open || fullPage) && (
-            <button
-              type="button"
-              onClick={toggleFullscreen}
-              className="inline-flex items-center gap-1 rounded-xl px-2 py-1 text-[11px] ink-2 hover:bg-white/10 hover:ink-1 cursor-pointer"
-              title="Toggle fullscreen (⌘⇧F / Ctrl⇧F; Esc stays mapped to terminal)"
-            >
-              {isFullscreen ? <Shrink className="w-3.5 h-3.5" /> : <Expand className="w-3.5 h-3.5" />}
-              <span className="hidden sm:inline">{isFullscreen ? 'Exit Full' : 'Fullscreen'}</span>
-            </button>
-          )}
-          {!fullPage && !isFullscreen && open && (
-            <button
-              type="button"
-              onClick={() => setExpanded((e) => !e)}
-              className="rounded-xl p-1.5 ink-2 hover:bg-white/10 hover:ink-1 cursor-pointer"
-              title={expanded ? 'Compact drawer' : 'Tall drawer'}
-            >
-              {expanded ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
-            </button>
-          )}
-          {!fullPage && !isFullscreen && (
-            <button
-              type="button"
-              onClick={onToggleOpen}
-              className="rounded-xl p-1.5 ink-2 hover:bg-white/10 hover:ink-1 cursor-pointer"
-              title={open ? 'Minimize drawer' : 'Expand drawer'}
-            >
-              {open ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
-            </button>
-          )}
-        </div>
+        {!fullPage && (
+          <div className="flex items-center gap-1 shrink-0">
+            {open && !isFullscreen && (
+              <button
+                type="button"
+                onClick={toggleFullscreen}
+                className="inline-flex items-center gap-1 rounded-xl px-2 py-1 text-[11px] ink-2 hover:bg-white/10 hover:ink-1 cursor-pointer"
+                title="Toggle fullscreen (⌘⇧F / Ctrl⇧F; Esc stays mapped to terminal)"
+              >
+                <Expand className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Fullscreen</span>
+              </button>
+            )}
+            {!isFullscreen && open && (
+              <button
+                type="button"
+                onClick={() => setExpanded((e) => !e)}
+                className="rounded-xl p-1.5 ink-2 hover:bg-white/10 hover:ink-1 cursor-pointer"
+                title={expanded ? 'Compact drawer' : 'Tall drawer'}
+              >
+                {expanded ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+              </button>
+            )}
+            {!isFullscreen && (
+              <button
+                type="button"
+                onClick={onToggleOpen}
+                className="rounded-xl p-1.5 ink-2 hover:bg-white/10 hover:ink-1 cursor-pointer"
+                title={open ? 'Minimize drawer' : 'Expand drawer'}
+              >
+                {open ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Body */}
       {(open || fullPage || isFullscreen) && (
-        <div className={`flex flex-col min-h-0 ${heightClass}`}>
+        <div
+          style={bodyDynamicStyle}
+          className={`flex flex-col min-h-0 ${bodyDynamicStyle ? '' : heightClass}`}
+        >
           {tabs.length === 0 ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 bg-[#0c0c0e] text-center">
               <Terminal className="w-9 h-9 text-zinc-400" />
@@ -928,6 +1136,8 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
                   pin={pin}
                   layoutKey={layoutKey}
                   staticMode={staticMode}
+                  isFullscreen={isFullscreen}
+                  onToggleFullscreen={toggleFullscreen}
                 />
               ) : (
                 <ContainerLogsPane
@@ -936,6 +1146,8 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
                   active={activeTab?.id === tab.id}
                   dozzleUrl={dozzleUrl}
                   staticMode={staticMode}
+                  isFullscreen={isFullscreen}
+                  onToggleFullscreen={toggleFullscreen}
                 />
               ),
             )

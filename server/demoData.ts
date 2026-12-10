@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { buildAutoDiscoveredApps } from '../shared/autoApps.js';
+import { buildDemoTailmeshSnapshot } from './collectors/tailmesh/demo.js';
 import type {
   AppHealthStatus,
   AppInsight,
@@ -352,13 +353,22 @@ export function buildDemoOverview(config: HomelabConfig): OverviewPayload {
   });
 
   config.apps.forEach((app, i) => {
+    const isAclDockerFallback = app.id === 'jellyfin' || app.serverId === 'home-node';
     appHealth[app.id] = {
       appId: app.id,
       state: 'healthy',
       reachable: true,
-      statusCode: 200,
-      latencyMs: 6 + ((i * 7) % 29),
-      reason: 'HTTP 200',
+      ...(isAclDockerFallback
+        ? {
+            probeSource: 'docker-fallback' as const,
+            reason: 'via Docker · HTTP blocked by ACL',
+          }
+        : {
+            statusCode: 200,
+            latencyMs: 6 + ((i * 7) % 29),
+            probeSource: 'http' as const,
+            reason: 'HTTP 200',
+          }),
       checkedAt: now,
     };
     appInsights[app.id] = buildDemoInsight(app.id, now, config);
@@ -375,20 +385,30 @@ export function buildDemoOverview(config: HomelabConfig): OverviewPayload {
       reachable: true,
       statusCode: 200,
       latencyMs: 9 + ((i * 5) % 19),
+      probeSource: 'http',
       reason: 'HTTP 200 (auto-discovered)',
       checkedAt: now,
     };
   });
 
-  const tailscalePeers: TailscaleLivePeer[] = (config.tailscale?.peers || []).map((p, idx) => ({
-    hostName: p.name,
-    dnsName: `${p.name}.${config.tailscale?.tailnetName || 'tailnet.ts.net'}`,
+  const demoTailmesh = buildDemoTailmeshSnapshot(config);
+  const tailscalePeers: TailscaleLivePeer[] = demoTailmesh.peers.map((p) => ({
+    hostName: p.hostName,
+    dnsName: p.dnsName,
     tailscaleIp: p.tailscaleIp,
+    tailscaleIps: p.tailscaleIps,
     os: p.os,
-    online: idx < 5,
-    curAddr: p.lanIp ? `${p.lanIp}:41641` : undefined,
-    txBytes: (idx + 1) * 18_400_000,
-    rxBytes: (idx + 1) * 42_100_000,
+    online: p.online,
+    active: p.active,
+    isSelf: p.connectionType === 'self',
+    curAddr: p.curAddr,
+    relay: p.relay,
+    tags: p.tags,
+    userLogin: p.userLogin,
+    advertisedRoutes: p.advertisedRoutes,
+    approvedRoutes: p.approvedRoutes,
+    txBytes: p.txBytes,
+    rxBytes: p.rxBytes,
   }));
 
   return {

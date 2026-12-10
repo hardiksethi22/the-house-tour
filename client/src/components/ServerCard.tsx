@@ -10,6 +10,8 @@ import type { HostTelemetry, SanitizedServerConfig } from '../../../shared/types
 import { AnimeMascot } from './AnimeMascots';
 import { ACCENT_STYLES, AppIcon } from './AppIcon';
 import { DetailSideCard } from './DetailSideCard';
+import { normalizeDisplayMountPath } from '../utils/format';
+import { copyToClipboard } from '../utils/clipboard';
 import { usePrivacy } from '../utils/privacy';
 
 interface ServerCardProps {
@@ -19,6 +21,7 @@ interface ServerCardProps {
   showMascots: boolean;
   compact?: boolean;
   readOnly?: boolean;
+  hostFsPrefix?: string;
   onOpenTerminal: (server: SanitizedServerConfig) => void;
   onBrowseFiles: (server: SanitizedServerConfig) => void;
   onInspectDisks: (serverId: string) => void;
@@ -132,6 +135,7 @@ export const ServerCard: React.FC<ServerCardProps> = ({
   showMascots,
   compact = false,
   readOnly = false,
+  hostFsPrefix,
   onOpenTerminal,
   onBrowseFiles,
   onInspectDisks,
@@ -151,12 +155,10 @@ export const ServerCard: React.FC<ServerCardProps> = ({
   const displayIp = privacy.redactIp(server.tailscaleIp);
 
   const copyIp = async () => {
-    try {
-      await navigator.clipboard.writeText(displayIp);
+    const ok = await copyToClipboard(displayIp, { toastLabel: `Copied ${displayIp}` });
+    if (ok) {
       setCopied(true);
       setTimeout(() => setCopied(false), 1400);
-    } catch {
-      // Ignore
     }
   };
 
@@ -459,7 +461,9 @@ export const ServerCard: React.FC<ServerCardProps> = ({
               {telemetry!.disks!.map((d) => (
                 <div key={d.mountpoint} className="px-4 py-2.5 space-y-1 text-xs">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono font-semibold ink-1">{privacy.redactPath(d.mountpoint)}</span>
+                    <span className="font-mono font-semibold ink-1">
+                      {privacy.redactPath(normalizeDisplayMountPath(d.mountpoint, hostFsPrefix))}
+                    </span>
                     <span className="font-mono ink-2 tabular-nums">
                       {d.usedGb}/{d.totalGb} GB ({d.usedPercent}%)
                     </span>

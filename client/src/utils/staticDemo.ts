@@ -359,19 +359,32 @@ export function buildStaticDemoOverview(cfg: SanitizedHomelabConfig): OverviewPa
 
   cfg.apps.forEach((a: AppConfig, idx: number) => {
     const degraded = a.id === 'beszel';
+    const isAclDockerFallback = a.id === 'jellyfin' || a.serverId === 'home-node';
     appHealth[a.id] = {
       appId: a.id,
       state: degraded ? 'degraded' : 'healthy',
       reachable: true,
-      statusCode: 200,
-      latencyMs: 9 + idx * 5,
-      reason: degraded ? 'Awaiting telemetry response' : 'HTTP 200',
+      ...(isAclDockerFallback && !degraded
+        ? {
+            probeSource: 'docker-fallback' as const,
+            reason: 'via Docker · HTTP blocked by ACL',
+          }
+        : {
+            statusCode: 200,
+            latencyMs: 9 + idx * 5,
+            probeSource: 'http' as const,
+            reason: degraded ? 'Awaiting telemetry response' : 'HTTP 200',
+          }),
       checkedAt: now,
     };
     appInsights[a.id] = {
       appId: a.id,
       status: degraded ? 'degraded' : 'ok',
-      summary: degraded ? 'Waiting for Beszel API auth' : '14,820 photos · 1,142 videos',
+      summary: degraded
+        ? 'Waiting for Beszel API auth'
+        : isAclDockerFallback
+          ? 'Container running (ACL blocks HTTP API)'
+          : '14,820 photos · 1,142 videos',
       metrics: degraded
         ? []
         : [
@@ -382,6 +395,8 @@ export function buildStaticDemoOverview(cfg: SanitizedHomelabConfig): OverviewPa
     };
   });
 
+  const demoTailmesh = buildStaticDemoTailmeshSnapshot(cfg);
+
   return {
     mode: 'demo',
     timestamp: now,
@@ -390,13 +405,23 @@ export function buildStaticDemoOverview(cfg: SanitizedHomelabConfig): OverviewPa
     discoveredApps,
     appHealth,
     appInsights,
-    tailscalePeers: cfg.servers.map((s) => ({
-      hostName: s.name,
-      dnsName: `${s.name}.example.ts.net`,
-      tailscaleIp: s.tailscaleIp,
-      os: s.os,
-      online: true,
-      curAddr: '192.0.2.10:41641',
+    tailscalePeers: demoTailmesh.peers.map((p) => ({
+      hostName: p.hostName,
+      dnsName: p.dnsName,
+      tailscaleIp: p.tailscaleIp,
+      tailscaleIps: p.tailscaleIps,
+      os: p.os,
+      online: p.online,
+      active: p.active,
+      isSelf: p.connectionType === 'self',
+      curAddr: p.curAddr,
+      relay: p.relay,
+      tags: p.tags,
+      userLogin: p.userLogin,
+      advertisedRoutes: p.advertisedRoutes,
+      approvedRoutes: p.approvedRoutes,
+      txBytes: p.txBytes,
+      rxBytes: p.rxBytes,
     })),
   };
 }
@@ -547,6 +572,26 @@ export function buildStaticDemoTailmeshSnapshot(cfg: SanitizedHomelabConfig): Ta
       rxBytes: 192_300_000,
       zone: 'cloud-edge',
       exposedPorts: ['8384 Syncthing'],
+    },
+    {
+      id: 'phone-android',
+      hostName: 'pixel-phone',
+      dnsName: `pixel-phone.${tailnetName}`,
+      tailscaleIp: '100.64.0.45',
+      os: 'android',
+      role: 'Personal Mobile Client',
+      connectionType: 'offline',
+      tags: [],
+      userLogin: 'ops@example.com',
+      expiryDisabled: false,
+      keyExpiry: new Date(Date.now() + 140 * 86400_000).toISOString(),
+      advertisedRoutes: [],
+      approvedRoutes: [],
+      online: false,
+      active: false,
+      txBytes: 12_400_000,
+      rxBytes: 48_900_000,
+      zone: 'admin',
     },
   ];
 

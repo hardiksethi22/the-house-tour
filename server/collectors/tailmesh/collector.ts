@@ -15,7 +15,13 @@ import type {
   TailmeshZone,
   TailscaleLivePeer,
 } from '../../../shared/types.js';
-import { invalidateTailscaleOverviewCache, parseTailscaleStatusJson } from '../../collectors.js';
+import {
+  fetchTailscaleLiveSources,
+  invalidateTailscaleOverviewCache,
+  parseTailscaleApiDevices,
+} from '../../collectors.js';
+
+export { parseTailscaleApiDevices };
 import { probeHttpEndpoint } from '../../httpProbe.js';
 import { getSecretValue } from '../../secrets.js';
 import { execSshRaw } from '../../sshClient.js';
@@ -173,67 +179,13 @@ async function probeOnlinePeerPaths(
   await activePathProbe;
 }
 
-interface TailscaleApiDevice {
-  id?: string;
-  nodeId?: string;
-  hostname?: string;
-  name?: string;
-  addresses?: string[];
-  os?: string;
-  lastSeen?: string;
-  connectedToControl?: boolean;
-  tags?: string[];
-  user?: string;
-  keyExpiryDisabled?: boolean;
-  expires?: string;
-  advertisedRoutes?: string[];
-  enabledRoutes?: string[];
-  isExternal?: boolean;
-}
-
-export function parseTailscaleApiDevices(rawJson: string): TailscaleLivePeer[] {
-  const parsed = JSON.parse(rawJson) as { devices?: TailscaleApiDevice[] };
-  const devices = Array.isArray(parsed.devices) ? parsed.devices : [];
-  const now = Date.now();
-
-  return devices.map((d) => {
-    const dnsName = (d.name || '').replace(/\.$/, '');
-    const hostName = d.hostname || dnsName.split('.')[0] || d.id || 'peer';
-    const ipv4 = (d.addresses || []).find((a) => !a.includes(':')) || d.addresses?.[0] || '';
-    const lastSeenMs = d.lastSeen ? Date.parse(d.lastSeen) : NaN;
-    const online =
-      d.connectedToControl ??
-      (!Number.isNaN(lastSeenMs) && now - lastSeenMs < 5 * 60 * 1000);
-    const isHostCidr = (r: string) =>
-      r.endsWith('/32') || r.endsWith('/128') || r === '0.0.0.0/0' || r === '::/0';
-    const advertised = (d.advertisedRoutes || []).filter((r) => !isHostCidr(r));
-    const approved = (d.enabledRoutes || []).filter((r) => !isHostCidr(r));
-
-    return {
-      hostName,
-      dnsName,
-      tailscaleIp: ipv4,
-      tailscaleIps: d.addresses,
-      os: d.os || 'linux',
-      online,
-      lastSeen: d.lastSeen,
-      tags: d.tags,
-      userLogin: d.user,
-      expiryDisabled: d.keyExpiryDisabled,
-      keyExpiry: d.keyExpiryDisabled ? undefined : d.expires,
-      advertisedRoutes: advertised,
-      approvedRoutes: approved,
-    };
-  });
-}
-
 function resolveTailscaleSourceServer(config: HomelabConfig): ServerConfig | undefined {
   if (config.tailscale?.sourceNodeId) {
     const exact = config.servers.find((s) => s.id === config.tailscale?.sourceNodeId);
-    if (exact?.ssh?.enabled !== false && exact?.ssh?.host) return exact;
+    if (exact?.ssh?.enabled !== false && (exact?.ssh?.host || exact?.tailscaleIp)) return exact;
   }
   return config.servers.find(
-    (s) => s.ssh?.enabled !== false && s.ssh?.host && s.metricsMode !== 'ssh-termux',
+    (s) => s.ssh?.enabled !== false && (s.ssh?.host || s.tailscaleIp) && s.metricsMode !== 'ssh-termux',
   );
 }
 
@@ -242,74 +194,12 @@ async function fetchLivePeersFromSources(config: HomelabConfig): Promise<{
   source: TailmeshSnapshot['source'];
   warnings: string[];
 }> {
-  const warnings: string[] = [];
-
-  // 1. Local tailscale CLI (skip cleanly if binary is absent in Alpine container)
-  try {
-    const { stdout } = await execFileAsync('tailscale', ['status', '--json'], { timeout: 2500 });
-    const parsed = parseTailscaleStatusJson(stdout);
-    if (parsed.length > 0) {
-      return { peers: parsed, source: 'local-cli', warnings };
-    }
-  } catch (err) {
-    const code = err && typeof err === 'object' && 'code' in err ? String((err as { code?: string }).code) : '';
-    if (code !== 'ENOENT') {
-      warnings.push('Local tailscale CLI unavailable or daemon not running; checking remote SSH fallback.');
-    }
-  }
-
-  // 2. Remote tailscale status --json over ssh2
-  const sourceServer = resolveTailscaleSourceServer(config);
-  if (sourceServer) {
-    try {
-      const res = await execSshRaw(sourceServer, 'tailscale status --json', {
-        timeoutMs: 4500,
-        allowNonZero: true,
-      });
-      const out = res.stdout.toString('utf8');
-      const parsed = parseTailscaleStatusJson(out);
-      if (parsed.length > 0) {
-        return { peers: parsed, source: 'ssh-cli', warnings };
-      }
-      warnings.push(`Remote tailscale CLI on ${sourceServer.name} returned no peers.`);
-    } catch (err) {
-      warnings.push(
-        `SSH Tailscale collection via ${sourceServer.name} failed: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-  }
-
-  // 3. Tailscale REST API fallback
-  const apiKey = getSecretValue('TAILSCALE_API_KEY');
-  const tailnet = config.tailscale?.tailnet || config.tailscale?.tailnetName;
-  if (apiKey && tailnet) {
-    try {
-      const res = await probeHttpEndpoint(
-        `https://api.tailscale.com/api/v2/tailnet/${encodeURIComponent(tailnet)}/devices?fields=all`,
-        {
-          timeoutMs: 5000,
-          readBody: true,
-          allowSelfSignedFallback: false,
-          headers: {
-            Authorization: `Bearer ${apiKey}`,
-            Accept: 'application/json',
-          },
-        },
-      );
-      if (res.ok && res.bodyText) {
-        const parsed = parseTailscaleApiDevices(res.bodyText);
-        if (parsed.length > 0) {
-          return { peers: parsed, source: 'tailscale-api', warnings };
-        }
-      }
-      warnings.push(`Tailscale API /devices returned HTTP ${res.status || 'error'}.`);
-    } catch (err) {
-      warnings.push(`Tailscale API query failed: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }
-
-  warnings.push('Using configured Tailscale peers fallback (live tailscale CLI / API unavailable).');
-  return { peers: [], source: 'config-fallback', warnings };
+  const res = await fetchTailscaleLiveSources(config);
+  return {
+    peers: res.peers,
+    source: res.source,
+    warnings: res.warnings,
+  };
 }
 
 async function loadPolicy(
@@ -374,7 +264,11 @@ async function loadPolicy(
   return { policy: null, source: 'none' };
 }
 
-function determinePeerZone(
+/**
+ * Deterministically assigns a peer into a topology zone from ACL tags, subnet routes,
+ * and configured nodes[] entries rather than assuming mobile OS types are edge servers.
+ */
+export function determinePeerZone(
   live: TailscaleLivePeer | undefined,
   server: ServerConfig | undefined,
   approvedRoutes: string[],
@@ -384,21 +278,19 @@ function determinePeerZone(
   if (
     tags.some((t) => /home|nas|vault|storage|router/i.test(t)) ||
     approvedRoutes.length > 0 ||
-    advertisedRoutes.length > 0 ||
-    server?.metricsMode === 'ssh-linux' ||
-    Boolean(server?.lanIp)
+    advertisedRoutes.length > 0
   ) {
     return 'homeserver';
   }
-  if (
-    tags.some((t) => /cloud|edge|server|oci|vps/i.test(t)) ||
-    server?.metricsMode === 'local-linux' ||
-    server?.metricsMode === 'ssh-termux' ||
-    /android/i.test(live?.os || server?.os || '')
-  ) {
+  if (tags.some((t) => /cloud|edge|server|oci|vps/i.test(t))) {
     return 'cloud-edge';
   }
-  if (server) return 'cloud-edge';
+  if (server) {
+    if (server.metricsMode === 'ssh-linux' || Boolean(server.lanIp)) {
+      return 'homeserver';
+    }
+    return 'cloud-edge';
+  }
   return 'admin';
 }
 

@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
-import { Activity, ArrowUpDown, RefreshCw } from 'lucide-react';
+import { Activity, ArrowUpDown, Check, Copy, RefreshCw } from 'lucide-react';
 import type { TailmeshPeer } from '../../../../shared/types';
+import { copyToClipboard } from '../../utils/clipboard';
 import { usePrivacy } from '../../utils/privacy';
 
 interface TailmeshPeersTableProps {
@@ -30,6 +31,16 @@ export const TailmeshPeersTable: React.FC<TailmeshPeersTableProps> = ({
   const privacy = usePrivacy();
   const [sortBy, setSortBy] = useState<SortField>('name');
   const [sortAsc, setSortAsc] = useState(true);
+  const [copiedIp, setCopiedIp] = useState<string | null>(null);
+
+  const handleCopyIp = async (ip: string) => {
+    const shown = privacy.redactIp(ip);
+    const ok = await copyToClipboard(shown, { toastLabel: `Copied ${shown}` });
+    if (ok) {
+      setCopiedIp(ip);
+      setTimeout(() => setCopiedIp((cur) => (cur === ip ? null : cur)), 1400);
+    }
+  };
 
   const toggleSort = (field: SortField) => {
     if (sortBy === field) setSortAsc((a) => !a);
@@ -60,7 +71,132 @@ export const TailmeshPeersTable: React.FC<TailmeshPeersTableProps> = ({
 
   return (
     <div className="liquid-glass-subtle rounded-2xl overflow-hidden">
-      <div className="overflow-x-auto">
+      {/* Mobile Stacked Peer Cards */}
+      <div className="md:hidden divide-y divide-white/[0.06]">
+        {sortedPeers.map((peer) => {
+          const pinging = pingingIps.has(peer.tailscaleIp);
+          const selected = selectedPeerId === peer.id;
+          const displayIp = privacy.redactIp(peer.tailscaleIp);
+          const transportLabel = !peer.online
+            ? 'offline'
+            : peer.connectionType === 'derp'
+              ? `DERP:${privacy.redactRelay(peer.relay || 'rel')}`
+              : peer.connectionType;
+
+          return (
+            <div
+              key={`mob-${peer.id}`}
+              onClick={() => onSelectPeer(peer)}
+              className={`p-3.5 space-y-2.5 cursor-pointer transition ${
+                selected ? 'bg-white/[0.06]' : 'hover:bg-white/[0.025]'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    className={`h-2 w-2 rounded-full shrink-0 ${
+                      peer.online ? 'bg-emerald-400' : 'bg-zinc-600'
+                    }`}
+                  />
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="truncate text-xs font-semibold ink-1">
+                        {privacy.redactHostName(peer.nodeId || peer.id, peer.hostName)}
+                      </span>
+                      {peer.connectionType === 'self' && (
+                        <span className="badge-mint rounded-full border px-1.5 py-0 font-mono text-[9.5px] shrink-0">
+                          self
+                        </span>
+                      )}
+                    </div>
+                    <div className="truncate font-mono text-[10.5px] ink-3">
+                      {peer.os} · {privacy.redactText(peer.dnsName)}
+                    </div>
+                  </div>
+                </div>
+
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10.5px] shrink-0 ${
+                    !peer.online
+                      ? 'surface-chip ink-3'
+                      : peer.connectionType === 'derp'
+                        ? 'pill-warn'
+                        : peer.connectionType === 'direct'
+                          ? 'pill-ok'
+                          : 'badge-sky'
+                  }`}
+                >
+                  {transportLabel}
+                  {peer.latencyMs !== undefined && ` · ${peer.latencyMs}ms`}
+                </span>
+              </div>
+
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void handleCopyIp(peer.tailscaleIp);
+                  }}
+                  className="surface-chip inline-flex items-center gap-1.5 rounded-lg px-2 py-1 font-mono text-[11px] ink-1 cursor-pointer"
+                  title="Copy Tailscale IP"
+                >
+                  <span>{displayIp}</span>
+                  {copiedIp === peer.tailscaleIp ? (
+                    <Check className="w-3 h-3 text-emerald-400" />
+                  ) : (
+                    <Copy className="w-3 h-3 ink-3" />
+                  )}
+                </button>
+
+                <span className="font-mono text-[10.5px] ink-3 tabular-nums">
+                  {formatBytes(peer.rxBytes)} / {formatBytes(peer.txBytes)}
+                </span>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 pt-0.5">
+                <div className="flex flex-wrap items-center gap-1 min-w-0">
+                  {peer.tags.map((t) => (
+                    <span key={t} className="badge-lavender rounded border px-1.5 py-0.5 font-mono text-[10px]">
+                      {t}
+                    </span>
+                  ))}
+                  {peer.approvedRoutes.map((r) => (
+                    <span key={r} className="badge-peach rounded border px-1.5 py-0.5 font-mono text-[10px]">
+                      {privacy.redactText(r)}
+                    </span>
+                  ))}
+                  {peer.tags.length === 0 && peer.approvedRoutes.length === 0 && (
+                    <span className="surface-chip rounded-full border border-white/[0.08] px-2 py-0.5 font-mono text-[10px] ink-3">
+                      member
+                    </span>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  disabled={pinging || !peer.tailscaleIp || !peer.online || peer.connectionType === 'self'}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onPingPeer(peer);
+                  }}
+                  className="liquid-pill inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium cursor-pointer disabled:opacity-45 shrink-0"
+                >
+                  {pinging ? (
+                    <RefreshCw className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <Activity className="w-3 h-3 text-emerald-400" />
+                  )}
+                  Ping
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Desktop Table */}
+      <div className="hidden md:block overflow-x-auto">
         <table className="w-full border-collapse text-left text-xs">
           <thead>
             <tr className="border-b border-white/[0.08] bg-white/[0.02] text-[10.5px] uppercase tracking-wider ink-3">
@@ -138,7 +274,9 @@ export const TailmeshPeersTable: React.FC<TailmeshPeersTableProps> = ({
                         </span>
                       ))}
                       {peer.tags.length === 0 && peer.approvedRoutes.length === 0 && (
-                        <span className="text-[10.5px] ink-3">{peer.userLogin ? privacy.redactText(peer.userLogin) : 'member'}</span>
+                        <span className="surface-chip rounded-full border border-white/[0.08] px-2 py-0.5 font-mono text-[10px] ink-3">
+                          member
+                        </span>
                       )}
                     </div>
                   </td>

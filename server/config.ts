@@ -145,6 +145,7 @@ export function sanitizeConfig(
     trustedUser: securityMeta?.trustedUser,
     terminalPinRequired,
     configuredSecretKeys: getConfiguredSecretKeys(),
+    hostFsPrefix: config.hostFsPrefix,
     brand: config.brand,
     integrations: config.integrations,
     servers: config.servers.map(sanitizeServer),

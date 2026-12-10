@@ -23,6 +23,7 @@ import type {
   HostTelemetry,
   SanitizedHomelabConfig,
 } from '../../../shared/types';
+import { normalizeDisplayMountPath } from '../utils/format';
 import { usePrivacy } from '../utils/privacy';
 
 interface GoblinDiagramModalProps {
@@ -568,7 +569,7 @@ const LiveMeshBlueprint: React.FC<{
                   </div>
                   {telemetry.disks.map((d) => (
                     <div key={d.mountpoint} className="flex items-center justify-between font-mono text-[10px]">
-                      <span className="truncate text-[#c9d1d9]">{d.mountpoint}</span>
+                      <span className="truncate text-[#c9d1d9]">{privacy.redactPath(normalizeDisplayMountPath(d.mountpoint, config.hostFsPrefix))}</span>
                       <span className="text-[#8b949e]">
                         {d.usedGb}/{d.totalGb} GB ({d.usedPercent}%)
                       </span>

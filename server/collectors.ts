@@ -15,12 +15,13 @@ import type {
   ServiceHealthState,
   TailscaleLivePeer,
 } from '../shared/types.js';
-import { buildAutoDiscoveredApps } from '../shared/autoApps.js';
+import { buildAutoDiscoveredApps, findContainerForApp } from '../shared/autoApps.js';
 import { collectAllAppInsights } from './appInsights.js';
 import { buildDemoOverview } from './demoData.js';
 import { probeHttpEndpoint } from './httpProbe.js';
 import { enrichContainersWithUpdates } from './imageUpdates.js';
-import { closeAllPooledSshClients, execSshCommand } from './sshClient.js';
+import { getSecretValue } from './secrets.js';
+import { closeAllPooledSshClients, execSshCommand, execSshRaw } from './sshClient.js';
 import { applyRecentTailmeshProbeToPeers } from './collectors/tailmesh/pingState.js';
 import { hydrateHostsViaBeszel } from './beszelMetrics.js';
 
@@ -884,6 +885,11 @@ async function collectServerLive(
   }
 }
 
+export interface ProbeAppHealthOptions {
+  containers?: ContainerInfo[];
+  server?: ServerConfig;
+}
+
 export function reconcileServiceHealth(
   app: AppConfig,
   health: AppHealthStatus,
@@ -903,6 +909,16 @@ export function reconcileServiceHealth(
       state: 'unreachable',
       reason: health.reason || 'Endpoint unreachable',
     };
+  }
+  if (health.probeSource === 'docker-fallback' || health.probeSource === 'docker') {
+    if (insight?.status === 'ok') {
+      return {
+        ...health,
+        state: 'healthy',
+        reason: health.reason || 'Healthy via Docker',
+      };
+    }
+    return health;
   }
   if (insight?.status === 'auth-needed') {
     return {
@@ -928,12 +944,210 @@ export function reconcileServiceHealth(
   };
 }
 
-export async function probeAppHealth(app: AppConfig, hostOnline?: boolean): Promise<AppHealthStatus> {
+function evaluateDockerContainerHealth(
+  app: AppConfig,
+  containers: ReadonlyArray<ContainerInfo>,
+  started: number,
+  checkedAt: string,
+  source: 'docker' | 'docker-fallback',
+  failureReason?: string,
+): AppHealthStatus | null {
+  const container = findContainerForApp(app, containers);
+  const latencyMs = Date.now() - started;
+
+  if (!container) {
+    if (source === 'docker') {
+      return {
+        appId: app.id,
+        state: 'unreachable',
+        reachable: false,
+        latencyMs,
+        probeSource: 'docker',
+        reason: 'Linked container not found on node',
+        checkedAt,
+      };
+    }
+    return null;
+  }
+
+  if (container.state === 'running' && container.health !== 'unhealthy') {
+    return {
+      appId: app.id,
+      state: 'healthy',
+      reachable: true,
+      latencyMs,
+      probeSource: source,
+      reason:
+        source === 'docker-fallback'
+          ? 'via Docker · HTTP blocked by ACL'
+          : container.health === 'healthy'
+            ? 'Container running & healthy (Docker)'
+            : `Container running via Docker (${container.status})`,
+      checkedAt,
+    };
+  }
+
+  const stateDetail = container.health === 'unhealthy' ? 'unhealthy' : container.state;
+  return {
+    appId: app.id,
+    state: 'unreachable',
+    reachable: false,
+    latencyMs,
+    probeSource: source === 'docker' ? 'docker' : 'http',
+    reason:
+      source === 'docker'
+        ? `Container ${stateDetail} (${container.status})`
+        : `${failureReason || 'HTTP unreachable'}; container ${stateDetail}`,
+    checkedAt,
+  };
+}
+
+async function probeAppViaSshHttp(
+  app: AppConfig,
+  server: ServerConfig | undefined,
+  hostOnline: boolean | undefined,
+  started: number,
+  checkedAt: string,
+): Promise<AppHealthStatus> {
+  if (hostOnline === false) {
+    return {
+      appId: app.id,
+      state: 'offline',
+      reachable: false,
+      latencyMs: Date.now() - started,
+      probeSource: 'ssh-http',
+      reason: 'Host offline',
+      checkedAt,
+    };
+  }
+  if (!server || !server.ssh?.enabled) {
+    return {
+      appId: app.id,
+      state: 'unreachable',
+      reachable: false,
+      latencyMs: Date.now() - started,
+      probeSource: 'ssh-http',
+      reason: 'SSH transport unavailable for ssh-http check',
+      checkedAt,
+    };
+  }
+
+  const rawTarget = (app.healthUrl || app.url).trim();
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(rawTarget);
+  } catch {
+    return {
+      appId: app.id,
+      state: 'unreachable',
+      reachable: false,
+      latencyMs: Date.now() - started,
+      probeSource: 'ssh-http',
+      reason: 'Invalid health probe URL',
+      checkedAt,
+    };
+  }
+
+  if (
+    (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') ||
+    /[\s'"`$\\;<>|&\0\r\n]/.test(parsedUrl.href)
+  ) {
+    return {
+      appId: app.id,
+      state: 'unreachable',
+      reachable: false,
+      latencyMs: Date.now() - started,
+      probeSource: 'ssh-http',
+      reason: 'Unsupported or unsafe URL for ssh-http probe',
+      checkedAt,
+    };
+  }
+
+  const safeHref = parsedUrl.href;
+  const cmd = `timeout 4 sh -c 'if command -v curl >/dev/null 2>&1; then curl -ksS -o /dev/null -w "%{http_code}" --max-time 3 "$1" 2>/dev/null || echo 000; elif command -v wget >/dev/null 2>&1; then wget -q --spider --timeout=3 --no-check-certificate "$1" >/dev/null 2>&1 && echo 200 || echo 000; else echo 000; fi' _ '${safeHref}'`;
+
+  try {
+    const out = await execSshCommand(server, cmd, 4500);
+    const match = out.trim().match(/(\d{3})\s*$/);
+    const code = match ? Number(match[1]) : 0;
+    const latencyMs = Date.now() - started;
+    if (code > 0 && code < 500) {
+      return {
+        appId: app.id,
+        state: 'healthy',
+        reachable: true,
+        statusCode: code,
+        latencyMs,
+        probeSource: 'ssh-http',
+        reason: `HTTP ${code} via SSH`,
+        checkedAt,
+      };
+    }
+    return {
+      appId: app.id,
+      state: 'unreachable',
+      reachable: false,
+      statusCode: code || undefined,
+      latencyMs,
+      probeSource: 'ssh-http',
+      reason: code >= 500 ? `HTTP ${code} via SSH` : 'Connection timeout via SSH HTTP probe',
+      checkedAt,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'SSH HTTP probe failed';
+    return {
+      appId: app.id,
+      state: 'unreachable',
+      reachable: false,
+      latencyMs: Date.now() - started,
+      probeSource: 'ssh-http',
+      reason: msg,
+      checkedAt,
+    };
+  }
+}
+
+export async function probeAppHealth(
+  app: AppConfig,
+  hostOnline?: boolean,
+  options: ProbeAppHealthOptions = {},
+): Promise<AppHealthStatus> {
+  const strategy = app.healthCheckStrategy ?? 'auto';
+  const started = Date.now();
+  const checkedAt = new Date().toISOString();
+
+  if (strategy === 'docker') {
+    if (hostOnline === false) {
+      return {
+        appId: app.id,
+        state: 'offline',
+        reachable: false,
+        latencyMs: Date.now() - started,
+        probeSource: 'docker',
+        reason: 'Host offline',
+        checkedAt,
+      };
+    }
+    return (
+      evaluateDockerContainerHealth(app, options.containers || [], started, checkedAt, 'docker') ?? {
+        appId: app.id,
+        state: 'unreachable',
+        reachable: false,
+        latencyMs: Date.now() - started,
+        probeSource: 'docker',
+        reason: 'Linked container not found on node',
+        checkedAt,
+      }
+    );
+  }
+
+  if (strategy === 'ssh-http') {
+    return probeAppViaSshHttp(app, options.server, hostOnline, started, checkedAt);
+  }
+
   const candidates = Array.from(
     new Set([app.healthUrl || app.url, app.altUrl].filter((u): u is string => Boolean(u))),
   );
-  const started = Date.now();
-  const checkedAt = new Date().toISOString();
 
   let lastFailureReason = 'Connection failed';
   for (const target of candidates) {
@@ -949,12 +1163,24 @@ export async function probeAppHealth(app: AppConfig, hostOnline?: boolean): Prom
         : hostOnline === false
           ? 'offline'
           : 'unreachable';
+      if (!reachable && strategy === 'auto' && hostOnline !== false && options.containers?.length) {
+        const dockerResult = evaluateDockerContainerHealth(
+          app,
+          options.containers,
+          started,
+          checkedAt,
+          'docker-fallback',
+          `HTTP ${res.status}`,
+        );
+        if (dockerResult) return dockerResult;
+      }
       return {
         appId: app.id,
         state,
         reachable,
         statusCode: res.status,
         latencyMs: Date.now() - started,
+        probeSource: 'http',
         reason: res.selfSigned ? `HTTP ${res.status} (self-signed TLS)` : `HTTP ${res.status}`,
         checkedAt,
       };
@@ -968,11 +1194,24 @@ export async function probeAppHealth(app: AppConfig, hostOnline?: boolean): Prom
     }
   }
 
+  if (strategy === 'auto' && hostOnline !== false && options.containers?.length) {
+    const dockerResult = evaluateDockerContainerHealth(
+      app,
+      options.containers,
+      started,
+      checkedAt,
+      'docker-fallback',
+      lastFailureReason,
+    );
+    if (dockerResult) return dockerResult;
+  }
+
   return {
     appId: app.id,
     state: hostOnline === false ? 'offline' : 'unreachable',
     reachable: false,
     latencyMs: Date.now() - started,
+    probeSource: 'http',
     reason: hostOnline === false ? 'Host offline' : lastFailureReason,
     checkedAt,
   };
@@ -996,19 +1235,105 @@ interface RawTailscaleNodeJson {
   Expired?: boolean;
   PrimaryRoutes?: string[];
   AllowedIPs?: string[];
+  Routes?: string[];
+  AdvertisedRoutes?: string[];
   ExitNode?: boolean;
   ExitNodeOption?: boolean;
 }
 
-function extractSubnetRoutes(node: RawTailscaleNodeJson): {
+function expandIpv6Hextets(addr: string): number[] | null {
+  const clean = addr.split('%')[0]?.trim().toLowerCase() || '';
+  if (!clean) return null;
+  const parts = clean.split('::');
+  if (parts.length > 2) return null;
+
+  const left = parts[0] ? parts[0].split(':').filter(Boolean) : [];
+  const right = parts.length === 2 && parts[1] ? parts[1].split(':').filter(Boolean) : [];
+  const missing = 8 - (left.length + right.length);
+  if ((parts.length === 1 && left.length !== 8) || missing < 0) return null;
+
+  const full = [
+    ...left,
+    ...(parts.length === 2 ? Array<string>(missing).fill('0') : []),
+    ...right,
+  ];
+  if (full.length !== 8) return null;
+
+  const nums: number[] = [];
+  for (const hex of full) {
+    if (!/^[0-9a-f]{1,4}$/i.test(hex)) return null;
+    nums.push(parseInt(hex, 16));
+  }
+  return nums;
+}
+
+/**
+ * Returns true if a CIDR is a host route (/32, /128), default exit route,
+ * or Tailscale-internal CGNAT / ULA range that must not count as an advertised LAN subnet.
+ */
+export function isTailnetReservedOrHostCidr(cidr: string): boolean {
+  const trimmed = cidr.trim().toLowerCase();
+  const slashIdx = trimmed.indexOf('/');
+  if (slashIdx <= 0) return true;
+
+  const addr = trimmed.slice(0, slashIdx);
+  const prefix = Number(trimmed.slice(slashIdx + 1));
+  if (!Number.isInteger(prefix) || prefix <= 0) return true;
+
+  if (addr.includes('.')) {
+    if (prefix >= 32) return true;
+    const octets = addr.split('.');
+    if (octets.length !== 4) return true;
+    const nums = octets.map((o) => (/^\d+$/.test(o) ? Number(o) : -1));
+    if (nums.some((n) => n < 0 || n > 255)) return true;
+    const [o1, o2] = nums;
+    // Tailscale CGNAT 100.64.0.0/10
+    if (o1 === 100 && o2 >= 64 && o2 <= 127 && prefix >= 10) return true;
+    // Loopback / link-local
+    if (o1 === 127 || (o1 === 169 && o2 === 254)) return true;
+    return false;
+  }
+
+  if (addr.includes(':')) {
+    if (prefix >= 128) return true;
+    const hextets = expandIpv6Hextets(addr);
+    if (!hextets) return true;
+    // Tailscale ULA fd7a:115c:a1e0::/48
+    if (hextets[0] === 0xfd7a && hextets[1] === 0x115c && hextets[2] === 0xa1e0 && prefix >= 48) {
+      return true;
+    }
+    // IPv6 link-local fe80::/10
+    if ((hextets[0] & 0xffc0) === 0xfe80) return true;
+    return false;
+  }
+
+  return true;
+}
+
+export function filterSubnetRoutes(cidrs?: ReadonlyArray<string>): string[] {
+  if (!cidrs || cidrs.length === 0) return [];
+  const unique = new Set<string>();
+  for (const raw of cidrs) {
+    const trimmed = raw.trim();
+    if (!trimmed || isTailnetReservedOrHostCidr(trimmed)) continue;
+    unique.add(trimmed);
+  }
+  return Array.from(unique);
+}
+
+export function extractSubnetRoutes(node: RawTailscaleNodeJson): {
   advertisedRoutes: string[];
   approvedRoutes: string[];
 } {
-  const isHostCidr = (cidr: string) =>
-    cidr.endsWith('/32') || cidr.endsWith('/128') || cidr === '0.0.0.0/0' || cidr === '::/0';
-  const approved = (node.PrimaryRoutes || []).filter((r) => !isHostCidr(r));
-  const allowed = (node.AllowedIPs || []).filter((r) => !isHostCidr(r));
-  const combined = Array.from(new Set([...approved, ...allowed]));
+  const approved = filterSubnetRoutes(node.PrimaryRoutes);
+  const combined = Array.from(
+    new Set([
+      ...approved,
+      ...filterSubnetRoutes(node.AllowedIPs),
+      ...filterSubnetRoutes(node.Routes),
+      ...filterSubnetRoutes(node.AdvertisedRoutes),
+    ]),
+  );
   return {
     advertisedRoutes: combined,
     approvedRoutes: approved,
@@ -1087,39 +1412,220 @@ export function parseTailscaleStatusJson(raw: string): TailscaleLivePeer[] {
   }
 }
 
+interface TailscaleApiDeviceShape {
+  id?: string;
+  nodeId?: string;
+  hostname?: string;
+  name?: string;
+  addresses?: string[];
+  os?: string;
+  lastSeen?: string;
+  connectedToControl?: boolean;
+  tags?: string[];
+  user?: string;
+  keyExpiryDisabled?: boolean;
+  expires?: string;
+  advertisedRoutes?: string[];
+  enabledRoutes?: string[];
+}
+
+export function parseTailscaleApiDevices(rawJson: string): TailscaleLivePeer[] {
+  const parsed = JSON.parse(rawJson) as { devices?: TailscaleApiDeviceShape[] };
+  const devices = Array.isArray(parsed.devices) ? parsed.devices : [];
+  const now = Date.now();
+
+  return devices.map((d) => {
+    const dnsName = (d.name || '').replace(/\.$/, '');
+    const hostName = d.hostname || dnsName.split('.')[0] || d.id || 'peer';
+    const ipv4 = (d.addresses || []).find((a) => !a.includes(':')) || d.addresses?.[0] || '';
+    const lastSeenMs = d.lastSeen ? Date.parse(d.lastSeen) : NaN;
+    const online =
+      d.connectedToControl ??
+      (!Number.isNaN(lastSeenMs) && now - lastSeenMs < 5 * 60 * 1000);
+    const advertised = filterSubnetRoutes(d.advertisedRoutes);
+    const approved = filterSubnetRoutes(d.enabledRoutes);
+
+    return {
+      hostName,
+      dnsName,
+      tailscaleIp: ipv4,
+      tailscaleIps: d.addresses,
+      os: d.os || 'linux',
+      online,
+      lastSeen: d.lastSeen,
+      tags: d.tags,
+      userLogin: d.user,
+      expiryDisabled: d.keyExpiryDisabled,
+      keyExpiry: d.keyExpiryDisabled ? undefined : d.expires,
+      advertisedRoutes: advertised,
+      approvedRoutes: approved,
+    };
+  });
+}
+
+export type TailscalePeerSourceKind = 'local-cli' | 'ssh-cli' | 'tailscale-api' | 'config-fallback';
+
+/**
+ * Fetches live Tailscale peers honoring explicit tailscale.sourceNodeId over ssh2 first
+ * (for ACL-restricted cloud nodes), falling back cleanly through local CLI -> SSH -> REST API.
+ */
+export async function fetchTailscaleLiveSources(config: HomelabConfig): Promise<{
+  peers: TailscaleLivePeer[];
+  source: TailscalePeerSourceKind;
+  viaLocalCli: boolean;
+  warnings: string[];
+}> {
+  const warnings: string[] = [];
+  const explicitSource = config.tailscale?.sourceNodeId
+    ? config.servers.find((s) => s.id === config.tailscale?.sourceNodeId)
+    : undefined;
+  const attemptedServerIds = new Set<string>();
+
+  const trySshServer = async (srv: ServerConfig): Promise<TailscaleLivePeer[] | null> => {
+    attemptedServerIds.add(srv.id);
+    if (srv.ssh?.enabled === false || (!srv.ssh?.host && !srv.tailscaleIp)) return null;
+    try {
+      const res = await execSshRaw(srv, 'tailscale status --json', {
+        timeoutMs: 4500,
+        allowNonZero: true,
+      });
+      const parsed = parseTailscaleStatusJson(res.stdout.toString('utf8'));
+      if (parsed.length > 0) return parsed;
+      warnings.push(`Remote tailscale CLI on ${srv.name} returned no peers.`);
+    } catch (err) {
+      warnings.push(
+        `SSH Tailscale collection via ${srv.name} failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    return null;
+  };
+
+  // 1. Honor explicit sourceNodeId over SSH first when pointing at a remote node
+  if (explicitSource && explicitSource.metricsMode !== 'local-linux') {
+    const sshPeers = await trySshServer(explicitSource);
+    if (sshPeers) {
+      return { peers: sshPeers, source: 'ssh-cli', viaLocalCli: false, warnings };
+    }
+  }
+
+  // 2. Local tailscale CLI (skip cleanly if binary is absent in Alpine container)
+  try {
+    const { stdout } = await execFileAsync('tailscale', ['status', '--json'], { timeout: 2500 });
+    const parsed = parseTailscaleStatusJson(stdout);
+    if (parsed.length > 0) {
+      return { peers: parsed, source: 'local-cli', viaLocalCli: true, warnings };
+    }
+  } catch (err) {
+    const code = err && typeof err === 'object' && 'code' in err ? String((err as { code?: string }).code) : '';
+    if (code !== 'ENOENT') {
+      warnings.push('Local tailscale CLI unavailable or daemon not running; checking remote SSH fallback.');
+    }
+  }
+
+  // 3. Fallback remote SSH node (any non-Termux Linux server not already attempted)
+  const fallbackSsh = config.servers.find(
+    (s) =>
+      !attemptedServerIds.has(s.id) &&
+      s.ssh?.enabled !== false &&
+      (s.ssh?.host || s.tailscaleIp) &&
+      s.metricsMode !== 'ssh-termux',
+  );
+  if (fallbackSsh) {
+    const sshPeers = await trySshServer(fallbackSsh);
+    if (sshPeers) {
+      return { peers: sshPeers, source: 'ssh-cli', viaLocalCli: false, warnings };
+    }
+  }
+
+  // 4. Tailscale REST API fallback
+  const apiKey = getSecretValue('TAILSCALE_API_KEY');
+  const tailnet = config.tailscale?.tailnet || config.tailscale?.tailnetName;
+  if (apiKey && tailnet) {
+    try {
+      const res = await probeHttpEndpoint(
+        `https://api.tailscale.com/api/v2/tailnet/${encodeURIComponent(tailnet)}/devices?fields=all`,
+        {
+          timeoutMs: 5000,
+          readBody: true,
+          allowSelfSignedFallback: false,
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            Accept: 'application/json',
+          },
+        },
+      );
+      if (res.ok && res.bodyText) {
+        const parsed = parseTailscaleApiDevices(res.bodyText);
+        if (parsed.length > 0) {
+          return { peers: parsed, source: 'tailscale-api', viaLocalCli: false, warnings };
+        }
+      }
+      warnings.push(`Tailscale API /devices returned HTTP ${res.status || 'error'}.`);
+    } catch (err) {
+      warnings.push(`Tailscale API query failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  warnings.push('Using configured Tailscale peers fallback (live tailscale CLI / API unavailable).');
+  return { peers: [], source: 'config-fallback', viaLocalCli: false, warnings };
+}
+
+function appendMissingConfiguredTailnetPeers(
+  livePeers: TailscaleLivePeer[],
+  config: HomelabConfig,
+): TailscaleLivePeer[] {
+  if (livePeers.length === 0) return livePeers;
+  const merged = [...livePeers];
+  const tailnetSuffix = config.tailscale?.tailnetName || 'ts.net';
+
+  for (const cp of config.tailscale?.peers || []) {
+    const exists = merged.some(
+      (p) =>
+        p.tailscaleIp === cp.tailscaleIp ||
+        p.hostName.toLowerCase() === cp.name.toLowerCase() ||
+        p.hostName.toLowerCase() === cp.id.toLowerCase(),
+    );
+    if (exists) continue;
+    const srv = config.servers.find((s) => s.id === cp.id || s.tailscaleIp === cp.tailscaleIp);
+    const routes = srv?.lanIp ? [`${srv.lanIp.split('.').slice(0, 3).join('.')}.0/24`] : [];
+    merged.push({
+      hostName: cp.name,
+      dnsName: `${cp.name}.${tailnetSuffix}`,
+      tailscaleIp: cp.tailscaleIp,
+      os: cp.os,
+      online: false,
+      advertisedRoutes: routes,
+      approvedRoutes: routes,
+    });
+  }
+
+  for (const srv of config.servers) {
+    if (findMatchingTailnetPeer(srv, merged)) continue;
+    const routes = srv.lanIp ? [`${srv.lanIp.split('.').slice(0, 3).join('.')}.0/24`] : [];
+    merged.push({
+      hostName: srv.name,
+      dnsName: `${srv.hostname}.${tailnetSuffix}`,
+      tailscaleIp: srv.tailscaleIp,
+      os: srv.os,
+      online: false,
+      advertisedRoutes: routes,
+      approvedRoutes: routes,
+    });
+  }
+
+  return merged;
+}
+
 async function collectTailscaleLive(config: HomelabConfig, bypassCache = false): Promise<TailscaleLivePeer[]> {
   const now = Date.now();
   if (!bypassCache && tailscaleCache && now - tailscaleCache.fetchedAt < TAILSCALE_CACHE_TTL_MS) {
     return applyRecentTailmeshProbeToPeers(tailscaleCache.peers);
   }
 
-  let peers: TailscaleLivePeer[] = [];
-  let viaLocalCli = false;
-  try {
-    const { stdout } = await execFileAsync('tailscale', ['status', '--json'], { timeout: 2000 });
-    const parsed = parseTailscaleStatusJson(stdout);
-    if (parsed.length > 0) {
-      peers = parsed;
-      viaLocalCli = true;
-    }
-  } catch {
-    // Try SSH on configured sourceNodeId or first Linux server if local tailscale CLI isn't available (e.g. inside container)
-    const sshHost =
-      (config.tailscale?.sourceNodeId
-        ? config.servers.find((s) => s.id === config.tailscale?.sourceNodeId && s.ssh?.enabled)
-        : undefined) ||
-      config.servers.find((s) => s.ssh?.enabled && s.metricsMode !== 'ssh-termux');
-    if (sshHost) {
-      try {
-        const out = await execSshCommand(sshHost, 'tailscale status --json', 3000);
-        peers = parseTailscaleStatusJson(out);
-      } catch {
-        // Ignore if unavailable
-      }
-    }
-  }
+  const res = await fetchTailscaleLiveSources(config);
+  let peers = appendMissingConfiguredTailnetPeers(res.peers, config);
   peers = applyRecentTailmeshProbeToPeers(peers);
-  tailscaleCache = { peers, fetchedAt: Date.now(), viaLocalCli };
+  tailscaleCache = { peers, fetchedAt: Date.now(), viaLocalCli: res.viaLocalCli };
   return peers;
 }
 
@@ -1220,9 +1726,15 @@ export async function collectLiveOverview(
     appHealth = appProbeCache.appHealth;
     appInsights = appProbeCache.appInsights;
   } else {
+    const serverById = new Map(config.servers.map((s) => [s.id, s]));
     const allAppsToProbe = [...config.apps, ...discoveredApps];
     const healthResults = await Promise.all(
-      allAppsToProbe.map((app) => probeAppHealth(app, hosts[app.serverId]?.online)),
+      allAppsToProbe.map((app) =>
+        probeAppHealth(app, hosts[app.serverId]?.online, {
+          containers,
+          server: serverById.get(app.serverId),
+        }),
+      ),
     );
     appHealth = {};
     for (const hr of healthResults) {

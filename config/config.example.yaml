@@ -3,6 +3,8 @@
 
 demoMode: true
 pollIntervalMs: 15000
+# Optional container-internal host mount prefix stripped from Disks & Files UI labels (default /hostfs):
+# hostFsPrefix: /hostfs
 
 app:
   title: Homelab Control
@@ -101,6 +103,9 @@ services:
     containerName: jellyfin
     url: http://100.64.0.20:8096
     lanUrl: http://192.0.2.20:8096
+    # auto (default: HTTP probe, falling back to running Docker container state if ACL blocks ingress)
+    #   | http (strict HTTP only) | docker (container state only) | ssh-http (loopback probe via ssh2)
+    healthCheckStrategy: auto
     icon: tv
     accent: lavender
     featured: true
@@ -196,7 +201,9 @@ flows:
 # Optional Tailmesh topology, ACL/grants policy, & zero-trust isolation assertions
 # tailscale:
 #   tailnetName: example.ts.net
-#   sourceNodeId: cloud-node         # SSH host to query `tailscale status --json` / `tailscale ping`
+#   # On ACL-restricted cloud nodes, point sourceNodeId at your home router or admin node
+#   # (or use policySource: tailscale-api) so subnet routes & full peer visibility are preserved:
+#   sourceNodeId: home-node
 #   tailnet: example.ts.net          # Optional tailnet slug for Tailscale REST API (uses TAILSCALE_API_KEY env/secret)
 #   policySource: none               # none | local-file | tailscale-api
 #   policyPath: ./config/tailscale-acl.hujson

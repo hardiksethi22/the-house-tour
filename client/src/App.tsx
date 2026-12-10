@@ -41,6 +41,7 @@ import {
   type TailmeshViewMode,
 } from './components/tailmesh/TailmeshView';
 import { WorkspaceDrawer, type DrawerTab } from './components/WorkspaceDrawer';
+import { ClipboardToastHost } from './components/ClipboardToastHost';
 import { PrivacyProvider, usePrivacy } from './utils/privacy';
 import { buildStaticDemoAuditLatest, buildStaticDemoOverview, STATIC_DEMO_CONFIG } from './utils/staticDemo';
 
@@ -451,12 +452,14 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           ? 'grid-cols-1 sm:grid-cols-2 xl:grid-cols-3'
           : 'grid-cols-1 @lg:grid-cols-2 @[820px]:grid-cols-3';
 
+  const isDrawerHostedActive = page === 'apps' || page === 'flows' || page === 'files';
+
   const bottomPaddingClass =
     page === 'terminals' || tabs.length === 0
-      ? 'pb-20 lg:pb-6'
+      ? 'pb-[calc(5.75rem+env(safe-area-inset-bottom))] lg:pb-6'
       : drawerOpen
-        ? 'pb-[310px] lg:pb-4'
-        : 'pb-24 lg:pb-4';
+        ? 'pb-[320px] lg:pb-4'
+        : 'pb-[calc(6.25rem+env(safe-area-inset-bottom))] lg:pb-4';
 
   return (
     <div className="min-h-screen lg:h-screen lg:overflow-hidden ink-1 flex flex-col lg:flex-row">
@@ -485,15 +488,27 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       {/* Center Fluid Workspace */}
       <div className="flex-1 min-w-0 flex flex-col lg:h-full lg:overflow-hidden">
         {/* Slim Contextual Topbar */}
-        <header className="glass-rail sticky top-0 lg:static shrink-0 h-14 px-3 sm:px-6 border-b border-white/[0.07] flex items-center justify-between gap-3 z-20">
+        <header className="glass-chrome sticky top-0 lg:static shrink-0 h-14 px-3 sm:px-6 border-b border-white/[0.08] flex items-center justify-between gap-3 z-40">
           <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
               onClick={() => setMobileNavOpen(true)}
-              className="lg:hidden rounded-xl p-1.5 ink-2 hover:bg-white/[0.06] hover:ink-1 cursor-pointer shrink-0 transition"
+              className={`lg:hidden relative flex items-center justify-center min-h-[40px] min-w-[40px] rounded-xl p-2 cursor-pointer shrink-0 transition ${
+                isDrawerHostedActive
+                  ? 'liquid-pill ink-1 ring-1 ring-white/25'
+                  : 'ink-2 hover:bg-white/[0.06] hover:ink-1'
+              }`}
               aria-label="Open navigation drawer"
+              title={
+                isDrawerHostedActive
+                  ? `Open menu (currently on ${page})`
+                  : 'Open navigation drawer'
+              }
             >
               <Menu className="w-4 h-4" />
+              {isDrawerHostedActive && (
+                <span className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-emerald-400" />
+              )}
             </button>
 
             <button
@@ -627,7 +642,14 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         </header>
 
         {/* Scrollable Workspace Content */}
-        <main ref={mainRef} className={`flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 pt-6 pb-5 sm:py-6 space-y-6 ${bottomPaddingClass}`}>
+        <main
+          ref={mainRef}
+          className={`flex-1 min-h-0 px-4 sm:px-6 space-y-6 ${
+            page === 'terminals'
+              ? 'overflow-y-auto pt-3 sm:pt-5 pb-[calc(4.75rem+env(safe-area-inset-bottom))] lg:pb-4'
+              : `overflow-y-auto pt-4 sm:pt-6 ${bottomPaddingClass}`
+          }`}
+        >
           {loadError && (
             <div className="pill-err rounded-2xl border px-4 py-2.5 text-xs">
               {loadError}
@@ -669,6 +691,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                         showMascots={appearance.showMascots}
                         compact={appearance.compactCards}
                         readOnly={config.readOnly}
+                        hostFsPrefix={config.hostFsPrefix}
                         onOpenTerminal={openTerminal}
                         onBrowseFiles={(srv) => openFiles(srv.id)}
                         onInspectDisks={(id) => {
@@ -691,9 +714,15 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                               <Activity className="w-3.5 h-3.5 text-[#7ac4a5]" />
                               Mesh Pulse
                             </span>
-                            <span className="pill-ok rounded-full border px-2 py-0.5 text-[11px] font-mono">
+                            <span
+                              title="Tailnet peers online (including self)"
+                              className="pill-ok rounded-full border px-2 py-0.5 text-[11px] font-mono"
+                            >
                               {(overview?.tailscalePeers || []).filter((p) => p.online).length}/
-                              {Math.max(config.servers.length, (overview?.tailscalePeers || []).length)} peers
+                              {(overview?.tailscalePeers || []).length > 0
+                                ? (overview?.tailscalePeers || []).length
+                                : config.servers.length}{' '}
+                              peers
                             </span>
                           </div>
                           <h3 className="text-sm font-semibold ink-1">Tailnet Mesh & Flows</h3>
@@ -808,6 +837,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 selectedHostFilter={serversHostFilter}
                 activeTab={serversSectionTab}
                 readOnly={config.readOnly}
+                hostFsPrefix={config.hostFsPrefix}
                 onChangeTab={setServersSectionTab}
                 dozzleUrl={config.integrations.dozzleUrl}
                 wudUrl={config.integrations.wudUrl}
@@ -831,6 +861,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 demoMode={config.demoMode}
                 staticMode={staticDemo}
                 readOnly={config.readOnly}
+                hostFsPrefix={config.hostFsPrefix}
                 onSelectServer={(serverId) =>
                   setFilesTarget((prev) => ({ serverId, path: '~', nonce: prev.nonce + 1 }))
                 }
@@ -877,12 +908,14 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         )}
       </div>
 
-      {/* Mobile Bottom Navigation Bar */}
+      {/* Mobile Bottom Navigation Bar (5 primary operational destinations) */}
       <nav
         aria-label="Mobile quick navigation"
-        className="glass-rail fixed bottom-0 inset-x-0 z-30 flex lg:hidden items-center justify-around overflow-x-auto border-t border-white/[0.08] px-1 py-1.5"
+        className="glass-chrome fixed bottom-0 inset-x-0 z-40 flex lg:hidden items-center justify-around border-t border-white/[0.1] px-2 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))]"
       >
-        {WORKSPACE_NAV_ITEMS.map((item) => {
+        {WORKSPACE_NAV_ITEMS.filter((item) =>
+          (['overview', 'servers', 'tailmesh', 'audit', 'terminals'] as NavPage[]).includes(item.id),
+        ).map((item) => {
           const Icon = item.icon;
           const active = page === item.id;
           const shortLabel =
@@ -904,15 +937,15 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               key={`mob-${item.id}`}
               type="button"
               onClick={() => navigate(item.id)}
-              className={`relative flex min-w-[46px] flex-1 flex-col items-center justify-center gap-0.5 rounded-xl py-1 px-1 text-[10px] font-medium transition cursor-pointer ${
+              className={`relative flex min-h-[44px] min-w-[54px] flex-1 flex-col items-center justify-center gap-0.5 rounded-xl py-1 px-1 text-[10.5px] font-medium transition cursor-pointer ${
                 active ? 'liquid-pill ink-1' : 'ink-3 hover:ink-1'
               }`}
             >
               <Icon className="w-4 h-4 shrink-0" />
               {item.id === 'audit' && auditCriticalCount > 0 && (
-                <span className="absolute top-1 right-2 h-1.5 w-1.5 rounded-full bg-rose-400" />
+                <span className="absolute top-1.5 right-3 h-1.5 w-1.5 rounded-full bg-rose-400" />
               )}
-              <span className="truncate max-w-[54px]">{shortLabel}</span>
+              <span className="truncate max-w-[60px]">{shortLabel}</span>
             </button>
           );
         })}
@@ -1328,6 +1361,7 @@ export const App: React.FC = () => {
         onCheckUpdates={checkUpdatesNow}
         onLogout={handleLogout}
       />
+      <ClipboardToastHost />
     </PrivacyProvider>
   );
 };

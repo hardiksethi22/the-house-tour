@@ -24,6 +24,8 @@ import type {
   AuditSeverity,
   SanitizedHomelabConfig,
 } from '../../../../shared/types';
+import { computeAuditPosture } from '../../../../shared/audit';
+import { copyToClipboard } from '../../utils/clipboard';
 import { DetailSideCard } from '../DetailSideCard';
 import { usePrivacy } from '../../utils/privacy';
 import {
@@ -33,7 +35,7 @@ import {
 } from '../../utils/staticDemo';
 import { AuditHistoryPanel } from './AuditHistoryPanel';
 
-type SeverityFilter = 'all' | 'crit' | 'warn' | 'pass' | 'accepted';
+type SeverityFilter = 'all' | 'crit' | 'warn' | 'pass' | 'info' | 'accepted';
 
 interface SecurityAuditViewProps {
   config: SanitizedHomelabConfig;
@@ -120,12 +122,10 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
   }, [initialNodeFilter]);
 
   const copyText = async (key: string, text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
+    const ok = await copyToClipboard(text, { toastLabel: 'Copied command to clipboard' });
+    if (ok) {
       setCopiedKey(key);
       setTimeout(() => setCopiedKey(null), 1500);
-    } catch {
-      // ignore
     }
   };
 
@@ -345,7 +345,7 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
   }, [selectedFindingId, auditResult]);
 
   const counts = auditResult?.counts ?? { crit: 0, warn: 0, pass: 0, info: 0, accepted: 0, total: 0 };
-  const isHardened = auditResult ? counts.crit === 0 : false;
+  const posture = useMemo(() => computeAuditPosture(auditResult), [auditResult]);
 
   return (
     <div className="space-y-4">
@@ -359,12 +359,25 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
               </h2>
               {auditResult && (
                 <span
+                  title={posture.hint}
                   className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
-                    isHardened ? 'pill-ok' : 'pill-err'
+                    posture.tone === 'err'
+                      ? 'pill-err'
+                      : posture.tone === 'warn'
+                        ? 'pill-warn'
+                        : posture.tone === 'ok'
+                          ? 'pill-ok'
+                          : 'surface-chip ink-2'
                   }`}
                 >
-                  {isHardened ? <ShieldCheck className="w-3.5 h-3.5" /> : <ShieldAlert className="w-3.5 h-3.5" />}
-                  {isHardened ? 'Hardened · Critical: 0' : `Action Required · ${counts.crit} Critical`}
+                  {posture.tone === 'err' ? (
+                    <ShieldAlert className="w-3.5 h-3.5" />
+                  ) : posture.tone === 'warn' ? (
+                    <AlertTriangle className="w-3.5 h-3.5" />
+                  ) : (
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                  )}
+                  {posture.label}
                 </span>
               )}
               {auditResult?.diff && (
@@ -392,6 +405,11 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
             <p className="text-xs ink-2">
               Multi-node read-only verification for host firewalls, OpenSSH precedence, listeners, Docker isolation, tailnet ACL boundaries, and public exposure.
             </p>
+            {posture.hint && (
+              <p className="text-[11px] font-mono text-amber-300/90">
+                {posture.hint}
+              </p>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -633,7 +651,7 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
                 { id: 'crit', label: `CRIT (${counts.crit})` },
                 { id: 'warn', label: `WARN (${counts.warn})` },
                 { id: 'pass', label: `PASS (${counts.pass})` },
-                { id: 'accepted', label: `Accepted (${counts.accepted})` },
+                { id: 'info', label: `INFO (${counts.info})` },
               ] as const
             ).map((t) => (
               <button
@@ -647,6 +665,17 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
                 {t.label}
               </button>
             ))}
+            <span className="mx-0.5 h-4 w-px bg-white/15" aria-hidden="true" />
+            <button
+              type="button"
+              onClick={() => setSeverityTab('accepted')}
+              title="Accepted risks are tracked separately from active CRIT/WARN/PASS/INFO counts"
+              className={`rounded-xl px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
+                severityTab === 'accepted' ? 'liquid-pill ink-1' : 'ink-2 hover:ink-1'
+              }`}
+            >
+              Accepted ({counts.accepted})
+            </button>
           </div>
 
           {/* Node, Category, Search */}

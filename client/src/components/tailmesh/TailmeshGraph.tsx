@@ -1,4 +1,5 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Background,
   BaseEdge,
@@ -8,12 +9,13 @@ import {
   Handle,
   Position,
   ReactFlow,
+  useReactFlow,
   type Edge,
   type EdgeProps,
   type Node,
   type NodeProps,
 } from '@xyflow/react';
-import { Compass, Globe, KeyRound, Network, Shield, ShieldOff, Waypoints } from 'lucide-react';
+import { Compass, Expand, Globe, KeyRound, Network, Shield, ShieldOff, Shrink, Waypoints } from 'lucide-react';
 import type {
   TailmeshEdge,
   TailmeshPeer,
@@ -43,7 +45,7 @@ interface MeshEdgeData extends Record<string, unknown> {
   meshEdge: TailmeshEdge;
   showAclPorts: boolean;
   isSelected: boolean;
-  routeMode: 'forward' | 'top-arch' | 'bottom-arch' | 'same-col-left';
+  routeMode: 'forward' | 'top-arch' | 'bottom-arch' | 'same-col-left' | 'side-gutter-right';
   laneOffset: number;
   labelT: number;
   labelOffsetY: number;
@@ -275,6 +277,12 @@ const TailmeshEdgeRenderer: React.FC<EdgeProps<Edge<MeshEdgeData>>> = ({
     const pt = cubicBezierPoint(labelT, sourceX, sourceY, gutterX, sourceY, gutterX, targetY, targetX, targetY);
     labelX = pt.x;
     labelY = pt.y + (data?.labelOffsetY ?? 0);
+  } else if (routeMode === 'side-gutter-right') {
+    const gutterX = Math.max(sourceX, targetX) + 72 + laneOffset;
+    edgePath = `M ${sourceX} ${sourceY} C ${gutterX} ${sourceY}, ${gutterX} ${targetY}, ${targetX} ${targetY}`;
+    const pt = cubicBezierPoint(labelT, sourceX, sourceY, gutterX, sourceY, gutterX, targetY, targetX, targetY);
+    labelX = pt.x;
+    labelY = pt.y + (data?.labelOffsetY ?? 0);
   } else {
     const dx = Math.max(40, Math.abs(targetX - sourceX) * 0.42);
     const c1x = sourceX + dx;
@@ -399,6 +407,20 @@ const ZONE_META: Record<
   homeserver: { title: 'Home Vault & Routers', toneClass: 'text-[#dda171]' },
 };
 
+const AutoFitOnLayoutChange: React.FC<{ layoutKey: string; padding: number }> = ({
+  layoutKey,
+  padding,
+}) => {
+  const { fitView } = useReactFlow();
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void fitView({ padding, duration: 180 });
+    }, 30);
+    return () => window.clearTimeout(timer);
+  }, [fitView, layoutKey, padding]);
+  return null;
+};
+
 export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
   snapshot,
   peers,
@@ -410,6 +432,31 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
   onSelectPeer,
   onSelectEdge,
 }) => {
+  const [isNarrow, setIsNarrow] = useState(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(max-width: 767px)').matches : false,
+  );
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const mq = window.matchMedia('(max-width: 767px)');
+    const onChange = () => setIsNarrow(mq.matches);
+    onChange();
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  useEffect(() => {
+    if (!isFullscreen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsFullscreen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isFullscreen]);
+
+  const verticalLayout = isNarrow;
+
   const { nodes, edges } = useMemo(() => {
     const visiblePeerIds = new Set(peers.map((p) => p.id));
     const originId = snapshot.self?.id ?? peers.find((p) => p.connectionType === 'self')?.id;
@@ -436,7 +483,7 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
       ? snapshot.subnetZones.filter((z) => visiblePeerIds.has(z.routerPeerId))
       : [];
 
-    // Collapse empty columns horizontally for compact readability
+    // Collapse empty bands/columns cleanly
     const activeColumns: Array<{
       key: TailmeshPeer['zone'] | 'subnets';
       count: number;
@@ -449,89 +496,165 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
     }
 
     const colIndexByKey = new Map<string, number>();
-    const colXByKey = new Map<string, number>();
     activeColumns.forEach((c, idx) => {
       colIndexByKey.set(c.key, idx);
-      colXByKey.set(c.key, 24 + idx * 396);
     });
-
-    const ROW_GAP = 166;
-    const maxColCount = Math.max(1, ...activeColumns.map((c) => c.count));
-    const totalHeight = maxColCount * ROW_GAP;
 
     const rfNodes: Array<Node<PeerNodeData> | Node<SubnetNodeData> | Node<ZoneHeaderData>> = [];
     const nodePosById = new Map<string, { colIdx: number; y: number }>();
+    const visibleZoneIds = new Set<string>();
 
-    // Add Zone Headers + Peer Nodes
-    for (const z of ['admin', 'cloud-edge', 'homeserver'] as const) {
-      const list = cols[z];
-      if (list.length === 0) continue;
-      const x = colXByKey.get(z)!;
-      const colIdx = colIndexByKey.get(z)!;
-      const onlineCnt = list.filter((p) => p.online).length;
+    if (verticalLayout) {
+      let cursorY = 16;
+      const V_NODE_STEP = 132;
+      const V_BAND_GAP = 64;
 
-      rfNodes.push({
-        id: `header-${z}`,
-        type: 'tailmeshZoneHeader',
-        position: { x, y: -42 },
-        draggable: false,
-        selectable: false,
-        data: {
-          title: ZONE_META[z].title,
-          countLabel: `${onlineCnt}/${list.length} online`,
-          toneClass: ZONE_META[z].toneClass,
-        },
-      });
+      for (const z of ['admin', 'cloud-edge', 'homeserver'] as const) {
+        const list = cols[z];
+        if (list.length === 0) continue;
+        const colIdx = colIndexByKey.get(z)!;
+        const onlineCnt = list.filter((p) => p.online).length;
 
-      const colHeight = list.length * ROW_GAP;
-      const startY = Math.max(10, (totalHeight - colHeight) / 2);
-      list.forEach((peer, idx) => {
-        const y = startY + idx * ROW_GAP;
-        nodePosById.set(peer.id, { colIdx, y });
         rfNodes.push({
-          id: peer.id,
-          type: 'tailmeshPeer',
-          position: { x, y },
+          id: `header-${z}`,
+          type: 'tailmeshZoneHeader',
+          position: { x: 24, y: cursorY },
+          draggable: false,
+          selectable: false,
           data: {
-            peer,
-            isOrigin: peer.id === originId,
-            isSelected: selectedPeerId === peer.id,
-            onSelect: onSelectPeer,
+            title: ZONE_META[z].title,
+            countLabel: `${onlineCnt}/${list.length} online`,
+            toneClass: ZONE_META[z].toneClass,
           },
         });
-      });
-    }
+        cursorY += 36;
 
-    const visibleZoneIds = new Set<string>();
-    if (visibleZones.length > 0) {
-      const x = colXByKey.get('subnets')!;
-      const colIdx = colIndexByKey.get('subnets')!;
-      rfNodes.push({
-        id: 'header-subnets',
-        type: 'tailmeshZoneHeader',
-        position: { x, y: -42 },
-        draggable: false,
-        selectable: false,
-        data: {
-          title: 'LAN Subnets',
-          countLabel: `${visibleZones.length} CIDR`,
-          toneClass: 'text-[#d8b56b]',
-        },
-      });
-
-      const zHeight = visibleZones.length * ROW_GAP;
-      const startY = Math.max(10, (totalHeight - zHeight) / 2);
-      visibleZones.forEach((zone, idx) => {
-        visibleZoneIds.add(zone.id);
-        const y = startY + idx * ROW_GAP;
-        nodePosById.set(zone.id, { colIdx, y });
-        rfNodes.push({
-          id: zone.id,
-          type: 'tailmeshSubnet',
-          position: { x, y },
-          data: { zone },
+        list.forEach((peer, idx) => {
+          const y = cursorY + idx * V_NODE_STEP;
+          nodePosById.set(peer.id, { colIdx, y });
+          rfNodes.push({
+            id: peer.id,
+            type: 'tailmeshPeer',
+            position: { x: 24, y },
+            data: {
+              peer,
+              isOrigin: peer.id === originId,
+              isSelected: selectedPeerId === peer.id,
+              onSelect: onSelectPeer,
+            },
+          });
         });
+
+        cursorY += list.length * V_NODE_STEP + V_BAND_GAP;
+      }
+
+      if (visibleZones.length > 0) {
+        const colIdx = colIndexByKey.get('subnets')!;
+        rfNodes.push({
+          id: 'header-subnets',
+          type: 'tailmeshZoneHeader',
+          position: { x: 24, y: cursorY },
+          draggable: false,
+          selectable: false,
+          data: {
+            title: 'LAN Subnets',
+            countLabel: `${visibleZones.length} CIDR`,
+            toneClass: 'text-[#d8b56b]',
+          },
+        });
+        cursorY += 36;
+
+        visibleZones.forEach((zone, idx) => {
+          visibleZoneIds.add(zone.id);
+          const y = cursorY + idx * V_NODE_STEP;
+          nodePosById.set(zone.id, { colIdx, y });
+          rfNodes.push({
+            id: zone.id,
+            type: 'tailmeshSubnet',
+            position: { x: 34, y },
+            data: { zone },
+          });
+        });
+      }
+    } else {
+      const colXByKey = new Map<string, number>();
+      activeColumns.forEach((c, idx) => {
+        colXByKey.set(c.key, 24 + idx * 396);
       });
+
+      const ROW_GAP = 166;
+      const maxColCount = Math.max(1, ...activeColumns.map((c) => c.count));
+      const totalHeight = maxColCount * ROW_GAP;
+
+      for (const z of ['admin', 'cloud-edge', 'homeserver'] as const) {
+        const list = cols[z];
+        if (list.length === 0) continue;
+        const x = colXByKey.get(z)!;
+        const colIdx = colIndexByKey.get(z)!;
+        const onlineCnt = list.filter((p) => p.online).length;
+
+        rfNodes.push({
+          id: `header-${z}`,
+          type: 'tailmeshZoneHeader',
+          position: { x, y: -42 },
+          draggable: false,
+          selectable: false,
+          data: {
+            title: ZONE_META[z].title,
+            countLabel: `${onlineCnt}/${list.length} online`,
+            toneClass: ZONE_META[z].toneClass,
+          },
+        });
+
+        const colHeight = list.length * ROW_GAP;
+        const startY = Math.max(10, (totalHeight - colHeight) / 2);
+        list.forEach((peer, idx) => {
+          const y = startY + idx * ROW_GAP;
+          nodePosById.set(peer.id, { colIdx, y });
+          rfNodes.push({
+            id: peer.id,
+            type: 'tailmeshPeer',
+            position: { x, y },
+            data: {
+              peer,
+              isOrigin: peer.id === originId,
+              isSelected: selectedPeerId === peer.id,
+              onSelect: onSelectPeer,
+            },
+          });
+        });
+      }
+
+      if (visibleZones.length > 0) {
+        const x = colXByKey.get('subnets')!;
+        const colIdx = colIndexByKey.get('subnets')!;
+        rfNodes.push({
+          id: 'header-subnets',
+          type: 'tailmeshZoneHeader',
+          position: { x, y: -42 },
+          draggable: false,
+          selectable: false,
+          data: {
+            title: 'LAN Subnets',
+            countLabel: `${visibleZones.length} CIDR`,
+            toneClass: 'text-[#d8b56b]',
+          },
+        });
+
+        const zHeight = visibleZones.length * ROW_GAP;
+        const startY = Math.max(10, (totalHeight - zHeight) / 2);
+        visibleZones.forEach((zone, idx) => {
+          visibleZoneIds.add(zone.id);
+          const y = startY + idx * ROW_GAP;
+          nodePosById.set(zone.id, { colIdx, y });
+          rfNodes.push({
+            id: zone.id,
+            type: 'tailmeshSubnet',
+            position: { x, y },
+            data: { zone },
+          });
+        });
+      }
     }
 
     const candidateEdges = snapshot.edges.filter((e) => {
@@ -564,6 +687,7 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
     let topArchCounter = 0;
     let bottomArchCounter = 0;
     let sameColCounter = 0;
+    let rightGutterCounter = 0;
     const LABEL_T_SLOTS = [0.42, 0.56, 0.68, 0.34, 0.62];
 
     const rfEdges: Edge<MeshEdgeData>[] = candidateEdges.map((e) => {
@@ -583,7 +707,38 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
       let labelT = LABEL_T_SLOTS[outIdx % LABEL_T_SLOTS.length];
       let labelOffsetY = 0;
 
-      if (colDelta >= 2) {
+      if (verticalLayout) {
+        if (colDelta >= 2) {
+          routeMode = 'same-col-left';
+          sourceHandle = 'left-src';
+          targetHandle = 'left';
+          laneOffset = 22 + sameColCounter * 28;
+          sameColCounter += 1;
+          labelT = 0.5;
+        } else if (colDelta < 0) {
+          routeMode = 'side-gutter-right';
+          sourceHandle = 'right';
+          targetHandle = 'right-tgt';
+          laneOffset = rightGutterCounter * 28;
+          rightGutterCounter += 1;
+          labelT = 0.5;
+        } else if (colDelta === 0) {
+          routeMode = 'same-col-left';
+          sourceHandle = 'left-src';
+          targetHandle = 'left';
+          laneOffset = sameColCounter * 26;
+          sameColCounter += 1;
+          labelT = 0.5;
+        } else {
+          routeMode = 'forward';
+          sourceHandle = 'bottom';
+          targetHandle = 'top-tgt';
+          if (pairList.length > 1) {
+            laneOffset = pairIdx === 0 ? -24 : 26;
+            labelT = pairIdx === 0 ? 0.36 : 0.66;
+          }
+        }
+      } else if (colDelta >= 2) {
         // Cross-column jump (e.g. Client -> Home Vault) cleanly arches OVER middle column
         routeMode = 'top-arch';
         sourceHandle = 'top';
@@ -669,10 +824,20 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
     selectedEdgeId,
     onSelectPeer,
     onSelectEdge,
+    verticalLayout,
   ]);
 
-  return (
-    <div className="flow-canvas relative h-[460px] sm:h-[520px] lg:h-[calc(100vh-295px)] lg:min-h-[460px] overflow-hidden rounded-2xl">
+  const layoutKey = `${verticalLayout ? 'v' : 'h'}-${isFullscreen ? 'fs' : 'inline'}-${nodes.length}`;
+  const fitPadding = verticalLayout ? 0.12 : 0.18;
+
+  const canvasNode = (
+    <div
+      className={
+        isFullscreen
+          ? 'fixed inset-0 z-[75] h-dvh w-screen bg-[var(--bg-canvas)] overflow-hidden'
+          : 'flow-canvas relative h-[560px] sm:h-[520px] lg:h-[calc(100vh-295px)] lg:min-h-[460px] overflow-hidden rounded-2xl'
+      }
+    >
       {/* Directional Arrowheads */}
       <svg className="absolute h-0 w-0 pointer-events-none" aria-hidden="true">
         <defs>
@@ -705,17 +870,40 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
         edgeTypes={edgeTypes}
         nodesConnectable={false}
         fitView
-        fitViewOptions={{ padding: 0.18 }}
-        minZoom={0.35}
+        fitViewOptions={{ padding: fitPadding }}
+        minZoom={0.28}
         maxZoom={1.5}
         proOptions={{ hideAttribution: true }}
       >
+        <AutoFitOnLayoutChange layoutKey={layoutKey} padding={fitPadding} />
         <Background color="rgba(255,255,255,0.06)" gap={24} size={1} />
         <Controls showInteractive={false} />
       </ReactFlow>
 
+      {/* Top-Right Fullscreen Graph Control */}
+      <div className="absolute right-3 top-3 z-20 flex items-center gap-2">
+        <button
+          type="button"
+          onClick={() => setIsFullscreen((v) => !v)}
+          className="liquid-glass inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium ink-1 hover:border-white/30 cursor-pointer shadow-lg"
+          title={isFullscreen ? 'Exit Fullscreen (Esc)' : 'Open Fullscreen Graph'}
+        >
+          {isFullscreen ? (
+            <>
+              <Shrink className="w-3.5 h-3.5" />
+              <span>Exit Fullscreen</span>
+            </>
+          ) : (
+            <>
+              <Expand className="w-3.5 h-3.5" />
+              <span>Fullscreen Graph</span>
+            </>
+          )}
+        </button>
+      </div>
+
       {/* Compact Mesh Legend */}
-      <div className="liquid-glass pointer-events-none absolute left-3 top-3 z-10 flex flex-wrap items-center gap-3 rounded-xl px-3 py-1.5 text-[11px] ink-2">
+      <div className="liquid-glass pointer-events-none absolute left-3 top-3 z-10 flex flex-wrap items-center gap-2.5 sm:gap-3 rounded-xl px-2.5 sm:px-3 py-1.5 text-[10.5px] sm:text-[11px] ink-2 max-w-[calc(100%-160px)]">
         <span className="inline-flex items-center gap-1.5">
           <span className="h-0.5 w-3.5 rounded bg-emerald-400" />
           Direct
@@ -735,4 +923,9 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
       </div>
     </div>
   );
+
+  if (isFullscreen && typeof document !== 'undefined') {
+    return createPortal(canvasNode, document.body);
+  }
+  return canvasNode;
 };

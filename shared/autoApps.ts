@@ -144,6 +144,23 @@ export function formatContainerAppTitle(name: string): string {
     .replace(/\b\w/g, (ch) => ch.toUpperCase());
 }
 
+export function findContainerForApp(
+  app: Pick<AppConfig, 'id' | 'serverId' | 'containerName'>,
+  containers: ReadonlyArray<ContainerInfo>,
+): ContainerInfo | undefined {
+  const targetName = app.containerName?.trim().toLowerCase();
+  const targetId = app.id.trim().toLowerCase();
+
+  return containers.find((c) => {
+    if (c.serverId !== app.serverId) return false;
+    const cName = c.name.trim().toLowerCase();
+    if (targetName && cName === targetName) return true;
+    if (cName === targetId) return true;
+    const normalizedAutoId = `auto-${c.serverId}-${cName.replace(/[^a-z0-9-]/g, '-')}`;
+    return normalizedAutoId === targetId;
+  });
+}
+
 export function isContainerMappedToApp(
   c: Pick<ContainerInfo, 'serverId' | 'name'>,
   apps: ReadonlyArray<Pick<AppConfig, 'id' | 'serverId' | 'containerName'>>,

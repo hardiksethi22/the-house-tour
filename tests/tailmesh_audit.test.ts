@@ -3,17 +3,31 @@ import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { computeAuditPosture } from '../shared/audit.js';
 import type {
+  AppConfig,
+  AppInsight,
   AuditFinding,
   AuditRunResult,
+  ContainerInfo,
   HomelabConfig,
   SanitizedHomelabConfig,
+  ServerConfig,
   TailmeshPingResult,
   TailmeshSnapshot,
 } from '../shared/types.js';
 import { loadHomelabConfig, sanitizeConfig } from '../server/config.js';
 import { applyBeszelFallbackToHost } from '../server/beszelMetrics.js';
+import {
+  extractSubnetRoutes,
+  filterSubnetRoutes,
+  isTailnetReservedOrHostCidr,
+  parseTailscaleStatusJson,
+  probeAppHealth,
+  reconcileServiceHealth,
+} from '../server/collectors.js';
+import { buildDemoOverview } from '../server/demoData.js';
 import { createAppRuntime } from '../server/index.js';
 import { validateAndNormalizeConfig } from '../server/schema.js';
 import { resolveSafeConfigFilePath } from '../server/validation.js';
@@ -22,7 +36,9 @@ import {
   parseTailscalePolicyHujson,
   stripHujson,
 } from '../server/collectors/tailmesh/policyParser.js';
+import { buildDemoTailmeshSnapshot } from '../server/collectors/tailmesh/demo.js';
 import {
+  determinePeerZone,
   parseTailscaleApiDevices,
   parseTailscalePingOutput,
 } from '../server/collectors/tailmesh/collector.js';
@@ -62,8 +78,14 @@ import {
   evaluateSshHardening,
   parseOpenSshConfigFiles,
 } from '../server/collectors/securityAudit/sshHardeningCheck.js';
+import { copyToClipboard } from '../client/src/utils/clipboard.js';
+import { normalizeDisplayMountPath } from '../client/src/utils/format.js';
 import { buildPrivacyRedactor } from '../client/src/utils/privacy.js';
-import { buildStaticDemoTailmeshSnapshot } from '../client/src/utils/staticDemo.js';
+import {
+  buildStaticDemoOverview,
+  buildStaticDemoTailmeshSnapshot,
+  STATIC_DEMO_CONFIG,
+} from '../client/src/utils/staticDemo.js';
 
 describe('Tailmesh HuJSON Policy Parser & Reachability Matrix', () => {
   it('strips HuJSON line/block comments and trailing commas without corrupting URLs or CIDRs', () => {
@@ -954,7 +976,7 @@ describe('Config Schema Extensions, Path Guard & API Integration', () => {
       expect(tmRes.status).toBe(200);
       const snap = (await tmRes.json()) as TailmeshSnapshot;
       expect(snap.source).toBe('demo');
-      expect(snap.peers.length).toBe(4);
+      expect(snap.peers.length).toBe(5);
       expect(snap.policySummary.loaded).toBe(true);
       expect(snap.subnetZones[0].cidr).toBe('192.168.1.0/24');
 
@@ -990,7 +1012,7 @@ describe('Config Schema Extensions, Path Guard & API Integration', () => {
         snapshot: TailmeshSnapshot;
       };
       expect(batchBody.results.length).toBeGreaterThanOrEqual(2);
-      expect(batchBody.snapshot.peers.length).toBe(4);
+      expect(batchBody.snapshot.peers.length).toBe(5);
     });
 
     it('serves /api/audit, /api/audit/history, /api/audit/run, and handles ack/read-only rules', async () => {
@@ -1060,5 +1082,334 @@ describe('Config Schema Extensions, Path Guard & API Integration', () => {
         delete process.env.READ_ONLY;
       }
     });
+  });
+});
+
+describe('Zero-Trust ACL Service Health, Tailmesh Routing/Zoning, Audit Posture & Mobile Utils', () => {
+  const baseServer: ServerConfig = {
+    id: 'home-node',
+    name: 'core-server-01',
+    hostname: 'lab-core',
+    role: 'Home Vault',
+    mascot: 'home-kun',
+    accent: 'peach',
+    os: 'Debian 12',
+    arch: 'x86_64',
+    tailscaleIp: '100.64.0.20',
+    lanIp: '192.0.2.20',
+    specs: { cores: 8, cpuModel: 'Core i5', memoryGb: 32 },
+    docker: { mode: 'tcp' },
+    metricsMode: 'ssh-linux',
+  };
+
+  const baseApp: AppConfig = {
+    id: 'radarr',
+    name: 'Radarr',
+    description: 'Media manager',
+    category: 'media',
+    serverId: 'home-node',
+    containerName: 'radarr',
+    url: 'http://127.0.0.1:1',
+    icon: 'film',
+    accent: 'amber',
+    healthCheckStrategy: 'auto',
+    insightConfig: { type: 'radarr' },
+  };
+
+  const runningHealthyContainer: ContainerInfo = {
+    id: 'c-radarr',
+    name: 'radarr',
+    serverId: 'home-node',
+    image: 'lscr.io/linuxserver/radarr:latest',
+    state: 'running',
+    status: 'Up 5 days (healthy)',
+    health: 'healthy',
+    ports: ['7878/tcp'],
+    networks: ['media_default'],
+    mounts: [],
+  };
+
+  it('uses running Docker container fallback in auto mode when ACL blocks HTTP, and keeps down for stopped/unhealthy containers', async () => {
+    const upViaDocker = await probeAppHealth(baseApp, true, {
+      containers: [runningHealthyContainer],
+      server: baseServer,
+    });
+    expect(upViaDocker.state).toBe('healthy');
+    expect(upViaDocker.reachable).toBe(true);
+    expect(upViaDocker.probeSource).toBe('docker-fallback');
+    expect(upViaDocker.reason).toContain('via Docker');
+
+    // Reconcile must preserve healthy docker-fallback state even if insight HTTP fetch timed out
+    const blockedInsight: AppInsight = {
+      appId: 'radarr',
+      status: 'degraded',
+      summary: 'Insight probe timed out',
+      metrics: [],
+      updatedAt: new Date().toISOString(),
+    };
+    const reconciled = reconcileServiceHealth(baseApp, upViaDocker, blockedInsight, true);
+    expect(reconciled.state).toBe('healthy');
+    expect(reconciled.probeSource).toBe('docker-fallback');
+
+    const stoppedContainer: ContainerInfo = {
+      ...runningHealthyContainer,
+      state: 'exited',
+      status: 'Exited (1)',
+      health: 'none',
+    };
+    const downStopped = await probeAppHealth(baseApp, true, {
+      containers: [stoppedContainer],
+      server: baseServer,
+    });
+    expect(downStopped.state).toBe('unreachable');
+    expect(downStopped.reachable).toBe(false);
+
+    const unhealthyContainer: ContainerInfo = {
+      ...runningHealthyContainer,
+      state: 'running',
+      status: 'Up 2 hours (unhealthy)',
+      health: 'unhealthy',
+    };
+    const downUnhealthy = await probeAppHealth(baseApp, true, {
+      containers: [unhealthyContainer],
+      server: baseServer,
+    });
+    expect(downUnhealthy.state).toBe('unreachable');
+    expect(downUnhealthy.reachable).toBe(false);
+
+    const dockerOnly = await probeAppHealth(
+      { ...baseApp, healthCheckStrategy: 'docker' },
+      true,
+      { containers: [runningHealthyContainer], server: baseServer },
+    );
+    expect(dockerOnly.state).toBe('healthy');
+    expect(dockerOnly.probeSource).toBe('docker');
+  });
+
+  it('filters CGNAT, Tailscale ULA, and host CIDRs when extracting subnet router advertisements', () => {
+    expect(isTailnetReservedOrHostCidr('100.64.0.0/10')).toBe(true);
+    expect(isTailnetReservedOrHostCidr('100.88.0.0/16')).toBe(true);
+    expect(isTailnetReservedOrHostCidr('100.64.0.20/32')).toBe(true);
+    expect(isTailnetReservedOrHostCidr('fd7a:115c:a1e0::/48')).toBe(true);
+    expect(isTailnetReservedOrHostCidr('fd7a:115c:a1e0:ab12::/64')).toBe(true);
+    expect(isTailnetReservedOrHostCidr('::/0')).toBe(true);
+    expect(isTailnetReservedOrHostCidr('0.0.0.0/0')).toBe(true);
+    expect(isTailnetReservedOrHostCidr('192.168.1.0/24')).toBe(false);
+    expect(isTailnetReservedOrHostCidr('10.20.0.0/16')).toBe(false);
+
+    expect(
+      filterSubnetRoutes([
+        '100.64.0.10/32',
+        '100.64.0.0/10',
+        'fd7a:115c:a1e0::/48',
+        'fd7a:115c:a1e0::20/128',
+        '192.168.1.0/24',
+        '0.0.0.0/0',
+      ]),
+    ).toEqual(['192.168.1.0/24']);
+
+    const extracted = extractSubnetRoutes({
+      PrimaryRoutes: ['192.168.1.0/24'],
+      AllowedIPs: ['100.64.0.20/32', '100.64.0.0/10', 'fd7a:115c:a1e0::/48', '10.10.0.0/16', '192.168.1.0/24'],
+    });
+    expect(extracted.approvedRoutes).toEqual(['192.168.1.0/24']);
+    expect(extracted.advertisedRoutes).toEqual(['192.168.1.0/24', '10.10.0.0/16']);
+
+    const statusPeers = parseTailscaleStatusJson(
+      JSON.stringify({
+        Self: {
+          HostName: 'home-node',
+          DNSName: 'home-node.example.ts.net.',
+          TailscaleIPs: ['100.64.0.20'],
+          OS: 'linux',
+          Online: true,
+          PrimaryRoutes: ['192.168.1.0/24'],
+          AllowedIPs: ['100.64.0.20/32', 'fd7a:115c:a1e0::/48', '192.168.1.0/24'],
+        },
+        Peer: {},
+      }),
+    );
+    expect(statusPeers).toHaveLength(1);
+    expect(statusPeers[0].isSelf).toBe(true);
+    expect(statusPeers[0].approvedRoutes).toEqual(['192.168.1.0/24']);
+  });
+
+  it('classifies untagged Android personal devices into admin instead of cloud-edge', () => {
+    expect(
+      determinePeerZone(
+        {
+          hostName: 'pixel-phone',
+          dnsName: 'pixel-phone.example.ts.net',
+          tailscaleIp: '100.64.0.45',
+          os: 'android',
+          online: true,
+          tags: [],
+        },
+        undefined,
+        [],
+        [],
+      ),
+    ).toBe('admin');
+
+    expect(
+      determinePeerZone(
+        {
+          hostName: 'edge-node',
+          dnsName: 'edge-node.example.ts.net',
+          tailscaleIp: '100.64.0.30',
+          os: 'android',
+          online: true,
+          tags: ['tag:edge'],
+        },
+        undefined,
+        [],
+        [],
+      ),
+    ).toBe('cloud-edge');
+
+    expect(
+      determinePeerZone(
+        {
+          hostName: 'router-box',
+          dnsName: 'router-box.example.ts.net',
+          tailscaleIp: '100.64.0.20',
+          os: 'linux',
+          online: true,
+          tags: [],
+        },
+        undefined,
+        ['192.168.1.0/24'],
+        ['192.168.1.0/24'],
+      ),
+    ).toBe('homeserver');
+  });
+
+  it('keeps Audit severity counts consistent with INFO findings and drives the 4-state posture banner', () => {
+    const now = new Date().toISOString();
+    const findings: AuditFinding[] = [
+      { id: 'f1', nodeLabel: 'n1', category: 'firewall', layer: 'home-lan', severity: 'pass', title: 'UFW active', summary: 'ok', checkedAt: now },
+      { id: 'f2', nodeLabel: 'n1', category: 'docker', layer: 'cloud-edge', severity: 'warn', title: 'Docker bind', summary: 'warn', checkedAt: now },
+      { id: 'f3', nodeLabel: 'n1', category: 'cloud', layer: 'cloud-edge', severity: 'info', title: 'TLS info', summary: 'info', checkedAt: now },
+    ];
+    const counts = computeAuditCounts(findings);
+    expect(counts.total).toBe(counts.crit + counts.warn + counts.pass + counts.info + counts.accepted);
+    expect(counts.info).toBe(1);
+
+    const makeResult = (
+      overrideCounts: AuditRunResult['counts'],
+      layerStatuses: Array<AuditRunResult['layers'][number]['status']>,
+    ): AuditRunResult => ({
+      runId: 'r1',
+      startedAt: now,
+      finishedAt: now,
+      durationMs: 100,
+      mode: 'demo',
+      counts: overrideCounts,
+      layers: [
+        { id: 'public-internet', label: 'Public Internet', subtitle: '', status: layerStatuses[0], critCount: 0, warnCount: 0, passCount: 1, acceptedCount: 0 },
+        { id: 'cloud-edge', label: 'Cloud / Edge', subtitle: '', status: layerStatuses[1], critCount: 0, warnCount: 0, passCount: 1, acceptedCount: 0 },
+        { id: 'tailnet-mesh', label: 'Tailnet Mesh', subtitle: '', status: layerStatuses[2], critCount: 0, warnCount: 0, passCount: 1, acceptedCount: 0 },
+        { id: 'home-lan', label: 'Home LAN', subtitle: '', status: layerStatuses[3], critCount: 0, warnCount: 0, passCount: 1, acceptedCount: 0 },
+      ],
+      nodeSummaries: [],
+      findings,
+    });
+
+    const critPosture = computeAuditPosture(
+      makeResult({ crit: 2, warn: 1, pass: 1, info: 0, accepted: 0, total: 4 }, ['exposed', 'verified', 'verified', 'verified']),
+    );
+    expect(critPosture.tone).toBe('err');
+    expect(critPosture.label).toBe('Action Required · 2 Critical');
+
+    const partialPosture = computeAuditPosture(
+      makeResult({ crit: 0, warn: 3, pass: 2, info: 1, accepted: 0, total: 6 }, ['unknown', 'warning', 'unknown', 'verified']),
+    );
+    expect(partialPosture.tone).toBe('warn');
+    expect(partialPosture.label).toBe('Partial · 2 Layers Unchecked');
+    expect(partialPosture.hint).toContain('publicIp');
+    expect(partialPosture.hint).toContain('expectedIsolation');
+
+    const warnHardened = computeAuditPosture(
+      makeResult({ crit: 0, warn: 2, pass: 5, info: 1, accepted: 0, total: 8 }, ['verified', 'warning', 'verified', 'verified']),
+    );
+    expect(warnHardened.tone).toBe('ok');
+    expect(warnHardened.label).toBe('Hardened · 0 Critical (2 Warn)');
+
+    const fullyHardened = computeAuditPosture(
+      makeResult({ crit: 0, warn: 0, pass: 5, info: 1, accepted: 0, total: 6 }, ['verified', 'verified', 'verified', 'verified']),
+    );
+    expect(fullyHardened.tone).toBe('ok');
+    expect(fullyHardened.label).toBe('Fully Hardened · Critical: 0');
+  });
+
+  it('normalizes container /hostfs display mount prefixes without altering non-prefixed paths', () => {
+    expect(normalizeDisplayMountPath('/hostfs')).toBe('/');
+    expect(normalizeDisplayMountPath('/hostfs/')).toBe('/');
+    expect(normalizeDisplayMountPath('/hostfs/mnt/data')).toBe('/mnt/data');
+    expect(normalizeDisplayMountPath('/mnt/local')).toBe('/mnt/local');
+    expect(normalizeDisplayMountPath('/hostfs-backup/img')).toBe('/hostfs-backup/img');
+    expect(normalizeDisplayMountPath('/hostroot/srv/media', '/hostroot')).toBe('/srv/media');
+  });
+
+  it('falls back cleanly to textarea + execCommand when navigator.clipboard is unavailable over HTTP', async () => {
+    const appended: unknown[] = [];
+    const removed: unknown[] = [];
+    const mockTextarea = {
+      value: '',
+      style: {} as Record<string, string>,
+      setAttribute: vi.fn(),
+      focus: vi.fn(),
+      select: vi.fn(),
+      setSelectionRange: vi.fn(),
+    };
+    const execCommandMock = vi.fn(() => true);
+
+    vi.stubGlobal('window', { isSecureContext: false });
+    vi.stubGlobal('navigator', {});
+    vi.stubGlobal('document', {
+      body: {
+        appendChild: (node: unknown) => appended.push(node),
+        removeChild: (node: unknown) => removed.push(node),
+      },
+      createElement: (tag: string) => {
+        expect(tag).toBe('textarea');
+        return mockTextarea;
+      },
+      execCommand: execCommandMock,
+    });
+
+    try {
+      const ok = await copyToClipboard('docker pull caddy:2-alpine', { silent: true });
+      expect(ok).toBe(true);
+      expect(mockTextarea.value).toBe('docker pull caddy:2-alpine');
+      expect(execCommandMock).toHaveBeenCalledWith('copy');
+      expect(appended).toHaveLength(1);
+      expect(removed).toHaveLength(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('keeps DEMO_MODE and static ?demo=1 fixtures synchronized across Overview and Tailmesh', () => {
+    const prevCfg = process.env.HOMELAB_CONFIG;
+    process.env.HOMELAB_CONFIG = path.resolve(process.cwd(), 'config/config.example.yaml');
+    try {
+      const loaded = loadHomelabConfig(process.cwd());
+      const serverDemoOverview = buildDemoOverview(loaded.config);
+      const serverDemoMesh = buildDemoTailmeshSnapshot(loaded.config);
+      expect(serverDemoOverview.tailscalePeers.length).toBe(serverDemoMesh.peers.length);
+      expect(serverDemoOverview.tailscalePeers.length).toBe(5);
+      expect(Object.values(serverDemoOverview.appHealth).some((h) => h.probeSource === 'docker-fallback')).toBe(true);
+    } finally {
+      if (prevCfg === undefined) delete process.env.HOMELAB_CONFIG;
+      else process.env.HOMELAB_CONFIG = prevCfg;
+    }
+
+    const staticOverview = buildStaticDemoOverview(STATIC_DEMO_CONFIG);
+    const staticMesh = buildStaticDemoTailmeshSnapshot(STATIC_DEMO_CONFIG);
+    expect(staticOverview.tailscalePeers.length).toBe(staticMesh.peers.length);
+    expect(staticMesh.peers.filter((p) => p.approvedRoutes.length > 0).length).toBe(1);
+    expect(staticMesh.peers.find((p) => p.os === 'android')?.zone).toBe('admin');
+    expect(Object.values(staticOverview.appHealth).some((h) => h.probeSource === 'docker-fallback')).toBe(true);
   });
 });

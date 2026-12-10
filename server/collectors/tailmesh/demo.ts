@@ -141,6 +141,26 @@ export function buildDemoTailmeshSnapshot(config: HomelabConfig): TailmeshSnapsh
       zone: 'cloud-edge',
       exposedPorts: ['8384 Syncthing'],
     },
+    {
+      id: 'phone-android',
+      hostName: 'pixel-phone',
+      dnsName: `pixel-phone.${tailnetName}`,
+      tailscaleIp: '100.64.0.45',
+      os: 'android',
+      role: 'Personal Mobile Client',
+      connectionType: 'offline',
+      tags: [],
+      userLogin: 'ops@example.com',
+      expiryDisabled: false,
+      keyExpiry: new Date(Date.now() + 140 * 86400_000).toISOString(),
+      advertisedRoutes: [],
+      approvedRoutes: [],
+      online: false,
+      active: false,
+      txBytes: 12_400_000,
+      rxBytes: 48_900_000,
+      zone: 'admin',
+    },
   ];
 
   const peers: TailmeshPeer[] = rawPeers.map((p): TailmeshPeer => {

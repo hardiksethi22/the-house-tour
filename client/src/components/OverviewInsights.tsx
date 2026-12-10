@@ -352,6 +352,7 @@ export const OverviewClusterStrip: React.FC<OverviewClusterStripProps> = ({
               <button
                 type="button"
                 onClick={onOpenTailmesh}
+                title={`Tailnet peers online (${stats.meshOnline} of ${stats.meshTotal}, including self)`}
                 className="inline-flex items-center gap-1.5 font-mono text-xs ink-2 hover:ink-1 cursor-pointer transition"
               >
                 <Network className="w-3.5 h-3.5 text-emerald-400" />
@@ -369,7 +370,7 @@ export const OverviewClusterStrip: React.FC<OverviewClusterStripProps> = ({
         open={servicesDrawerOpen}
         onClose={() => setServicesDrawerOpen(false)}
         title="Service Reachability"
-        subtitle={`${stats.reachableCount}/${stats.totalApps} HTTP reachable · ${stats.healthyCount} full · ${stats.basicCount} basic · ${stats.degradedCount} degraded · ${stats.downCount} down`}
+        subtitle={`${stats.reachableCount}/${stats.totalApps} reachable · ${stats.healthyCount} healthy · ${stats.basicCount} basic · ${stats.degradedCount} degraded · ${stats.downCount} down`}
         footer={
           <button
             type="button"
@@ -418,7 +419,17 @@ export const OverviewClusterStrip: React.FC<OverviewClusterStripProps> = ({
                         </div>
                       </div>
                       <div className="flex items-center gap-2 shrink-0 text-xs font-mono ink-2">
-                        {h?.latencyMs !== undefined && h.reachable && <span>{h.latencyMs}ms</span>}
+                        {(h?.probeSource === 'docker-fallback' || h?.probeSource === 'docker') && (
+                          <span
+                            title={privacy.redactText(h.reason || 'via Docker · HTTP blocked by ACL')}
+                            className="surface-chip rounded-full px-1.5 py-0.5 text-[10px] ink-2"
+                          >
+                            via Docker
+                          </span>
+                        )}
+                        {h?.latencyMs !== undefined && h.reachable && h.probeSource !== 'docker-fallback' && h.probeSource !== 'docker' && (
+                          <span>{h.latencyMs}ms</span>
+                        )}
                         <ExternalLink className="w-3.5 h-3.5 ink-3" />
                       </div>
                     </a>

@@ -71,6 +71,10 @@ export interface ServerConfig {
   };
 }
 
+export type HealthCheckStrategy = 'auto' | 'http' | 'docker' | 'ssh-http';
+
+export type HealthProbeSource = 'http' | 'docker-fallback' | 'docker' | 'ssh-http';
+
 export interface AppConfig {
   id: string;
   name: string;
@@ -81,6 +85,7 @@ export interface AppConfig {
   url: string;
   altUrl?: string;
   healthUrl?: string;
+  healthCheckStrategy?: HealthCheckStrategy;
   icon: string;
   accent: AccentTone;
   dozzleUrl?: string;
@@ -197,6 +202,7 @@ export interface IntegrationsConfig {
 export interface HomelabConfig {
   demoMode?: boolean;
   pollIntervalMs?: number;
+  hostFsPrefix?: string;
   brand: BrandConfig;
   integrations: IntegrationsConfig;
   servers: ServerConfig[];
@@ -221,6 +227,7 @@ export interface SanitizedHomelabConfig {
   trustedUser?: string;
   terminalPinRequired: boolean;
   configuredSecretKeys: string[];
+  hostFsPrefix?: string;
   brand: BrandConfig;
   integrations: IntegrationsConfig;
   servers: SanitizedServerConfig[];
@@ -322,6 +329,7 @@ export interface AppHealthStatus {
   statusCode?: number;
   latencyMs?: number;
   reason?: string;
+  probeSource?: HealthProbeSource;
   checkedAt: string;
 }
 

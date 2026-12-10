@@ -24,7 +24,8 @@ import { isContainerMappedToApp } from '../../../shared/autoApps';
 import type { AppConfig, ContainerInfo, HostTelemetry, SanitizedServerConfig } from '../../../shared/types';
 import { AppIcon } from './AppIcon';
 import { DetailSideCard } from './DetailSideCard';
-import { formatImageUpdateLabel, formatMemoryMb } from '../utils/format';
+import { formatImageUpdateLabel, formatMemoryMb, normalizeDisplayMountPath } from '../utils/format';
+import { copyToClipboard } from '../utils/clipboard';
 import { usePrivacy } from '../utils/privacy';
 
 interface ServersAndDisksProps {
@@ -35,6 +36,7 @@ interface ServersAndDisksProps {
   selectedHostFilter: string | null;
   activeTab: 'nodes' | 'containers';
   readOnly?: boolean;
+  hostFsPrefix?: string;
   dozzleUrl?: string;
   wudUrl?: string;
   onChangeTab: (tab: 'nodes' | 'containers') => void;
@@ -53,6 +55,7 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
   selectedHostFilter,
   activeTab,
   readOnly = false,
+  hostFsPrefix,
   dozzleUrl,
   wudUrl,
   onChangeTab,
@@ -124,12 +127,11 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
   };
 
   const copyPullCmd = async (c: ContainerInfo) => {
-    try {
-      await navigator.clipboard.writeText(`docker pull ${c.image}`);
+    const cmd = `docker pull ${c.image}`;
+    const ok = await copyToClipboard(cmd, { toastLabel: `Copied ${cmd}` });
+    if (ok) {
       setCopiedId(c.id);
       setTimeout(() => setCopiedId(null), 1500);
-    } catch {
-      // ignore
     }
   };
 
@@ -475,10 +477,10 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                                   e.stopPropagation();
                                   onBrowseFiles(srv.id, disk.mountpoint);
                                 }}
-                                title={`Browse ${privacy.redactPath(disk.mountpoint)} in Files`}
+                                title={`Browse ${privacy.redactPath(normalizeDisplayMountPath(disk.mountpoint, hostFsPrefix))} in Files`}
                                 className="truncate font-mono text-xs font-semibold ink-1 hover:underline cursor-pointer text-left"
                               >
-                                {privacy.redactPath(disk.mountpoint)}
+                                {privacy.redactPath(normalizeDisplayMountPath(disk.mountpoint, hostFsPrefix))}
                               </button>
                             </div>
 
@@ -529,11 +531,11 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
       {activeTab === 'containers' && (
         <section key="containers" className="@container liquid-glass animate-panel-in rounded-3xl p-4 sm:p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="surface-chip flex flex-wrap items-center gap-1 rounded-2xl p-1">
+            <div className="surface-chip flex flex-nowrap sm:flex-wrap items-center gap-1 rounded-2xl p-1 max-w-full overflow-x-auto scrollbar-none">
               <button
                 type="button"
                 onClick={() => onSelectHostFilter(null)}
-                className={`rounded-xl px-2.5 py-1 text-xs font-medium cursor-pointer ${
+                className={`rounded-xl px-2.5 py-1 text-xs font-medium cursor-pointer shrink-0 whitespace-nowrap ${
                   selectedHostFilter === null ? 'liquid-pill ink-1' : 'ink-2 hover:ink-1'
                 }`}
               >
@@ -546,7 +548,7 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                     key={s.id}
                     type="button"
                     onClick={() => onSelectHostFilter(selectedHostFilter === s.id ? null : s.id)}
-                    className={`rounded-xl px-2.5 py-1 text-xs font-medium cursor-pointer ${
+                    className={`rounded-xl px-2.5 py-1 text-xs font-medium cursor-pointer shrink-0 whitespace-nowrap ${
                       selectedHostFilter === s.id ? 'liquid-pill ink-1' : 'ink-2 hover:ink-1'
                     }`}
                   >
@@ -556,7 +558,7 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
               <button
                 type="button"
                 onClick={() => setOnlyUpgrades((u) => !u)}
-                className={`inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-xs font-medium cursor-pointer transition border ${
+                className={`inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-xs font-medium cursor-pointer transition border shrink-0 whitespace-nowrap ${
                   onlyUpgrades
                     ? 'pill-warn'
                     : 'border-transparent text-amber-300 hover:bg-amber-400/10'
@@ -570,7 +572,7 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                   type="button"
                   onClick={() => setHideAppLinked((h) => !h)}
                   title="Hide containers that already have cards in Apps"
-                  className={`inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-xs font-medium cursor-pointer transition border ${
+                  className={`inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-xs font-medium cursor-pointer transition border shrink-0 whitespace-nowrap ${
                     hideAppLinked
                       ? 'liquid-pill ink-1 border-white/25'
                       : 'border-transparent ink-2 hover:ink-1 hover:bg-white/[0.04]'

@@ -142,6 +142,7 @@ const AppOrServiceSchema = z
     lanUrl: z.string().optional(),
     healthUrl: z.string().optional(),
     healthcheck: z.string().optional(),
+    healthCheckStrategy: z.enum(['auto', 'http', 'docker', 'ssh-http']).optional(),
     icon: z.string().optional(),
     accent: ACCENT_ENUM.optional(),
     dozzleUrl: z.string().optional(),
@@ -265,6 +266,7 @@ const RawConfigSchema = z
   .object({
     demoMode: z.boolean().optional(),
     pollIntervalMs: z.coerce.number().int().optional(),
+    hostFsPrefix: z.string().trim().min(1).optional(),
     brand: AppOrBrandSchema,
     app: AppOrBrandSchema,
     integrations: z
@@ -430,6 +432,7 @@ export function validateAndNormalizeConfig(
     url: s.url,
     altUrl: s.altUrl || s.lanUrl,
     healthUrl: s.healthUrl || s.healthcheck,
+    healthCheckStrategy: s.healthCheckStrategy,
     icon: s.icon || 'box',
     accent: s.accent || accCycle[idx % accCycle.length],
     dozzleUrl: s.dozzleUrl,
@@ -456,6 +459,7 @@ export function validateAndNormalizeConfig(
   return {
     demoMode,
     pollIntervalMs: Math.max(3000, Number(parsed.pollIntervalMs) || 15000),
+    hostFsPrefix: parsed.hostFsPrefix,
     brand: {
       name: brandSrc?.title || brandSrc?.name || 'Homelab Control',
       subtitle: brandSrc?.subtitle || 'Studio Mesh Control',

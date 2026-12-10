@@ -30,3 +30,20 @@ export function formatImageUpdateLabel(
   }
   return digestFallback === 'tag' ? `new :${upd.currentTag}` : digestFallback;
 }
+
+/**
+ * Strips container-internal host mount prefixes (default `/hostfs`) for UI display
+ * while preserving the underlying filesystem path for backend requests.
+ */
+export function normalizeDisplayMountPath(rawPath: string, hostFsPrefix = '/hostfs'): string {
+  if (!rawPath) return rawPath;
+  const stripped = hostFsPrefix.trim().replace(/^\/+|\/+$/g, '');
+  const normalizedPrefix = stripped ? `/${stripped}` : '/hostfs';
+  if (rawPath === normalizedPrefix || rawPath === `${normalizedPrefix}/`) {
+    return '/';
+  }
+  if (rawPath.startsWith(`${normalizedPrefix}/`)) {
+    return rawPath.slice(normalizedPrefix.length);
+  }
+  return rawPath;
+}

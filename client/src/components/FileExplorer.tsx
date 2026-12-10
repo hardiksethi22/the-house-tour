@@ -22,6 +22,7 @@ import {
   ShieldAlert,
   Upload,
   WrapText,
+  X,
 } from 'lucide-react';
 import type {
   FileEntry,
@@ -30,6 +31,8 @@ import type {
   HostTelemetry,
   SanitizedServerConfig,
 } from '../../../shared/types';
+import { normalizeDisplayMountPath } from '../utils/format';
+import { copyToClipboard } from '../utils/clipboard';
 import { usePrivacy } from '../utils/privacy';
 import { buildStaticDemoFileContent, buildStaticDemoFiles } from '../utils/staticDemo';
 
@@ -43,6 +46,7 @@ interface FileExplorerProps {
   demoMode?: boolean;
   staticMode?: boolean;
   readOnly?: boolean;
+  hostFsPrefix?: string;
   onSelectServer: (serverId: string) => void;
 }
 
@@ -83,6 +87,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
   demoMode = false,
   staticMode = false,
   readOnly = false,
+  hostFsPrefix,
   onSelectServer,
 }) => {
   const privacy = usePrivacy();
@@ -408,12 +413,12 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
   };
 
   const copyText = async (key: 'path' | 'content', value: string) => {
-    try {
-      await navigator.clipboard.writeText(value);
+    const ok = await copyToClipboard(value, {
+      toastLabel: key === 'path' ? 'Copied path' : 'Copied file contents',
+    });
+    if (ok) {
       setCopiedKey(key);
       setTimeout(() => setCopiedKey(null), 1400);
-    } catch {
-      // ignore
     }
   };
 
@@ -433,6 +438,21 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
     if (!activeResolvedPath || activeResolvedPath === '~') {
       return [{ label: '~', path: '~' }];
     }
+    const prefix = `/${(hostFsPrefix || '/hostfs').trim().replace(/^\/+|\/+$/g, '')}`;
+    if (
+      prefix !== '/' &&
+      (activeResolvedPath === prefix || activeResolvedPath.startsWith(`${prefix}/`))
+    ) {
+      const rest = activeResolvedPath === prefix ? '' : activeResolvedPath.slice(prefix.length);
+      const parts = rest.split('/').filter(Boolean);
+      const list: Array<{ label: string; path: string }> = [{ label: '/', path: prefix }];
+      let acc = prefix;
+      for (const part of parts) {
+        acc += `/${part}`;
+        list.push({ label: part, path: acc });
+      }
+      return list;
+    }
     const parts = activeResolvedPath.split('/').filter(Boolean);
     const list: Array<{ label: string; path: string }> = [{ label: '/', path: '/' }];
     let acc = '';
@@ -441,7 +461,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
       list.push({ label: part, path: acc });
     }
     return list;
-  }, [activeResolvedPath]);
+  }, [activeResolvedPath, hostFsPrefix]);
 
   const quickPaths = useMemo(() => {
     if (!activeServer) return [];
@@ -452,17 +472,21 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
     ];
     for (const m of activeServer.mounts || []) {
       if (m && !list.some((item) => item.path === m)) {
-        list.push({ label: m, path: m, isMount: true });
+        list.push({ label: normalizeDisplayMountPath(m, hostFsPrefix), path: m, isMount: true });
       }
     }
     const disks = hosts[activeServer.id]?.disks || [];
     for (const d of disks) {
       if (d.mountpoint && !list.some((item) => item.path === d.mountpoint)) {
-        list.push({ label: d.mountpoint, path: d.mountpoint, isMount: true });
+        list.push({
+          label: normalizeDisplayMountPath(d.mountpoint, hostFsPrefix),
+          path: d.mountpoint,
+          isMount: true,
+        });
       }
     }
     return list;
-  }, [activeServer, activeServerId, hosts, listing]);
+  }, [activeServer, activeServerId, hosts, listing, hostFsPrefix]);
 
   if (!activeServer) return null;
 
@@ -545,6 +569,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                   <button
                     key={`${item.label}-${item.path}`}
                     type="button"
+                    title={item.label !== item.path ? `Host path: ${privacy.redactPath(item.path)}` : undefined}
                     onClick={() => navigateToPath(item.path)}
                     className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium border transition cursor-pointer ${
                       active ? 'liquid-pill ink-1' : 'surface-chip ink-2 hover:ink-1'
@@ -809,8 +834,28 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
               </div>
             </div>
 
-            {/* File Content Viewer */}
-            <div className="liquid-glass-subtle lg:col-span-7 flex flex-col overflow-hidden rounded-2xl h-[360px] sm:h-[440px] lg:h-[calc(100vh-250px)] lg:min-h-[440px]">
+            {/* File Content Viewer (hidden on < lg when empty; opens as slide-over sheet when a file is opened on mobile) */}
+            <div
+              onClick={() => {
+                if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+                  setSelectedFile(null);
+                  setFileError(null);
+                }
+              }}
+              className={
+                !selectedFile && !fileLoading && !fileError
+                  ? 'hidden lg:flex lg:col-span-7 flex-col overflow-hidden rounded-2xl liquid-glass-subtle lg:h-[calc(100vh-250px)] lg:min-h-[440px]'
+                  : 'fixed inset-0 z-[70] flex items-end sm:items-center justify-center bg-black/65 backdrop-blur-sm p-2 sm:p-6 lg:static lg:inset-auto lg:z-auto lg:flex lg:items-stretch lg:bg-transparent lg:backdrop-blur-none lg:p-0 lg:col-span-7'
+              }
+            >
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className={
+                  !selectedFile && !fileLoading && !fileError
+                    ? 'flex flex-1 flex-col overflow-hidden'
+                    : 'liquid-glass flex w-full max-w-2xl lg:max-w-none flex-col overflow-hidden rounded-3xl lg:rounded-2xl h-[82dvh] sm:h-[78dvh] lg:h-[calc(100vh-250px)] lg:min-h-[440px] shadow-2xl lg:shadow-none border border-white/15 lg:border-white/[0.08]'
+                }
+              >
               {!selectedFile && !fileLoading && !fileError ? (
                 <div className="flex flex-1 flex-col items-center justify-center p-6 text-center">
                   <FolderOpen className="w-8 h-8 ink-3 mb-2" />
@@ -820,11 +865,41 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                   </p>
                 </div>
               ) : fileLoading ? (
-                <div className="flex flex-1 items-center justify-center text-xs ink-3">
-                  Reading file...
+                <div className="flex flex-1 flex-col overflow-hidden">
+                  <div className="flex items-center justify-between border-b border-white/10 px-3.5 py-2.5 lg:hidden">
+                    <span className="text-xs font-medium ink-2">Loading file...</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedFile(null);
+                        setFileError(null);
+                      }}
+                      className="rounded-lg p-1.5 ink-2 hover:bg-white/10 hover:ink-1 cursor-pointer"
+                      aria-label="Close preview"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                  <div className="flex flex-1 items-center justify-center text-xs ink-3">
+                    Reading file...
+                  </div>
                 </div>
               ) : fileError ? (
-                <div className="p-4">
+                <div className="p-4 space-y-3">
+                  <div className="flex items-center justify-between lg:hidden">
+                    <span className="text-xs font-semibold ink-1">Preview Error</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedFile(null);
+                        setFileError(null);
+                      }}
+                      className="rounded-lg p-1.5 ink-2 hover:bg-white/10 hover:ink-1 cursor-pointer"
+                      aria-label="Close preview"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
                   <div className="pill-err rounded-xl border px-3.5 py-2.5 text-xs">{fileError}</div>
                 </div>
               ) : selectedFile ? (
@@ -845,7 +920,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                         )}
                       </div>
                       <p className="truncate font-mono text-[10px] ink-3">
-                        {privacy.redactPath(selectedFile.path)}
+                        {privacy.redactPath(normalizeDisplayMountPath(selectedFile.path, hostFsPrefix))}
                       </p>
                     </div>
 
@@ -900,6 +975,19 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                       >
                         <Download className="w-3 h-3" />
                         {downloading ? 'Saving...' : 'Download'}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedFile(null);
+                          setFileError(null);
+                        }}
+                        className="lg:hidden rounded-lg p-1.5 ink-2 hover:bg-white/10 hover:ink-1 cursor-pointer"
+                        aria-label="Close file preview"
+                        title="Close preview"
+                      >
+                        <X className="w-4 h-4" />
                       </button>
                     </div>
                   </div>
@@ -986,6 +1074,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                   </div>
                 </>
               ) : null}
+              </div>
             </div>
           </div>
         </>

@@ -30,6 +30,7 @@ import {
 } from '../../../shared/autoApps';
 import { formatMemoryMb } from '../utils/format';
 import { getServiceHealthPresentation } from '../utils/health';
+import { copyToClipboard } from '../utils/clipboard';
 import { usePrivacy } from '../utils/privacy';
 
 interface AppsAndInsightsProps {
@@ -204,12 +205,10 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
     const snippet = buildContainerYamlSnippet(c, serverById.get(c.serverId), {
       selfPort: typeof window !== 'undefined' ? window.location.port : undefined,
     });
-    try {
-      await navigator.clipboard.writeText(snippet);
+    const ok = await copyToClipboard(snippet, { toastLabel: `Copied YAML for ${c.name}` });
+    if (ok) {
       setCopiedYamlId(c.id);
       setTimeout(() => setCopiedYamlId(null), 1500);
-    } catch {
-      // ignore
     }
   };
 
@@ -511,7 +510,15 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
                             {status.state === 'degraded' && (
                               <span className="text-amber-300/90 truncate">· {status.label.toLowerCase()}</span>
                             )}
-                            {health?.latencyMs !== undefined && health.reachable && (
+                            {(health?.probeSource === 'docker-fallback' || health?.probeSource === 'docker') && (
+                              <span
+                                title={privacy.redactText(status.reason)}
+                                className="surface-chip rounded-full px-1.5 py-0 text-[10px] ink-2 shrink-0"
+                              >
+                                via Docker
+                              </span>
+                            )}
+                            {health?.latencyMs !== undefined && health.reachable && health.probeSource !== 'docker-fallback' && health.probeSource !== 'docker' && (
                               <>
                                 <span>·</span>
                                 <span className="tabular-nums">{health.latencyMs}ms</span>

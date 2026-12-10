@@ -173,3 +173,68 @@ export interface AuditAckRequest {
   reason: string;
   expiresAt?: string;
 }
+
+export type AuditPostureTone = 'err' | 'warn' | 'ok' | 'muted';
+
+export interface AuditPostureState {
+  tone: AuditPostureTone;
+  label: string;
+  uncheckedLayerCount: number;
+  hint?: string;
+}
+
+const LAYER_CONFIG_HINT: Record<AuditLayerId, string> = {
+  'public-internet': 'securityAudit.nodeOverrides.<node>.publicIp',
+  'cloud-edge': 'securityAudit.externalProviders.oci or cloud node',
+  'tailnet-mesh': 'tailscale.expectedIsolation',
+  'home-lan': 'securityAudit.checks (firewall/ssh/listeners)',
+};
+
+/**
+ * Computes the overall top posture banner state cleanly from severity counts
+ * and layer coverage so unchecked perimeter layers are never masked as Fully Hardened.
+ */
+export function computeAuditPosture(auditResult: AuditRunResult | null | undefined): AuditPostureState {
+  if (!auditResult) {
+    return {
+      tone: 'muted',
+      label: 'Not Audited',
+      uncheckedLayerCount: 0,
+    };
+  }
+
+  const { crit, warn } = auditResult.counts;
+  const uncheckedLayers = (auditResult.layers || []).filter((l) => l.status === 'unknown');
+
+  if (crit > 0) {
+    return {
+      tone: 'err',
+      label: `Action Required · ${crit} Critical`,
+      uncheckedLayerCount: uncheckedLayers.length,
+    };
+  }
+
+  if (uncheckedLayers.length > 0) {
+    const hints = uncheckedLayers.map((l) => LAYER_CONFIG_HINT[l.id]).filter(Boolean);
+    return {
+      tone: 'warn',
+      label: `Partial · ${uncheckedLayers.length} ${uncheckedLayers.length === 1 ? 'Layer' : 'Layers'} Unchecked`,
+      uncheckedLayerCount: uncheckedLayers.length,
+      hint: hints.length > 0 ? `Configure ${hints.join(' or ')} to verify remaining layers` : undefined,
+    };
+  }
+
+  if (warn > 0) {
+    return {
+      tone: 'ok',
+      label: `Hardened · 0 Critical (${warn} Warn)`,
+      uncheckedLayerCount: 0,
+    };
+  }
+
+  return {
+    tone: 'ok',
+    label: 'Fully Hardened · Critical: 0',
+    uncheckedLayerCount: 0,
+  };
+}
