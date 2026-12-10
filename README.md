@@ -4,35 +4,38 @@ An open-source, config-driven homelab observability, mesh topology, and security
 
 **[Explore the Live Interactive Demo & Guided Tour →](https://hardiksethi22.github.io/the-house-tour/)** *(no backend required — includes simulated cluster metrics, Tailmesh topology, read-only security audit, SSH shell, and `⌘⇧P` Privacy Mode)*
 
-It unifies multi-host telemetry, SMART & NFS disk health, Docker container monitoring and image upgrade tracking, live container log streaming, interactive architecture & Tailscale mesh topology flows, read-only multi-node security posture checks, five-state service health probes, safe remote filesystem browsing, one-click Privacy Mode, and in-browser SSH terminals inside a Graphite-dark three-pane workspace.
+It unifies multi-host telemetry, SMART & NFS disk health, Docker container monitoring and image upgrade tracking, live container log streaming, interactive architecture & Tailscale mesh topology flows, read-only multi-node security posture checks, five-state service health probes, safe remote filesystem browsing, one-click Privacy Mode, and in-browser SSH terminals inside a responsive Liquid Glass command-center workspace.
 
 ---
 
 ## Screenshots
 
-> Captured directly from a live 3-node Tailscale cluster with built-in **Privacy Mode (`⌘⇧P`)** enabled (automatically masking IPs, hostnames, paths, and brand text).
+> `Overview`, `Apps`, `Flows`, `Tailmesh`, and `Servers` are captured directly from a live 3-node Tailscale cluster with built-in **Privacy Mode (`⌘⇧P`)** enabled (automatically masking IPs, hostnames, paths, and brand text). `Security Audit` is captured from the sanitized **Demo Sandbox** with **Privacy Mode (`⌘⇧P`)** enabled.
 
-| Cluster Overview & Live Inspector | Apps & Inner Telemetry |
+| Cluster Overview & Node Health | Apps & Zero-Trust Telemetry |
 | :---: | :---: |
-| ![Cluster Overview](docs/screenshots/overview.png) | ![Apps & Inner Telemetry](docs/screenshots/apps.png) |
+| ![Cluster Overview](docs/screenshots/overview.png) | ![Apps & Zero-Trust Telemetry](docs/screenshots/apps.png) |
 
-| Interactive Stack & Data Flows | Servers, Disks & NFS Health |
+| Interactive Stack & Data Flows | Tailmesh WireGuard Topology & ACLs |
 | :---: | :---: |
-| ![Topology Flows](docs/screenshots/flows.png) | ![Servers & Disks](docs/screenshots/servers.png) |
+| ![Topology Flows](docs/screenshots/flows.png) | ![Tailmesh Topology](docs/screenshots/tailmesh.png) |
+
+| Read-Only Security Posture & Audit | Servers, Disks & NFS Health |
+| :---: | :---: |
+| ![Security Audit](docs/screenshots/audit.png) | ![Servers & Disks](docs/screenshots/servers.png) |
 
 ---
 
 ## Features
 
-- **Full-Viewport Three-Pane Workspace**:
-  - **Left Navigation Rail**: Collapsible workspace navigation (`220px` / `70px`), Live/Demo toggle, Quick Jump (`⌘K`), theme presets (`Graphite`, `Obsidian`, `Warm Carbon`), and rack blueprint shortcut.
-  - **Center Fluid Canvas**: Container-query responsive grids (`@container`) across desktop, laptop, and mobile.
-  - **Right Live Inspector**: Collapsible control panel surfacing configurable **Host Consoles** (Proxmox, Cockpit, Unraid, CasaOS), global integrations (`Beszel`, `Dozzle`, `Uptime Kuma`, `Portainer`, `WUD`, `ntfy`), live **Pulse & Updates** alerts, top CPU/RAM containers (`MiB`/`GiB`), and **Tailnet Mesh** status (`Self`, `Direct`, `DERP`, `Offline`).
+- **Liquid Glass Adaptive Workspace**:
+  - **Collapsible Left Navigation Rail**: Compact icon rail (`70px`) or labeled rail (`220px`), Live/Demo indicator, Quick Jump (`⌘K`), theme switcher (**Graphite**, **Obsidian**, **Warm Carbon**, **Frost White**), and Hardware Rack Blueprint shortcut.
+  - **Center Fluid Canvas & Contextual Detail Cards**: Container-query responsive grids (`@container`) paired with slide-over detail cards for inspecting hosts, services, Tailmesh peers, and audit findings across desktop and mobile.
 - **Five-State Service Health Model**:
   - `healthy` (green): endpoint reachable AND inner telemetry/API payload verified.
   - `basic` (green + subtle `No API` pill): endpoint HTTP/TCP reachable & healthy, optional inner API key not configured.
   - `degraded` (amber pulse): endpoint reachable but returning an API/auth error (e.g. HTTP 401/403) or telemetry timeout.
-  - `unreachable` (red): connection refused, timeout, or HTTP `5xx` (with exact reason surfaced in tooltips & Inspector).
+  - `unreachable` (red): connection refused, timeout, or HTTP `5xx` (with exact reason surfaced in tooltips & slide-over Detail Cards).
   - `offline` (muted gray): parent host offline.
 - **Apps & Auto-Discovered Unmapped Containers**:
   - Category-grouped service launchpad (`Media`, `Photos & Cloud`, `Observability`, `Productivity`, `Network`) plus an **Unmapped Containers** drawer that detects running containers not yet declared in `services[]` and generates copy-ready YAML snippets.
@@ -142,7 +145,7 @@ Never commit your real `config/config.yaml` or `.env` (both are listed in `.giti
 | --- | --- |
 | `demoMode` | `true` for simulated telemetry; overridden by `DEMO_MODE=true/false`. |
 | `pollIntervalMs` | Active polling interval in ms (min `3000`, default `8000`). Pauses when zero browsers connect. |
-| `app` | `{ title, subtitle, defaultTheme ('graphite' \| 'obsidian' \| 'warm-charcoal'), showMascots }`. |
+| `app` | `{ title, subtitle, defaultTheme ('graphite' \| 'obsidian' \| 'warm-charcoal' \| 'white'), showMascots }`. |
 | `integrations` | Global UI URLs (`dozzleUrl`, `beszelUrl`, `uptimeKumaUrl`, `portainerUrl`, `wudUrl`, `ntfyUrl`). |
 | `nodes[]` | Host definitions (`id`, `name`, `host`, `sshUser`, `sshPort`, `os`, `icon`, `mounts[]`, `dockerEndpoint`). |
 | `services[]` | App catalog (`id`, `name`, `category`, `nodeId`, `containerName`, `url`, `lanUrl`, `widgetType`, `healthcheck`, `insightConfig`). |
