@@ -5,6 +5,8 @@ import {
   ExternalLink,
   FolderOpen,
   GitBranch,
+  KeyRound,
+  Palette,
   ScrollText,
   Search,
   Share2,
@@ -22,6 +24,8 @@ import type {
 } from '../../../shared/types';
 import type { NavPage } from '../App';
 import { usePrivacy } from '../utils/privacy';
+import type { CanonicalBackdropTheme } from './CozyBackdrop';
+import { THEME_OPTIONS } from './SettingsModal';
 
 interface CommandPaletteProps {
   open: boolean;
@@ -36,6 +40,8 @@ interface CommandPaletteProps {
   onNavigate: (page: NavPage) => void;
   onOpenTailmeshMatrix: () => void;
   onRunFullAudit: () => void;
+  onOpenIntegrations: () => void;
+  onSelectTheme: (theme: CanonicalBackdropTheme) => void;
   onOpenFlow: (flowId: string) => void;
   onOpenFiles: (server: SanitizedServerConfig) => void;
   onOpenTerminal: (server: SanitizedServerConfig) => void;
@@ -44,7 +50,18 @@ interface CommandPaletteProps {
   onOpenGoblinEasterEgg: () => void;
 }
 
-type PaletteKind = 'nav' | 'tailmesh' | 'audit' | 'flow' | 'files' | 'ssh' | 'app' | 'logs' | 'egg';
+type PaletteKind =
+  | 'nav'
+  | 'tailmesh'
+  | 'audit'
+  | 'settings'
+  | 'theme'
+  | 'flow'
+  | 'files'
+  | 'ssh'
+  | 'app'
+  | 'logs'
+  | 'egg';
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
   open,
@@ -59,6 +76,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onNavigate,
   onOpenTailmeshMatrix,
   onRunFullAudit,
+  onOpenIntegrations,
+  onSelectTheme,
   onOpenFlow,
   onOpenFiles,
   onOpenTerminal,
@@ -149,6 +168,16 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         subtitle: 'Execute strictly read-only multi-node posture & isolation checks',
         onRun: () => {
           onRunFullAudit();
+          onClose();
+        },
+      },
+      {
+        id: 'cmd-open-integrations',
+        kind: 'settings',
+        title: 'Open Integrations & API Keys',
+        subtitle: 'Configure service tokens, inspect .env overrides & sync live telemetry',
+        onRun: () => {
+          onOpenIntegrations();
           onClose();
         },
       },
@@ -290,6 +319,19 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       });
     });
 
+    THEME_OPTIONS.forEach((t) => {
+      list.push({
+        id: `theme-${t.id}`,
+        kind: 'theme',
+        title: `Switch Theme: ${t.label}`,
+        subtitle: t.description,
+        onRun: () => {
+          onSelectTheme(t.id);
+          onClose();
+        },
+      });
+    });
+
     list.push({
       id: 'egg-goblinmine',
       kind: 'egg',
@@ -322,6 +364,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     tailmeshHasPolicy,
     onOpenTailmeshMatrix,
     onRunFullAudit,
+    onOpenIntegrations,
+    onSelectTheme,
     onOpenFlow,
     onOpenFiles,
     onOpenTerminal,
@@ -368,7 +412,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                 items[selectedIndex].onRun();
               }
             }}
-            placeholder="Jump to view, flow, SSH terminal, app URL, or logs..."
+            placeholder="Jump to view, flow, SSH, app, theme, or integrations..."
             className="w-full bg-transparent text-sm ink-1 placeholder:text-zinc-500 focus:outline-none"
           />
           <button
@@ -402,6 +446,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                     <Share2 className="w-4 h-4 text-emerald-300 shrink-0" />
                   ) : item.kind === 'audit' ? (
                     <ShieldAlert className="w-4 h-4 text-amber-300 shrink-0" />
+                  ) : item.kind === 'settings' ? (
+                    <KeyRound className="w-4 h-4 text-sky-300 shrink-0" />
+                  ) : item.kind === 'theme' ? (
+                    <Palette className="w-4 h-4 text-indigo-300 shrink-0" />
                   ) : item.kind === 'flow' ? (
                     <GitBranch className="w-4 h-4 text-zinc-300 shrink-0" />
                   ) : item.kind === 'files' ? (

@@ -35,7 +35,12 @@ import { MobileMoreSheet } from './components/MobileMoreSheet';
 import { OverviewClusterStrip, OverviewInsights } from './components/OverviewInsights';
 import { ServerCard } from './components/ServerCard';
 import { ServersAndDisks } from './components/ServersAndDisks';
-import { SlidersPopover, type AppearanceSettings } from './components/SlidersPopover';
+import {
+  SettingsModal,
+  type AppearanceSettings,
+  type SaveSecretsResult,
+  type SettingsTab,
+} from './components/SettingsModal';
 import {
   TailmeshView,
   type TailmeshViewMode,
@@ -147,6 +152,7 @@ interface WorkspaceShellProps {
   onRefresh: () => Promise<void>;
   onToggleDemoMode: () => Promise<void>;
   onCheckUpdates: () => Promise<void>;
+  onSaveSecrets: (updates: Record<string, string>) => Promise<SaveSecretsResult>;
   onLogout?: () => Promise<void>;
 }
 
@@ -163,6 +169,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   onRefresh,
   onToggleDemoMode,
   onCheckUpdates,
+  onSaveSecrets,
   onLogout,
 }) => {
   const privacy = usePrivacy();
@@ -178,7 +185,9 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [activeFlowId, setActiveFlowId] = useState<string>(() => config.flows[0]?.id || '');
   const [searchQuery, setSearchQuery] = useState('');
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [slidersOpen, setSlidersOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('appearance');
+  const [highlightSecretKey, setHighlightSecretKey] = useState<string | null>(null);
   const [goblinOpen, setGoblinOpen] = useState(false);
   const [leftCollapsed, setLeftCollapsed] = useState(() => {
     try {
@@ -366,6 +375,12 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const handleBrandIconClick = useCallback(() => {
     navigate('overview');
   }, [navigate]);
+
+  const openSettings = useCallback((tab: SettingsTab = 'appearance', secretKey?: string | null) => {
+    setSettingsTab(tab);
+    setHighlightSecretKey(secretKey ?? null);
+    setSettingsOpen(true);
+  }, []);
 
   const handleSelectTourStep = useCallback(
     (idx: number) => {
@@ -587,10 +602,10 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
             <button
               type="button"
-              onClick={() => setSlidersOpen((s) => !s)}
+              onClick={() => openSettings('appearance')}
               className="liquid-pill rounded-full p-2 cursor-pointer"
-              title="Appearance, Theme & Refresh Settings"
-              aria-label="Appearance and Telemetry Settings"
+              title="Settings — Appearance, Themes & Integrations"
+              aria-label="Settings"
             >
               <SlidersHorizontal className="w-3.5 h-3.5" />
             </button>
@@ -960,7 +975,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         onNavigate={navigate}
         onOpenSettings={() => {
           setMoreSheetOpen(false);
-          setSlidersOpen(true);
+          openSettings('appearance');
         }}
         onOpenGoblin={() => {
           setMoreSheetOpen(false);
@@ -969,13 +984,22 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         onTogglePrivacy={privacy.toggle}
       />
 
-      {/* Appearance & Telemetry Popover */}
-      <SlidersPopover
-        open={slidersOpen}
+      {/* Unified Settings & Integrations Vault Modal */}
+      <SettingsModal
+        open={settingsOpen}
+        initialTab={settingsTab}
+        highlightSecretKey={highlightSecretKey}
         settings={appearance}
-        onChange={setAppearance}
-        onReset={() => setAppearance(DEFAULT_APPEARANCE)}
-        onClose={() => setSlidersOpen(false)}
+        config={config}
+        appInsights={appInsights}
+        staticDemo={staticDemo}
+        onChangeAppearance={setAppearance}
+        onResetAppearance={() => setAppearance(DEFAULT_APPEARANCE)}
+        onSaveSecrets={onSaveSecrets}
+        onClose={() => {
+          setSettingsOpen(false);
+          setHighlightSecretKey(null);
+        }}
       />
 
       {/* Command Palette */}
@@ -1002,6 +1026,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             navigate('audit');
           }
         }}
+        onOpenIntegrations={() => openSettings('integrations')}
+        onSelectTheme={(theme) => setAppearance((cur) => ({ ...cur, theme }))}
         onOpenFlow={openFlow}
         onOpenFiles={(srv) => openFiles(srv.id)}
         onOpenTerminal={openTerminal}
@@ -1303,6 +1329,86 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleSaveSecrets = useCallback(
+    async (updates: Record<string, string>): Promise<SaveSecretsResult> => {
+      if (!config) {
+        return { ok: false, error: 'Configuration is still loading.' };
+      }
+      if (config.readOnly) {
+        return { ok: false, error: 'Mutations disabled while READ_ONLY=true.' };
+      }
+      if (staticDemo) {
+        const envKeys = new Set(config.envSecretKeys || []);
+        const nextKeys = new Set(config.configuredSecretKeys || []);
+        for (const [key, rawVal] of Object.entries(updates)) {
+          if (envKeys.has(key)) continue;
+          if (rawVal.trim()) nextKeys.add(key);
+          else nextKeys.delete(key);
+        }
+        const configuredSecretKeys = Array.from(nextKeys);
+        setConfig((prev) =>
+          prev
+            ? {
+                ...prev,
+                configuredSecretKeys,
+              }
+            : prev,
+        );
+        return {
+          ok: true,
+          demoMode: true,
+          configuredSecretKeys,
+          envSecretKeys: config.envSecretKeys || [],
+        };
+      }
+
+      try {
+        const res = await fetch(`/api/secrets${demoSuffix}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(updates),
+        });
+        if (res.status === 401) {
+          const body = (await res.json().catch(() => ({}))) as {
+            authMode?: 'proxy' | 'password';
+            error?: string;
+          };
+          setAuthRequired({ mode: body.authMode || 'password', reason: body.error });
+          return { ok: false, error: body.error || 'Authentication required' };
+        }
+        const body = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          demoMode?: boolean;
+          configuredSecretKeys?: string[];
+          envSecretKeys?: string[];
+          error?: string;
+        };
+        if (!res.ok) {
+          return {
+            ok: false,
+            error: body.error || `Failed to save secrets (HTTP ${res.status})`,
+          };
+        }
+        const cfgOk = await fetchConfig();
+        if (cfgOk) {
+          await fetchOverview(true);
+        }
+        return {
+          ok: true,
+          demoMode: Boolean(body.demoMode),
+          configuredSecretKeys: body.configuredSecretKeys,
+          envSecretKeys: body.envSecretKeys,
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    },
+    [config, staticDemo, demoSuffix, fetchConfig, fetchOverview],
+  );
+
   if (authRequired) {
     return (
       <div className="min-h-screen flex items-center justify-center p-6 ink-1">
@@ -1377,6 +1483,7 @@ export const App: React.FC = () => {
         onRefresh={() => fetchOverview(true)}
         onToggleDemoMode={toggleDemoMode}
         onCheckUpdates={checkUpdatesNow}
+        onSaveSecrets={handleSaveSecrets}
         onLogout={handleLogout}
       />
       <ClipboardToastHost />
