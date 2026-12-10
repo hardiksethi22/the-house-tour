@@ -30,7 +30,11 @@ import {
   isContainerMappedToApp,
 } from '../../../shared/autoApps';
 import { formatImageUpdateLabel, formatMemoryMb } from '../utils/format';
-import { getServiceHealthPresentation, isInsightAuthAttention } from '../utils/health';
+import {
+  getServiceHealthPresentation,
+  isInsightAuthAttention,
+  type ServiceHealthPresentation,
+} from '../utils/health';
 import { getSecretKeyForInsightType } from '../utils/integrations';
 import { copyToClipboard } from '../utils/clipboard';
 import { usePrivacy } from '../utils/privacy';
@@ -74,6 +78,45 @@ const PROBE_SOURCE_LABELS: Record<NonNullable<AppHealthStatus['probeSource']>, s
   'docker-fallback': 'Docker fallback (HTTP blocked)',
   docker: 'Docker container check',
 };
+
+export interface AppAttentionBadge {
+  label: string;
+  className: string;
+  title: string;
+}
+
+/**
+ * Selects the single highest-priority card badge: outages (`unreachable`/`offline`) take
+ * precedence over pending container updates, followed by `degraded` / auth warnings.
+ */
+export function resolveAppAttentionBadge(
+  status: Pick<ServiceHealthPresentation, 'state' | 'label' | 'reason'>,
+  linkedContainer?: ContainerInfo,
+  hasAuthAttention = false,
+): AppAttentionBadge | null {
+  if (status.state === 'unreachable' || status.state === 'offline') {
+    return {
+      label: status.label,
+      className: 'pill-err border',
+      title: status.reason,
+    };
+  }
+  if (linkedContainer?.imageUpdate?.status === 'update-available') {
+    return {
+      label: 'Update',
+      className: 'pill-warn border',
+      title: formatImageUpdateLabel(linkedContainer.imageUpdate),
+    };
+  }
+  if (status.state === 'degraded') {
+    return {
+      label: hasAuthAttention ? 'Auth' : 'Degraded',
+      className: 'pill-warn border',
+      title: status.reason,
+    };
+  }
+  return null;
+}
 
 export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
   apps,
@@ -426,33 +469,15 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
                     linkedContainer,
                     hosts[app.serverId]?.online,
                   );
-                  const hasUpdate = linkedContainer?.imageUpdate?.status === 'update-available';
                   const hasAuthAttention = Boolean(
                     getSecretKeyForInsightType(app.insightConfig?.type) &&
                       isInsightAuthAttention(insight),
                   );
-                  const isDown = status.state === 'unreachable' || status.state === 'offline';
-                  const attentionBadge = hasUpdate
-                    ? {
-                        label: 'Update',
-                        className: 'pill-warn border',
-                        title: linkedContainer?.imageUpdate
-                          ? formatImageUpdateLabel(linkedContainer.imageUpdate)
-                          : 'Container image update available',
-                      }
-                    : isDown
-                      ? {
-                          label: status.label,
-                          className: 'pill-err border',
-                          title: status.reason,
-                        }
-                      : status.state === 'degraded'
-                        ? {
-                            label: hasAuthAttention ? 'Auth' : 'Degraded',
-                            className: 'pill-warn border',
-                            title: status.reason,
-                          }
-                        : null;
+                  const attentionBadge = resolveAppAttentionBadge(
+                    status,
+                    linkedContainer,
+                    hasAuthAttention,
+                  );
 
                   return (
                     <div

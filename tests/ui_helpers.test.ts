@@ -8,6 +8,7 @@ import type {
   SanitizedServerConfig,
 } from '../shared/types.js';
 import { ALLOWED_SECRET_KEYS } from '../server/secrets.js';
+import { resolveAppAttentionBadge } from '../client/src/components/AppsAndInsights.js';
 import { resolveContainerNetworkMode } from '../client/src/components/ContainerDetailDrawer.js';
 import { WORKSPACE_NAV_GROUPS, WORKSPACE_NAV_ITEMS } from '../client/src/components/LeftNavRail.js';
 import { buildClusterAttentionItems } from '../client/src/components/OverviewInsights.js';
@@ -566,5 +567,86 @@ describe('Service Health Presentation & Cluster Attention Triage', () => {
     expect(items.some((i) => i.kind === 'audit-critical')).toBe(true);
     expect(items.some((i) => i.kind === 'degraded-apps')).toBe(true);
     expect(items.some((i) => i.kind === 'container-updates')).toBe(true);
+  });
+
+  it('resolveAppAttentionBadge prioritizes unreachable/offline outages ahead of image updates', () => {
+    const containerWithUpdate: ContainerInfo = {
+      ...sampleContainer,
+      imageUpdate: {
+        status: 'update-available',
+        currentTag: 'v1.124.2',
+        latestTag: 'v1.125.0',
+        source: 'demo',
+        checkedAt: '2026-12-10T18:00:00.000Z',
+      },
+    };
+
+    expect(
+      resolveAppAttentionBadge(
+        { state: 'unreachable', label: 'Unreachable', reason: 'Connection refused' },
+        containerWithUpdate,
+        false,
+      ),
+    ).toEqual({
+      label: 'Unreachable',
+      className: 'pill-err border',
+      title: 'Connection refused',
+    });
+
+    expect(
+      resolveAppAttentionBadge(
+        { state: 'offline', label: 'Offline', reason: 'Host offline' },
+        containerWithUpdate,
+        false,
+      ),
+    ).toEqual({
+      label: 'Offline',
+      className: 'pill-err border',
+      title: 'Host offline',
+    });
+
+    expect(
+      resolveAppAttentionBadge(
+        { state: 'healthy', label: 'Healthy', reason: 'HTTP 200' },
+        containerWithUpdate,
+        false,
+      ),
+    ).toEqual({
+      label: 'Update',
+      className: 'pill-warn border',
+      title: 'v1.124.2 → v1.125.0',
+    });
+
+    expect(
+      resolveAppAttentionBadge(
+        { state: 'basic', label: 'No API', reason: 'HTTP 200' },
+        sampleContainer,
+        false,
+      ),
+    ).toBeNull();
+
+    expect(
+      resolveAppAttentionBadge(
+        { state: 'degraded', label: 'Degraded', reason: 'Waiting for Beszel API auth' },
+        sampleContainer,
+        true,
+      ),
+    ).toEqual({
+      label: 'Auth',
+      className: 'pill-warn border',
+      title: 'Waiting for Beszel API auth',
+    });
+
+    expect(
+      resolveAppAttentionBadge(
+        { state: 'degraded', label: 'Degraded', reason: 'Telemetry timeout' },
+        sampleContainer,
+        false,
+      ),
+    ).toEqual({
+      label: 'Degraded',
+      className: 'pill-warn border',
+      title: 'Telemetry timeout',
+    });
   });
 });
