@@ -1,4 +1,5 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 
 interface DetailSideCardProps {
@@ -18,20 +19,25 @@ export const DetailSideCard: React.FC<DetailSideCardProps> = ({
   children,
   footer,
 }) => {
+  const scrollBodyRef = useRef<HTMLDivElement | null>(null);
+
   useEffect(() => {
     if (!open) return;
+    if (scrollBodyRef.current) {
+      scrollBodyRef.current.scrollTop = 0;
+    }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
+  }, [open, title, onClose]);
 
-  if (!open) return null;
+  if (!open || typeof document === 'undefined') return null;
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-black/50 backdrop-blur-sm"
+      className="fixed inset-0 z-[90] flex justify-end bg-black/50 backdrop-blur-sm"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
@@ -39,7 +45,7 @@ export const DetailSideCard: React.FC<DetailSideCardProps> = ({
     >
       <aside
         onClick={(e) => e.stopPropagation()}
-        className="glass-rail animate-panel-in flex h-full w-full max-w-md flex-col border-l border-white/[0.12] shadow-2xl shadow-black/80"
+        className="glass-rail animate-drawer-in flex h-dvh w-full max-w-md flex-col border-l border-white/[0.12] shadow-2xl shadow-black/70"
       >
         <div className="flex items-start justify-between gap-3 border-b border-white/[0.08] px-5 py-4 shrink-0">
           <div className="min-w-0">
@@ -58,7 +64,7 @@ export const DetailSideCard: React.FC<DetailSideCardProps> = ({
           </button>
         </div>
 
-        <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-4">
+        <div ref={scrollBodyRef} className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-4">
           {children}
         </div>
 
@@ -68,6 +74,7 @@ export const DetailSideCard: React.FC<DetailSideCardProps> = ({
           </div>
         )}
       </aside>
-    </div>
+    </div>,
+    document.body,
   );
 };

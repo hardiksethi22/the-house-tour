@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Compass,
   ExternalLink,
@@ -25,6 +26,7 @@ import { usePrivacy } from '../utils/privacy';
 interface CommandPaletteProps {
   open: boolean;
   readOnly?: boolean;
+  tailmeshHasPolicy?: boolean;
   servers: SanitizedServerConfig[];
   apps: AppConfig[];
   containers: ContainerInfo[];
@@ -47,6 +49,7 @@ type PaletteKind = 'nav' | 'tailmesh' | 'audit' | 'flow' | 'files' | 'ssh' | 'ap
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
   open,
   readOnly = false,
+  tailmeshHasPolicy = false,
   servers,
   apps,
   containers,
@@ -115,16 +118,20 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           onClose();
         },
       },
-      {
-        id: 'cmd-tailmesh-matrix',
-        kind: 'tailmesh',
-        title: 'Open Tailmesh Reachability Matrix',
-        subtitle: 'Inspect source -> destination ACL/grant ports & isolation checks',
-        onRun: () => {
-          onOpenTailmeshMatrix();
-          onClose();
-        },
-      },
+      ...(tailmeshHasPolicy
+        ? [
+            {
+              id: 'cmd-tailmesh-matrix',
+              kind: 'tailmesh' as PaletteKind,
+              title: 'Open Tailmesh Reachability Matrix',
+              subtitle: 'Inspect source -> destination ACL/grant ports & isolation checks',
+              onRun: () => {
+                onOpenTailmeshMatrix();
+                onClose();
+              },
+            },
+          ]
+        : []),
       {
         id: 'cmd-security-audit',
         kind: 'audit',
@@ -312,6 +319,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     readOnly,
     privacy,
     onNavigate,
+    tailmeshHasPolicy,
     onOpenTailmeshMatrix,
     onRunFullAudit,
     onOpenFlow,
@@ -327,11 +335,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     setSelectedIndex(0);
   }, [query]);
 
-  if (!open) return null;
+  if (!open || typeof document === 'undefined') return null;
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/60 backdrop-blur-xs pt-20 px-4"
+      className="fixed inset-0 z-[100] flex items-start justify-center bg-black/60 backdrop-blur-xs pt-20 px-4"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
@@ -420,6 +428,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 };

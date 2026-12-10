@@ -1,11 +1,14 @@
 import React, { useMemo, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   ArrowRight,
+  ArrowUpCircle,
   Cpu,
   ExternalLink,
   HardDrive,
   MemoryStick,
+  Network,
 } from 'lucide-react';
 import type {
   AppConfig,
@@ -13,7 +16,9 @@ import type {
   AppInsight,
   ContainerInfo,
   HostTelemetry,
+  IntegrationsConfig,
   SanitizedServerConfig,
+  TailscaleLivePeer,
 } from '../../../shared/types';
 import { ACCENT_STYLES, AppIcon } from './AppIcon';
 import { DetailSideCard } from './DetailSideCard';
@@ -26,8 +31,11 @@ interface OverviewClusterStripProps {
   containers: ContainerInfo[];
   apps: AppConfig[];
   appHealth: Record<string, AppHealthStatus>;
-  onNavigateServers: () => void;
+  tailscalePeers?: TailscaleLivePeer[];
+  onNavigateServers: (serverId?: string) => void;
+  onInspectUpdates?: () => void;
   onNavigateApps: () => void;
+  onOpenTailmesh?: () => void;
 }
 
 export const OverviewClusterStrip: React.FC<OverviewClusterStripProps> = ({
@@ -36,8 +44,11 @@ export const OverviewClusterStrip: React.FC<OverviewClusterStripProps> = ({
   containers,
   apps,
   appHealth,
+  tailscalePeers = [],
   onNavigateServers,
+  onInspectUpdates,
   onNavigateApps,
+  onOpenTailmesh,
 }) => {
   const privacy = usePrivacy();
   const [servicesDrawerOpen, setServicesDrawerOpen] = useState(false);
@@ -108,6 +119,13 @@ export const OverviewClusterStrip: React.FC<OverviewClusterStripProps> = ({
         : null;
 
     const runningContainers = containers.filter((c) => c.state === 'running').length;
+    const updatesReady = containers.filter((c) => c.imageUpdate?.status === 'update-available').length;
+    const offlineHosts = servers.filter((s) => hosts[s.id] && !hosts[s.id].online);
+    const diskWarnings = servers.filter((s) =>
+      (hosts[s.id]?.disks || []).some((d) => d.health !== 'healthy' || d.smartStatus === 'FAILED'),
+    );
+    const meshOnline = tailscalePeers.filter((p) => p.online).length;
+    const meshTotal = tailscalePeers.length;
 
     return {
       onlineNodes: onlineServers.length,
@@ -134,8 +152,13 @@ export const OverviewClusterStrip: React.FC<OverviewClusterStripProps> = ({
       avgLatency,
       runningContainers,
       totalContainers: containers.length,
+      updatesReady,
+      offlineHosts,
+      diskWarnings,
+      meshOnline,
+      meshTotal,
     };
-  }, [servers, hosts, containers, apps, appHealth]);
+  }, [servers, hosts, containers, apps, appHealth, tailscalePeers]);
 
   return (
     <>
@@ -200,7 +223,7 @@ export const OverviewClusterStrip: React.FC<OverviewClusterStripProps> = ({
         {/* 3. Storage */}
         <button
           type="button"
-          onClick={onNavigateServers}
+          onClick={() => onNavigateServers()}
           className="px-4 py-3.5 sm:px-5 sm:py-4 flex flex-col justify-between gap-2 text-left hover:bg-white/[0.03] transition cursor-pointer"
         >
           <div className="flex items-center justify-between w-full text-xs ink-3">
@@ -278,6 +301,68 @@ export const OverviewClusterStrip: React.FC<OverviewClusterStripProps> = ({
             />
           </div>
         </button>
+
+        {/* Unified Actionable Pulse + Tailmesh Link Strip */}
+        {(stats.updatesReady > 0 ||
+          stats.offlineHosts.length > 0 ||
+          stats.diskWarnings.length > 0 ||
+          stats.meshTotal > 0) && (
+          <div className="col-span-2 lg:col-span-4 border-t border-white/[0.07] px-4 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex flex-wrap items-center gap-3">
+              {stats.offlineHosts.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onNavigateServers(stats.offlineHosts[0]?.id)}
+                  className="inline-flex items-center gap-1.5 text-rose-300 hover:underline cursor-pointer"
+                >
+                  <AlertTriangle className="w-3.5 h-3.5" />
+                  {stats.offlineHosts.length === 1
+                    ? `${privacy.redactHostName(stats.offlineHosts[0].id, stats.offlineHosts[0].name)} offline`
+                    : `${stats.offlineHosts.length} hosts offline`}
+                </button>
+              )}
+              {stats.diskWarnings.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onNavigateServers(stats.diskWarnings[0]?.id)}
+                  className="inline-flex items-center gap-1.5 text-amber-300 hover:underline cursor-pointer"
+                >
+                  <HardDrive className="w-3.5 h-3.5" />
+                  Storage warning ({privacy.redactHostName(stats.diskWarnings[0].id, stats.diskWarnings[0].name)})
+                </button>
+              )}
+              {stats.updatesReady > 0 && (
+                <button
+                  type="button"
+                  onClick={() => (onInspectUpdates ? onInspectUpdates() : onNavigateServers())}
+                  className="inline-flex items-center gap-1.5 text-amber-300 hover:underline cursor-pointer"
+                >
+                  <ArrowUpCircle className="w-3.5 h-3.5" />
+                  {stats.updatesReady} container {stats.updatesReady === 1 ? 'update' : 'updates'} ready
+                </button>
+              )}
+              {stats.offlineHosts.length === 0 &&
+                stats.diskWarnings.length === 0 &&
+                stats.updatesReady === 0 && (
+                  <span className="ink-3">All systems, disks & containers nominal</span>
+                )}
+            </div>
+
+            {stats.meshTotal > 0 && onOpenTailmesh && (
+              <button
+                type="button"
+                onClick={onOpenTailmesh}
+                className="inline-flex items-center gap-1.5 font-mono text-xs ink-2 hover:ink-1 cursor-pointer transition"
+              >
+                <Network className="w-3.5 h-3.5 text-emerald-400" />
+                <span>
+                  Tailnet {stats.meshOnline}/{stats.meshTotal} online
+                </span>
+                <ArrowRight className="w-3 h-3 ink-3" />
+              </button>
+            )}
+          </div>
+        )}
       </section>
 
       <DetailSideCard
@@ -350,8 +435,10 @@ export const OverviewClusterStrip: React.FC<OverviewClusterStripProps> = ({
 interface OverviewInsightsProps {
   apps: AppConfig[];
   servers: SanitizedServerConfig[];
+  hosts?: Record<string, HostTelemetry>;
   appHealth: Record<string, AppHealthStatus>;
   appInsights: Record<string, AppInsight>;
+  integrations?: IntegrationsConfig;
   onNavigateApps: () => void;
 }
 
@@ -369,12 +456,53 @@ const DEFAULT_SPOTLIGHT_IDS = [
 export const OverviewInsights: React.FC<OverviewInsightsProps> = ({
   apps,
   servers,
+  hosts = {},
   appHealth,
   appInsights,
+  integrations,
   onNavigateApps,
 }) => {
   const privacy = usePrivacy();
   const [hostFilter, setHostFilter] = useState<string>('all');
+
+  const controlLinks = useMemo(() => {
+    const links: Array<{ id: string; label: string; url: string; icon: string; dotClass: string }> = [];
+    for (const s of servers) {
+      const url = s.externalLinks?.consoleUrl || s.externalLinks?.casaosUrl;
+      if (!url) continue;
+      const label = s.externalLinks?.consoleLabel || (s.externalLinks?.casaosUrl ? 'CasaOS' : `${s.name} Console`);
+      links.push({
+        id: `console-${s.id}`,
+        label: `${label} · ${privacy.redactHostName(s.id, s.name)}`,
+        url,
+        icon: s.externalLinks?.consoleIcon || 'layout-grid',
+        dotClass: hosts[s.id]?.online ? 'bg-emerald-400' : 'bg-rose-400',
+      });
+    }
+    if (integrations) {
+      const globals: Array<{ id: string; label: string; url?: string; icon: string }> = [
+        { id: 'beszel', label: 'Beszel', url: integrations.beszelUrl, icon: 'activity' },
+        { id: 'dozzle', label: 'Dozzle', url: integrations.dozzleUrl, icon: 'scroll-text' },
+        { id: 'uptime-kuma', label: 'Kuma', url: integrations.uptimeKumaUrl, icon: 'heart-pulse' },
+        { id: 'portainer', label: 'Portainer', url: integrations.portainerUrl, icon: 'container' },
+        { id: 'wud', label: 'WUD', url: integrations.wudUrl, icon: 'refresh-cw' },
+        { id: 'ntfy', label: 'ntfy', url: integrations.ntfyUrl, icon: 'bell' },
+      ];
+      for (const g of globals) {
+        if (!g.url) continue;
+        const app = apps.find((a) => a.id === g.id || a.url === g.url);
+        const h = app ? appHealth[app.id] : undefined;
+        const dotClass =
+          h?.reachable === true
+            ? 'bg-emerald-400'
+            : h?.reachable === false
+              ? 'bg-rose-400'
+              : 'bg-zinc-500';
+        links.push({ id: `int-${g.id}`, label: g.label, url: g.url, icon: g.icon, dotClass });
+      }
+    }
+    return links;
+  }, [servers, hosts, integrations, apps, appHealth, privacy]);
 
   const spotlightApps = useMemo(() => {
     const pool = hostFilter === 'all' ? apps : apps.filter((a) => a.serverId === hostFilter);
@@ -498,6 +626,25 @@ export const OverviewInsights: React.FC<OverviewInsightsProps> = ({
           );
         })}
       </div>
+
+      {controlLinks.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          <span className="text-xs font-medium ink-3 mr-1">Control Planes</span>
+          {controlLinks.map((item) => (
+            <a
+              key={item.id}
+              {...privacy.linkProps(item.url)}
+              title={privacy.redactUrl(item.url)}
+              className="surface-chip inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-xs font-medium ink-2 hover:ink-1 transition"
+            >
+              <span className={`h-1.5 w-1.5 rounded-full ${item.dotClass}`} />
+              <AppIcon name={item.icon} className="w-3.5 h-3.5 opacity-80" />
+              <span>{item.label}</span>
+              <ExternalLink className="w-3 h-3 ink-3" />
+            </a>
+          ))}
+        </div>
+      )}
     </section>
   );
 };

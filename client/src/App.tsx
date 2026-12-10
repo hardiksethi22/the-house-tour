@@ -7,12 +7,13 @@ import {
   Lock,
   LogOut,
   Menu,
+  Moon,
   Network,
-  PanelRight,
   RefreshCw,
   Shield,
   SlidersHorizontal,
   Sparkles,
+  Sun,
 } from 'lucide-react';
 import { buildAutoDiscoveredApps } from '../../shared/autoApps';
 import type {
@@ -25,14 +26,13 @@ import type {
 import { AppsAndInsights } from './components/AppsAndInsights';
 import { SecurityAuditView } from './components/audit/SecurityAuditView';
 import { CommandPalette } from './components/CommandPalette';
-import { CozyBackdrop, normalizeBackdropTheme } from './components/CozyBackdrop';
+import { CozyBackdrop, normalizeBackdropTheme, type CanonicalBackdropTheme } from './components/CozyBackdrop';
 import { DemoTourGuide, TOUR_STEPS, type TourStep } from './components/DemoTourGuide';
 import { FileExplorer } from './components/FileExplorer';
 import { FlowTopology } from './components/FlowTopology';
 import { GoblinDiagramModal } from './components/GoblinDiagramModal';
 import { LeftNavRail, WORKSPACE_NAV_ITEMS } from './components/LeftNavRail';
 import { OverviewClusterStrip, OverviewInsights } from './components/OverviewInsights';
-import { RightLiveRail } from './components/RightLiveRail';
 import { ServerCard } from './components/ServerCard';
 import { ServersAndDisks } from './components/ServersAndDisks';
 import { SlidersPopover, type AppearanceSettings } from './components/SlidersPopover';
@@ -72,7 +72,6 @@ function parsePageFromHash(): NavPage {
 
 const APPEARANCE_STORAGE_KEY = 'homelab_appearance_v1';
 const LEFT_COLLAPSED_KEY = 'homelab_left_collapsed';
-const RIGHT_OPEN_KEY = 'homelab_right_open';
 
 const DEFAULT_APPEARANCE: AppearanceSettings = {
   theme: 'graphite',
@@ -188,19 +187,16 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       return false;
     }
   });
-  const [rightOpen, setRightOpen] = useState(() => {
-    try {
-      const saved = localStorage.getItem(RIGHT_OPEN_KEY);
-      if (saved !== null) return saved === 'true';
-      return typeof window !== 'undefined' ? window.innerWidth >= 1200 : true;
-    } catch {
-      return true;
-    }
-  });
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
 
   const mainRef = useRef<HTMLElement | null>(null);
+  const lastDarkThemeRef = useRef<Exclude<CanonicalBackdropTheme, 'white'>>('graphite');
+  const activeCanonicalTheme = normalizeBackdropTheme(appearance.theme);
+  useEffect(() => {
+    if (activeCanonicalTheme !== 'white') {
+      lastDarkThemeRef.current = activeCanonicalTheme;
+    }
+  }, [activeCanonicalTheme]);
   const [tabs, setTabs] = useState<DrawerTab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -286,14 +282,6 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       // ignore
     }
   }, [leftCollapsed]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(RIGHT_OPEN_KEY, String(rightOpen));
-    } catch {
-      // ignore
-    }
-  }, [rightOpen]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -491,8 +479,6 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         onNavigate={navigate}
         onToggleDemoMode={() => void onToggleDemoMode()}
         onBrandClick={handleBrandIconClick}
-        onOpenSearch={() => setPaletteOpen(true)}
-        onOpenSettings={() => setSlidersOpen((s) => !s)}
         onOpenGoblin={() => setGoblinOpen(true)}
       />
 
@@ -589,6 +575,25 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
             <button
               type="button"
+              onClick={() =>
+                setAppearance((cur) => ({
+                  ...cur,
+                  theme: activeCanonicalTheme === 'white' ? lastDarkThemeRef.current : 'white',
+                }))
+              }
+              className="surface-chip rounded-full p-2 ink-2 hover:ink-1 cursor-pointer transition"
+              title={activeCanonicalTheme === 'white' ? 'Switch to Dark Mode' : 'Switch to Frost White Mode'}
+              aria-label={activeCanonicalTheme === 'white' ? 'Switch to Dark Mode' : 'Switch to Frost White Mode'}
+            >
+              {activeCanonicalTheme === 'white' ? (
+                <Moon className="w-3.5 h-3.5" />
+              ) : (
+                <Sun className="w-3.5 h-3.5" />
+              )}
+            </button>
+
+            <button
+              type="button"
               onClick={() => setSlidersOpen((s) => !s)}
               className="liquid-pill rounded-full p-2 cursor-pointer"
               title="Appearance, Theme & Refresh Settings"
@@ -618,34 +623,6 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 <LogOut className="w-3.5 h-3.5" />
               </button>
             )}
-
-            <button
-              type="button"
-              onClick={() => {
-                if (typeof window !== 'undefined' && window.innerWidth < 1024) {
-                  setMobileInspectorOpen((o) => !o);
-                } else {
-                  setRightOpen((o) => !o);
-                }
-              }}
-              title={rightOpen ? 'Collapse right inspector' : 'Open right inspector'}
-              aria-label="Toggle live inspector panel"
-              className={`relative rounded-full p-2 cursor-pointer transition ${
-                rightOpen || mobileInspectorOpen
-                  ? 'liquid-pill ink-1'
-                  : 'surface-chip ink-2 hover:ink-1'
-              }`}
-            >
-              <PanelRight className="w-3.5 h-3.5" />
-              {!rightOpen && (upgradesCount > 0 || auditCriticalCount > 0) && (
-                <span
-                  aria-hidden="true"
-                  className={`absolute top-1 right-1 h-1.5 w-1.5 rounded-full ${
-                    auditCriticalCount > 0 ? 'bg-rose-400' : 'bg-amber-400'
-                  }`}
-                />
-              )}
-            </button>
           </div>
         </header>
 
@@ -667,11 +644,18 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                   containers={containers}
                   apps={combinedApps}
                   appHealth={appHealth}
-                  onNavigateServers={() => {
+                  tailscalePeers={overview?.tailscalePeers}
+                  onNavigateServers={(serverId) => {
+                    setServersHostFilter(serverId ?? null);
                     setServersSectionTab('nodes');
                     navigate('servers');
                   }}
+                  onInspectUpdates={() => {
+                    setServersSectionTab('containers');
+                    navigate('servers');
+                  }}
                   onNavigateApps={() => navigate('apps')}
+                  onOpenTailmesh={() => navigate('tailmesh')}
                 />
 
                 <section className="@container">
@@ -730,8 +714,10 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 <OverviewInsights
                   apps={combinedApps}
                   servers={config.servers}
+                  hosts={hosts}
                   appHealth={appHealth}
                   appInsights={appInsights}
+                  integrations={config.integrations}
                   onNavigateApps={() => navigate('apps')}
                 />
               </>
@@ -891,34 +877,6 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         )}
       </div>
 
-      {/* Right Live Inspector & Consoles Panel */}
-      <RightLiveRail
-        open={rightOpen}
-        mobileOpen={mobileInspectorOpen}
-        servers={config.servers}
-        hosts={hosts}
-        apps={combinedApps}
-        appHealth={appHealth}
-        containers={containers}
-        integrations={config.integrations}
-        tailscaleLivePeers={overview?.tailscalePeers || []}
-        tailscaleConfigPeers={config.tailscale?.peers}
-        onOpenTailmesh={() => navigate('tailmesh')}
-        onCloseMobile={() => setMobileInspectorOpen(false)}
-        onToggleOpen={() => setRightOpen(false)}
-        onOpenLogs={openLogs}
-        onInspectUpdates={() => {
-          setServersSectionTab('containers');
-          navigate('servers');
-        }}
-        onNavigateNodes={(serverId) => {
-          setServersHostFilter(serverId ?? null);
-          setServersSectionTab('nodes');
-          navigate('servers');
-        }}
-        onNavigateApps={() => navigate('apps')}
-      />
-
       {/* Mobile Bottom Navigation Bar */}
       <nav
         aria-label="Mobile quick navigation"
@@ -973,6 +931,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       <CommandPalette
         open={paletteOpen}
         readOnly={config.readOnly}
+        tailmeshHasPolicy={staticDemo || config.demoMode || Boolean(config.tailscale?.policyConfigured)}
         servers={config.servers}
         apps={combinedApps}
         containers={containers}

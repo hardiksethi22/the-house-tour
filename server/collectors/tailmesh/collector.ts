@@ -60,6 +60,70 @@ export function clearTailmeshCaches(): void {
   latestIsolationByRuleId.clear();
 }
 
+async function executeBatchedPing(
+  config: HomelabConfig,
+  targets: string[],
+  source: TailmeshSnapshot['source'],
+  options: { count: number; pingTimeout: string; cmdTimeoutSec: number; sshTimeoutMs: number; localExecTimeoutMs: number },
+): Promise<Map<string, TailmeshPingResult>> {
+  const results = new Map<string, TailmeshPingResult>();
+  const validTargets = Array.from(
+    new Set(
+      targets
+        .map((ip) => IpAddressSchema.safeParse(ip))
+        .filter((r): r is { success: true; data: string } => r.success)
+        .map((r) => r.data),
+    ),
+  );
+  if (validTargets.length === 0) return results;
+
+  if (source === 'local-cli') {
+    await Promise.allSettled(
+      validTargets.map(async (ip) => {
+        try {
+          const { stdout, stderr } = await execFileAsync(
+            'tailscale',
+            ['ping', '-c', String(options.count), '--timeout', options.pingTimeout, ip],
+            { timeout: options.localExecTimeoutMs },
+          );
+          results.set(ip, parseTailscalePingOutput(`${stdout}\n${stderr}`.trim(), ip));
+        } catch (err) {
+          const errOut =
+            err && typeof err === 'object' && 'stdout' in err
+              ? `${String((err as { stdout?: unknown }).stdout ?? '')}\n${String((err as { stderr?: unknown }).stderr ?? '')}`
+              : '';
+          results.set(ip, parseTailscalePingOutput(errOut, ip));
+        }
+      }),
+    );
+    return results;
+  }
+
+  if (source === 'ssh-cli') {
+    const sourceServer = resolveTailscaleSourceServer(config);
+    if (sourceServer?.ssh?.enabled) {
+      const cmd = `for ip in ${validTargets.join(' ')}; do ( out=$(timeout ${options.cmdTimeoutSec} tailscale ping -c ${options.count} --timeout ${options.pingTimeout} "$ip" 2>&1 || true); printf '__TM_BEGIN__%s\\n%s\\n__TM_END__\\n' "$ip" "$out" ) & done; wait`;
+      const res = await execSshRaw(sourceServer, cmd, {
+        timeoutMs: options.sshTimeoutMs,
+        allowNonZero: true,
+      });
+      const text = `${res.stdout.toString('utf8')}\n${res.stderr}`;
+      const blockRe = /__TM_BEGIN__([^\r\n]+)\r?\n([\s\S]*?)__TM_END__/g;
+      let match: RegExpExecArray | null;
+      while ((match = blockRe.exec(text)) !== null) {
+        const validIp = IpAddressSchema.safeParse(match[1].trim());
+        if (!validIp.success) continue;
+        results.set(
+          validIp.data,
+          parseTailscalePingOutput(match[2], validIp.data, sourceServer.id),
+        );
+      }
+    }
+  }
+
+  return results;
+}
+
 async function probeOnlinePeerPaths(
   config: HomelabConfig,
   livePeers: TailscaleLivePeer[],
@@ -72,15 +136,9 @@ async function probeOnlinePeerPaths(
   }
   if (Date.now() - lastPathProbeAt < PATH_PROBE_COOLDOWN_MS) return;
 
-  const targets = Array.from(
-    new Set(
-      livePeers
-        .filter((lp) => lp.online && !lp.isSelf && lp.tailscaleIp)
-        .map((lp) => IpAddressSchema.safeParse(lp.tailscaleIp))
-        .filter((r): r is { success: true; data: string } => r.success)
-        .map((r) => r.data),
-    ),
-  );
+  const targets = livePeers
+    .filter((lp) => lp.online && !lp.isSelf && lp.tailscaleIp)
+    .map((lp) => lp.tailscaleIp);
 
   if (targets.length === 0) {
     lastPathProbeAt = Date.now();
@@ -89,49 +147,20 @@ async function probeOnlinePeerPaths(
 
   const runProbe = async () => {
     try {
-      if (source === 'local-cli') {
-        await Promise.allSettled(
-          targets.map(async (ip) => {
-            try {
-              const { stdout, stderr } = await execFileAsync(
-                'tailscale',
-                ['ping', '-c', '3', '--timeout', '1200ms', ip],
-                { timeout: 3500 },
-              );
-              const parsed = parseTailscalePingOutput(`${stdout}\n${stderr}`.trim(), ip);
-              latestPingByTarget.set(ip, parsed);
-            } catch (err) {
-              const errOut =
-                err && typeof err === 'object' && 'stdout' in err
-                  ? `${String((err as { stdout?: unknown }).stdout ?? '')}\n${String((err as { stderr?: unknown }).stderr ?? '')}`
-                  : '';
-              latestPingByTarget.set(ip, parseTailscalePingOutput(errOut, ip));
-            }
-          }),
-        );
-      } else {
-        const sourceServer = resolveTailscaleSourceServer(config);
-        if (sourceServer?.ssh?.enabled) {
-          const cmd = `for ip in ${targets.join(' ')}; do ( out=$(timeout 3 tailscale ping -c 3 --timeout 1200ms "$ip" 2>&1 || true); printf '__TM_BEGIN__%s\\n%s\\n__TM_END__\\n' "$ip" "$out" ) & done; wait`;
-          const res = await execSshRaw(sourceServer, cmd, {
-            timeoutMs: 4500,
-            allowNonZero: true,
-          });
-          const text = `${res.stdout.toString('utf8')}\n${res.stderr}`;
-          const blockRe = /__TM_BEGIN__([^\r\n]+)\r?\n([\s\S]*?)__TM_END__/g;
-          let match: RegExpExecArray | null;
-          while ((match = blockRe.exec(text)) !== null) {
-            const validIp = IpAddressSchema.safeParse(match[1].trim());
-            if (!validIp.success) continue;
-            latestPingByTarget.set(
-              validIp.data,
-              parseTailscalePingOutput(match[2], validIp.data, sourceServer.id),
-            );
-          }
-        }
+      const probed = await executeBatchedPing(config, targets, source, {
+        count: 2,
+        pingTimeout: '1200ms',
+        cmdTimeoutSec: 3,
+        sshTimeoutMs: 6500,
+        localExecTimeoutMs: 3500,
+      });
+      for (const [ip, parsed] of probed) {
+        latestPingByTarget.set(ip, parsed);
       }
-      tailmeshCache = null;
-      invalidateTailscaleOverviewCache();
+      if (probed.size > 0) {
+        tailmeshCache = null;
+        invalidateTailscaleOverviewCache();
+      }
     } catch {
       // Keep snapshot resilient if background probe fails transiently
     } finally {
@@ -711,9 +740,6 @@ export function parseTailscalePingOutput(
   fromNodeId?: string,
 ): TailmeshPingResult {
   const samples: Array<{ latencyMs: number; via: string }> = [];
-  let endpoint: string | undefined;
-  let relay: string | undefined;
-  let connType: TailmeshPingResult['connectionType'] = 'unreachable';
 
   for (const line of raw.split(/\r?\n/)) {
     const trimmed = line.trim();
@@ -745,25 +771,35 @@ export function parseTailscalePingOutput(
       if (!Number.isNaN(rtt)) {
         samples.push({ latencyMs: Number(rtt.toFixed(1)), via });
       }
-      const derpMatch = via.match(/^DERP\(([^)]+)\)$/i);
-      if (derpMatch) {
-        relay = derpMatch[1];
-        if (connType !== 'direct') connType = 'derp';
-      } else {
-        endpoint = via;
-        connType = 'direct';
-      }
     }
   }
 
   const reachable = samples.length > 0;
-  const directSamples =
-    connType === 'direct'
+  let endpoint: string | undefined;
+  let relay: string | undefined;
+  let connType: TailmeshPingResult['connectionType'] = 'unreachable';
+
+  if (reachable) {
+    // Use the final reachable hop so both DERP->Direct upgrades and Direct->DERP fallbacks resolve accurately
+    const lastSample = samples[samples.length - 1];
+    const lastDerp = lastSample.via.match(/^DERP\(([^)]+)\)$/i);
+    if (lastDerp) {
+      connType = 'derp';
+      relay = lastDerp[1];
+    } else {
+      connType = 'direct';
+      endpoint = lastSample.via;
+    }
+  }
+
+  const rttSamples = !reachable
+    ? samples
+    : connType === 'direct'
       ? samples.filter((s) => !/^DERP\([^)]+\)$/i.test(s.via))
-      : samples;
-  const rttSamples = directSamples.length > 0 ? directSamples : samples;
+      : samples.filter((s) => /^DERP\([^)]+\)$/i.test(s.via));
+  const finalSamples = rttSamples.length > 0 ? rttSamples : samples;
   const avgLatency = reachable
-    ? Number((rttSamples.reduce((acc, s) => acc + s.latencyMs, 0) / rttSamples.length).toFixed(1))
+    ? Number((finalSamples.reduce((acc, s) => acc + s.latencyMs, 0) / finalSamples.length).toFixed(1))
     : undefined;
 
   return {
@@ -779,6 +815,37 @@ export function parseTailscalePingOutput(
     error: reachable ? undefined : 'Peer did not respond to tailscale ping within timeout',
     checkedAt: new Date().toISOString(),
   };
+}
+
+export async function pingAllTailmeshPeers(
+  config: HomelabConfig,
+): Promise<{ results: TailmeshPingResult[]; snapshot: TailmeshSnapshot }> {
+  const { peers: livePeers, source } = await fetchLivePeersFromSources(config);
+  const targets = livePeers
+    .filter((lp) => lp.online && !lp.isSelf && lp.tailscaleIp)
+    .map((lp) => lp.tailscaleIp);
+
+  if ((source === 'local-cli' || source === 'ssh-cli') && targets.length > 0) {
+    const probed = await executeBatchedPing(config, targets, source, {
+      count: 3,
+      pingTimeout: '1500ms',
+      cmdTimeoutSec: 5,
+      sshTimeoutMs: 7500,
+      localExecTimeoutMs: 6000,
+    });
+    for (const [ip, res] of probed) {
+      latestPingByTarget.set(ip, res);
+    }
+    lastPathProbeAt = Date.now();
+  }
+
+  tailmeshCache = null;
+  invalidateTailscaleOverviewCache();
+  const snapshot = await collectTailmeshSnapshot(config, true, false);
+  const results = targets
+    .map((ip) => latestPingByTarget.get(ip))
+    .filter((r): r is TailmeshPingResult => Boolean(r));
+  return { results, snapshot };
 }
 
 export async function pingTailmeshPeer(
@@ -803,8 +870,8 @@ export async function pingTailmeshPeer(
       try {
         const { stdout } = await execFileAsync(
           'tailscale',
-          ['ping', '-c', '6', '--timeout', '2s', ip],
-          { timeout: 8000 },
+          ['ping', '-c', '3', '--timeout', '1500ms', ip],
+          { timeout: 6000 },
         );
         raw = stdout;
       } catch (localErr) {
@@ -813,8 +880,8 @@ export async function pingTailmeshPeer(
           executedFromNodeId = fromServer.id;
           const res = await execSshRaw(
             fromServer,
-            `tailscale ping -c 6 --timeout 2s ${ip}`,
-            { timeoutMs: 8000, allowNonZero: true },
+            `timeout 5 tailscale ping -c 3 --timeout 1500ms ${ip}`,
+            { timeoutMs: 7500, allowNonZero: true },
           );
           raw = `${res.stdout.toString('utf8')}\n${res.stderr}`.trim();
         } else {
@@ -825,8 +892,8 @@ export async function pingTailmeshPeer(
       executedFromNodeId = fromServer.id;
       const res = await execSshRaw(
         fromServer,
-        `tailscale ping -c 6 --timeout 2s ${ip}`,
-        { timeoutMs: 8000, allowNonZero: true },
+        `timeout 5 tailscale ping -c 3 --timeout 1500ms ${ip}`,
+        { timeoutMs: 7500, allowNonZero: true },
       );
       raw = `${res.stdout.toString('utf8')}\n${res.stderr}`.trim();
     } else {

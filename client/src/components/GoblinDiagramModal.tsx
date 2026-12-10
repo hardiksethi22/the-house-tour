@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Cloud,
   Cpu,
@@ -654,9 +655,9 @@ export const GoblinDiagramModal: React.FC<GoblinDiagramModalProps> = ({
     [mode],
   );
 
-  if (!open) return null;
+  if (!open || typeof document === 'undefined') return null;
 
-  return (
+  return createPortal(
     <div
       className="fixed inset-0 z-[110] flex flex-col bg-[#080b10] animate-modal-in"
       role="dialog"
@@ -800,6 +801,7 @@ export const GoblinDiagramModal: React.FC<GoblinDiagramModalProps> = ({
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 };

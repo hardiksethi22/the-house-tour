@@ -1,12 +1,13 @@
 import React from 'react';
 import type { BackdropTheme } from '../../../shared/types';
 
-export type CanonicalBackdropTheme = 'graphite' | 'obsidian' | 'warm-charcoal';
+export type CanonicalBackdropTheme = 'graphite' | 'obsidian' | 'warm-charcoal' | 'white';
 
 const LEGACY_THEME_MAP: Record<BackdropTheme, CanonicalBackdropTheme> = {
   graphite: 'graphite',
   obsidian: 'obsidian',
   'warm-charcoal': 'warm-charcoal',
+  white: 'white',
   'midnight-glass': 'graphite',
   'obsidian-slate': 'obsidian',
   'sakura-night': 'warm-charcoal',
@@ -41,6 +42,13 @@ const BACKDROP_STYLES: Record<
     secondaryMist:
       'radial-gradient(55% 45% at 85% 98%, rgba(212, 164, 132, 0.05) 0%, transparent 74%)',
   },
+  white: {
+    base: 'linear-gradient(155deg, #f8fafd 0%, #eef2f8 52%, #f4f6fb 100%)',
+    primaryMist:
+      'radial-gradient(68% 52% at 14% -8%, rgba(96, 165, 250, 0.16) 0%, transparent 72%)',
+    secondaryMist:
+      'radial-gradient(58% 48% at 88% 100%, rgba(52, 211, 153, 0.12) 0%, transparent 74%)',
+  },
 };
 
 interface BackdropProps {
@@ -48,16 +56,19 @@ interface BackdropProps {
 }
 
 export const CozyBackdrop: React.FC<BackdropProps> = ({ theme }) => {
-  const palette = BACKDROP_STYLES[normalizeBackdropTheme(theme)];
+  const canonical = normalizeBackdropTheme(theme);
+  const palette = BACKDROP_STYLES[canonical];
 
   return (
     <div className="pointer-events-none fixed inset-0 -z-10 select-none" aria-hidden="true">
-      <div className="absolute inset-0 transition-colors duration-300" style={{ background: palette.base }} />
+      <div className="absolute inset-0 transition-all duration-300" style={{ background: palette.base }} />
       <div className="absolute inset-0" style={{ background: palette.primaryMist }} />
       <div className="absolute inset-0" style={{ background: palette.secondaryMist }} />
       <div
-        className="absolute inset-0 bg-black transition-opacity duration-200"
-        style={{ opacity: 'var(--bg-dim)' }}
+        className={`absolute inset-0 transition-opacity duration-200 ${
+          canonical === 'white' ? 'bg-slate-900' : 'bg-black'
+        }`}
+        style={{ opacity: canonical === 'white' ? 'calc(var(--bg-dim) * 0.45)' : 'var(--bg-dim)' }}
       />
     </div>
   );

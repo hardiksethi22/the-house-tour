@@ -2,7 +2,11 @@ import type { Express, Request } from 'express';
 import { z } from 'zod';
 import type { HomelabConfig, TailmeshSnapshot } from '../../shared/types.js';
 import type { TelemetryService } from '../collectors.js';
-import { collectTailmeshSnapshot, pingTailmeshPeer } from '../collectors/tailmesh/collector.js';
+import {
+  collectTailmeshSnapshot,
+  pingAllTailmeshPeers,
+  pingTailmeshPeer,
+} from '../collectors/tailmesh/collector.js';
 import { buildDemoTailmeshSnapshot, simulateDemoTailmeshPing } from '../collectors/tailmesh/demo.js';
 import { IpAddressSchema, NodeIdSchema } from '../validation.js';
 
@@ -198,6 +202,29 @@ export function registerTailmeshRoutes(
       }
       void telemetry?.refreshTailscaleNow();
       res.json(result);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.post('/api/tailmesh/ping-all', async (req, res) => {
+    try {
+      if (isReqDemo(req)) {
+        const demoSnap = buildDemoTailmeshSnapshot(config);
+        const results = demoSnap.peers
+          .filter((p) => p.online && p.connectionType !== 'self' && p.tailscaleIp)
+          .map((p) => simulateDemoTailmeshPing({ targetIp: p.tailscaleIp }, config));
+        const snapshot = buildDemoTailmeshSnapshot(config);
+        res.json({ results, snapshot });
+        return;
+      }
+
+      const payload = await pingAllTailmeshPeers(config);
+      for (const trigger of tailmeshStreamTriggers) {
+        trigger();
+      }
+      void telemetry?.refreshTailscaleNow();
+      res.json(payload);
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
     }

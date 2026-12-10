@@ -45,7 +45,7 @@ const RadialGauge: React.FC<{
             cy={size / 2}
             r={r}
             fill="none"
-            stroke="rgba(255,255,255,0.08)"
+            stroke="var(--ring-track, rgba(255,255,255,0.08))"
             strokeWidth="4"
           />
           <circle

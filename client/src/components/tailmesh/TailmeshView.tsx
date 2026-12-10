@@ -95,11 +95,17 @@ export const TailmeshView: React.FC<TailmeshViewProps> = ({
   const [selection, setSelection] = useState<TailmeshSelection | null>(null);
   const [pingResultsByIp, setPingResultsByIp] = useState<Record<string, TailmeshPingResult>>({});
   const lastOverviewTsRef = useRef<string | undefined>(overviewTimestamp);
+  const lastSseAtRef = useRef<number>(0);
 
   const effectiveIntervalMs = Math.max(5000, refreshIntervalMs);
 
   const applySnapshot = useCallback((data: TailmeshSnapshot) => {
-    setSnapshot(data);
+    setSnapshot((prev) => {
+      if (prev && prev.peers.length > 0 && data.peers.length === 0) {
+        return { ...prev, warnings: data.warnings, collectedAt: data.collectedAt };
+      }
+      return data;
+    });
     setSelection((cur) => {
       if (cur?.kind !== 'peer' || !cur.peer) return cur;
       const updated = data.peers.find((p) => p.id === cur.peer!.id);
@@ -143,6 +149,13 @@ export const TailmeshView: React.FC<TailmeshViewProps> = ({
     void fetchSnapshot(false, false);
   }, [fetchSnapshot]);
 
+  const hasPolicyLoaded = Boolean(snapshot?.policySummary.loaded);
+  useEffect(() => {
+    if (snapshot && !hasPolicyLoaded && viewMode === 'matrix') {
+      onChangeViewMode('graph');
+    }
+  }, [snapshot, hasPolicyLoaded, viewMode, onChangeViewMode]);
+
   useEffect(() => {
     if (!autoRefresh) return;
 
@@ -180,33 +193,48 @@ export const TailmeshView: React.FC<TailmeshViewProps> = ({
     }
 
     let es: EventSource | null = null;
+    let reconnectTimer: number | null = null;
+    let fallbackTimer: number | null = null;
+    let disposed = false;
     const qs = demoMode ? '?demo=1' : '';
 
-    const connect = () => {
-      if (es || document.visibilityState === 'hidden') return;
-      es = new EventSource(`/api/tailmesh/stream${qs}`);
-      es.onmessage = (event) => {
-        try {
-          const data = JSON.parse(event.data) as TailmeshSnapshot;
-          applySnapshot(data);
-          setLoading(false);
-        } catch {
-          // Ignore malformed event payload
-        }
-      };
-    };
-
     const disconnect = () => {
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
       if (es) {
         es.close();
         es = null;
       }
     };
 
+    const connect = () => {
+      if (disposed || es || document.visibilityState === 'hidden') return;
+      es = new EventSource(`/api/tailmesh/stream${qs}`);
+      es.onmessage = (event) => {
+        try {
+          const data = JSON.parse(event.data) as TailmeshSnapshot;
+          lastSseAtRef.current = Date.now();
+          applySnapshot(data);
+          setLoading(false);
+        } catch {
+          // Ignore malformed event payload
+        }
+      };
+      es.onerror = () => {
+        disconnect();
+        if (!disposed && document.visibilityState !== 'hidden') {
+          reconnectTimer = window.setTimeout(connect, 2500);
+        }
+      };
+    };
+
     const onVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
         disconnect();
       } else {
+        void fetchSnapshot(true, true);
         connect();
       }
     };
@@ -218,10 +246,19 @@ export const TailmeshView: React.FC<TailmeshViewProps> = ({
     };
 
     connect();
+    fallbackTimer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      if (Date.now() - lastSseAtRef.current >= effectiveIntervalMs) {
+        void fetchSnapshot(true, true);
+      }
+    }, effectiveIntervalMs);
+
     document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('focus', onFocus);
     return () => {
+      disposed = true;
       disconnect();
+      if (fallbackTimer !== null) window.clearInterval(fallbackTimer);
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('focus', onFocus);
     };
@@ -347,10 +384,35 @@ export const TailmeshView: React.FC<TailmeshViewProps> = ({
       const targets = snapshot.peers.filter(
         (p) => p.online && p.connectionType !== 'self' && p.tailscaleIp,
       );
-      await Promise.allSettled(targets.map((p) => pingPeer(p, false)));
-      if (!staticMode && !demoMode) {
-        await fetchSnapshot(true, true);
+      if (staticMode) {
+        await Promise.allSettled(targets.map((p) => pingPeer(p, false)));
+        return;
       }
+
+      const qs = demoMode ? '?demo=1' : '';
+      const res = await fetch(`/api/tailmesh/ping-all${qs}`, { method: 'POST' });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(body.error || `Ping-all failed (${res.status})`);
+      }
+      const data = (await res.json()) as {
+        results: TailmeshPingResult[];
+        snapshot: TailmeshSnapshot;
+      };
+      if (Array.isArray(data.results)) {
+        setPingResultsByIp((prev) => {
+          const next = { ...prev };
+          for (const r of data.results) {
+            if (r.targetIp) next[r.targetIp] = r;
+          }
+          return next;
+        });
+      }
+      if (data.snapshot && data.snapshot.peers.length > 0) {
+        applySnapshot(data.snapshot);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
     } finally {
       setPingingAll(false);
     }
@@ -490,13 +552,13 @@ export const TailmeshView: React.FC<TailmeshViewProps> = ({
           <div className="flex flex-wrap items-center gap-2">
             {/* View Toggle */}
             <div className="surface-chip inline-flex items-center gap-0.5 rounded-2xl p-1">
-              {(
-                [
-                  { id: 'graph', label: 'Mesh Graph', icon: Network },
-                  { id: 'matrix', label: 'Reachability Matrix', icon: Grid },
-                  { id: 'table', label: 'Peers Table', icon: Table2 },
-                ] as const
-              ).map((tab) => {
+              {[
+                { id: 'graph' as const, label: 'Mesh Graph', icon: Network },
+                ...(hasPolicyLoaded
+                  ? [{ id: 'matrix' as const, label: 'Reachability Matrix', icon: Grid }]
+                  : []),
+                { id: 'table' as const, label: 'Peers Table', icon: Table2 },
+              ].map((tab) => {
                 const Icon = tab.icon;
                 const active = viewMode === tab.id;
                 return (
@@ -707,6 +769,19 @@ export const TailmeshView: React.FC<TailmeshViewProps> = ({
         <div className="liquid-glass rounded-3xl p-10 text-center text-xs ink-3">
           {loading ? 'Collecting Tailmesh topology...' : 'No Tailmesh snapshot available.'}
         </div>
+      ) : snapshot.peers.length > 0 && filteredPeers.length === 0 ? (
+        <div className="liquid-glass rounded-3xl p-8 text-center space-y-3">
+          <p className="text-xs ink-2">
+            No peers match the <span className="font-mono font-semibold ink-1">{peerFilter}</span> filter right now (peers may have transitioned after probing).
+          </p>
+          <button
+            type="button"
+            onClick={() => setPeerFilter('all')}
+            className="liquid-pill inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium cursor-pointer"
+          >
+            Show All Peers ({snapshot.peers.length})
+          </button>
+        </div>
       ) : viewMode === 'graph' ? (
         <TailmeshGraph
           snapshot={snapshot}
@@ -719,7 +794,7 @@ export const TailmeshView: React.FC<TailmeshViewProps> = ({
           onSelectPeer={(peer) => setSelection({ kind: 'peer', peer })}
           onSelectEdge={(edge) => setSelection({ kind: 'edge', edge })}
         />
-      ) : viewMode === 'matrix' ? (
+      ) : viewMode === 'matrix' && hasPolicyLoaded ? (
         <TailmeshMatrix
           snapshot={snapshot}
           selectedCellKey={

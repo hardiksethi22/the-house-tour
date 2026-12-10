@@ -1,7 +1,7 @@
 import React from 'react';
+import { createPortal } from 'react-dom';
 import {
   AppWindow,
-  Command,
   Compass,
   FolderOpen,
   GitBranch,
@@ -12,7 +12,6 @@ import {
   PanelLeftOpen,
   Share2,
   ShieldAlert,
-  SlidersHorizontal,
   Terminal,
   X,
 } from 'lucide-react';
@@ -60,8 +59,6 @@ interface LeftNavRailProps {
   onNavigate: (page: LeftNavPage) => void;
   onToggleDemoMode: () => void;
   onBrandClick: () => void;
-  onOpenSearch: () => void;
-  onOpenSettings: () => void;
   onOpenGoblin: () => void;
 }
 
@@ -81,8 +78,6 @@ export const LeftNavRail: React.FC<LeftNavRailProps> = ({
   onNavigate,
   onToggleDemoMode,
   onBrandClick,
-  onOpenSearch,
-  onOpenSettings,
   onOpenGoblin,
 }) => {
   const privacy = usePrivacy();
@@ -227,62 +222,18 @@ export const LeftNavRail: React.FC<LeftNavRailProps> = ({
         </div>
 
         {/* Bottom Tools Dock */}
-        <div className="shrink-0 p-2.5 border-t border-white/[0.06] space-y-1.5">
-          {slim ? (
-            <div className="flex flex-col items-center gap-1.5">
-              <button
-                type="button"
-                onClick={onOpenSearch}
-                title="Command Palette (Cmd+K)"
-                className="liquid-pill flex h-9 w-9 items-center justify-center rounded-xl cursor-pointer"
-              >
-                <Command className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={onOpenSettings}
-                title="Appearance & Telemetry"
-                className="surface-chip flex h-9 w-9 items-center justify-center rounded-xl ink-2 hover:ink-1 cursor-pointer"
-              >
-                <SlidersHorizontal className="w-4 h-4" />
-              </button>
-            </div>
-          ) : (
-            <>
-              <button
-                type="button"
-                onClick={onOpenSearch}
-                className="surface-chip flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs ink-2 hover:ink-1 cursor-pointer"
-              >
-                <span className="inline-flex items-center gap-2 font-medium">
-                  <Command className="w-3.5 h-3.5" />
-                  Quick Jump
-                </span>
-                <kbd className="rounded bg-white/[0.07] px-1.5 py-0.5 font-mono text-[11px] ink-3">
-                  ⌘K
-                </kbd>
-              </button>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={onOpenSettings}
-                  className="surface-chip flex flex-1 items-center justify-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium ink-2 hover:ink-1 cursor-pointer"
-                >
-                  <SlidersHorizontal className="w-3.5 h-3.5" />
-                  Settings
-                </button>
-                <button
-                  type="button"
-                  onClick={onOpenGoblin}
-                  title="Hardware Rack Blueprint"
-                  className="surface-chip flex items-center justify-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium ink-2 hover:ink-1 cursor-pointer"
-                >
-                  <Compass className="w-3.5 h-3.5" />
-                  Rack
-                </button>
-              </div>
-            </>
-          )}
+        <div className="shrink-0 p-2.5 border-t border-white/[0.06]">
+          <button
+            type="button"
+            onClick={onOpenGoblin}
+            title="Hardware Rack Blueprint"
+            className={`surface-chip flex w-full items-center ${
+              slim ? 'justify-center p-2.5' : 'justify-center gap-1.5 px-3 py-2'
+            } rounded-xl text-xs font-medium ink-2 hover:ink-1 cursor-pointer transition`}
+          >
+            <Compass className="w-4 h-4 shrink-0" />
+            {!slim && <span>Rack Blueprint</span>}
+          </button>
         </div>
       </div>
     );
@@ -300,22 +251,25 @@ export const LeftNavRail: React.FC<LeftNavRailProps> = ({
       </aside>
 
       {/* Mobile / Tablet Slide-over Drawer */}
-      {mobileOpen && (
-        <div
-          className="fixed inset-0 z-50 flex lg:hidden bg-black/55 backdrop-blur-sm"
-          onClick={onCloseMobile}
-          role="dialog"
-          aria-modal="true"
-          aria-label="Workspace navigation"
-        >
-          <aside
-            className="glass-rail h-full w-[260px] max-w-[85vw] border-r border-white/[0.1] shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
+      {mobileOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[95] flex lg:hidden bg-black/55 backdrop-blur-sm"
+            onClick={onCloseMobile}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Workspace navigation"
           >
-            {renderBody(true)}
-          </aside>
-        </div>
-      )}
+            <aside
+              className="glass-rail h-dvh w-[260px] max-w-[85vw] border-r border-white/[0.1] shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {renderBody(true)}
+            </aside>
+          </div>,
+          document.body,
+        )}
     </>
   );
 };

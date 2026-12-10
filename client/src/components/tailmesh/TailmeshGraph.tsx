@@ -327,6 +327,7 @@ const TailmeshEdgeRenderer: React.FC<EdgeProps<Edge<MeshEdgeData>>> = ({
   return (
     <>
       <BaseEdge
+        key={`${id}-${meshEdge?.connectionType || 'direct'}-${isBlocked ? 'blk' : 'ok'}`}
         id={id}
         path={edgePath}
         markerEnd={`url(#${markerKey})`}

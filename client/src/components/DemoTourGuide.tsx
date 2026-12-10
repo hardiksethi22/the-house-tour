@@ -45,8 +45,8 @@ export const TOUR_STEPS: TourStep[] = [
     summary:
       'A Graphite-dark, config-driven command center unifying multi-host telemetry, apps, mesh networking, security auditing, storage, files, and SSH in one workspace.',
     highlights: [
-      'Live multi-host CPU/RAM cards with Sparklines & Role badges',
-      'Right Live Inspector with Host Consoles, Upgrades & Tailnet Mesh',
+      'Unified Cluster Pulse ribbon, Key Services & Control Planes strip',
+      'Interactive slide-over Detail Cards for every host, peer, and finding',
       'Pure static sandbox here — click freely across any host or service',
     ],
     tryActionLabel: 'Open Quick Jump (⌘K)',

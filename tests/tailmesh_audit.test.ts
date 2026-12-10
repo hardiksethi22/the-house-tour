@@ -13,6 +13,7 @@ import type {
   TailmeshSnapshot,
 } from '../shared/types.js';
 import { loadHomelabConfig, sanitizeConfig } from '../server/config.js';
+import { applyBeszelFallbackToHost } from '../server/beszelMetrics.js';
 import { createAppRuntime } from '../server/index.js';
 import { validateAndNormalizeConfig } from '../server/schema.js';
 import { resolveSafeConfigFilePath } from '../server/validation.js';
@@ -228,6 +229,73 @@ describe('Tailmesh HuJSON Policy Parser & Reachability Matrix', () => {
     );
     expect(upgradedPing.connectionType).toBe('direct');
     expect(upgradedPing.latencyMs).toBe(6);
+
+    // Final reachable hop determines Direct -> DERP fallback transitions too
+    const downgradedPing = parseTailscalePingOutput(
+      'pong from edge-node (100.64.0.30) via 192.0.2.50:41641 in 12.0ms\npong from edge-node (100.64.0.30) via DERP(nyc) in 48.5ms',
+      '100.64.0.30',
+    );
+    expect(downgradedPing.connectionType).toBe('derp');
+    expect(downgradedPing.relay).toBe('nyc');
+    expect(downgradedPing.endpoint).toBeUndefined();
+    expect(downgradedPing.latencyMs).toBe(48.5);
+
+    // Beszel fallback hydrates SSH-isolated hosts cleanly without dropping container telemetry
+    const isolatedCfg = validateAndNormalizeConfig({
+      brand: { name: 'Lab', defaultBackdrop: 'white' },
+      servers: [
+        {
+          id: 'edge-mobile',
+          name: 'Mobile Node',
+          tailscaleIp: '100.64.0.30',
+          specs: { cores: 8, memoryGb: 8, diskGb: 128 },
+          docker: { mode: 'none' },
+          metricsMode: 'ssh-termux',
+        },
+      ],
+    });
+    expect(isolatedCfg.brand.defaultBackdrop).toBe('white');
+    const hydrated = applyBeszelFallbackToHost(
+      isolatedCfg.servers[0],
+      {
+        serverId: 'edge-mobile',
+        online: false,
+        source: 'fallback',
+        lastUpdated: new Date().toISOString(),
+        error: 'TCP timeout after 1600ms (100.64.0.30:8022)',
+        uptime: 'unreachable',
+        cpuPercent: 0,
+        memoryUsedGb: 0,
+        memoryTotalGb: 8,
+        memoryPercent: 0,
+        containersRunning: 0,
+        containersTotal: 0,
+      },
+      [
+        {
+          id: 'sys-1',
+          name: 'Mobile Node',
+          host: '100.64.0.30',
+          status: 'up',
+          info: { u: 90060, cpu: 5.4, mp: 42, dp: 25, dt: 31.2, la: [0.2, 0.1, 0.1], bat: [84, 5] },
+        },
+      ],
+      new Map([
+        [
+          'sys-1',
+          {
+            system: 'sys-1',
+            stats: { cpu: 5.4, m: 7.5, mu: 3.15, mp: 42, d: 128, du: 32, dp: 25 },
+          },
+        ],
+      ]),
+    );
+    expect(hydrated.online).toBe(true);
+    expect(hydrated.error).toBeUndefined();
+    expect(hydrated.cpuPercent).toBe(5.4);
+    expect(hydrated.memoryUsedGb).toBe(3.15);
+    expect(hydrated.batteryPercent).toBe(84);
+    expect(hydrated.uptime).toContain('via Beszel');
 
     // Fresh live probes override stale CurAddr when Direct falls back to DERP, and upgrade DERP -> Direct
     clearTailmeshPingState();
@@ -912,6 +980,17 @@ describe('Config Schema Extensions, Path Guard & API Integration', () => {
         body: JSON.stringify({ targetIp: '100.64.0.20' }),
       });
       expect(rateLimited.status).toBe(429);
+
+      const batchPing = await fetch(`${baseUrl}/api/tailmesh/ping-all`, {
+        method: 'POST',
+      });
+      expect(batchPing.status).toBe(200);
+      const batchBody = (await batchPing.json()) as {
+        results: TailmeshPingResult[];
+        snapshot: TailmeshSnapshot;
+      };
+      expect(batchBody.results.length).toBeGreaterThanOrEqual(2);
+      expect(batchBody.snapshot.peers.length).toBe(4);
     });
 
     it('serves /api/audit, /api/audit/history, /api/audit/run, and handles ack/read-only rules', async () => {

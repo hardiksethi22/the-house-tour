@@ -22,6 +22,7 @@ import { probeHttpEndpoint } from './httpProbe.js';
 import { enrichContainersWithUpdates } from './imageUpdates.js';
 import { closeAllPooledSshClients, execSshCommand } from './sshClient.js';
 import { applyRecentTailmeshProbeToPeers } from './collectors/tailmesh/pingState.js';
+import { hydrateHostsViaBeszel } from './beszelMetrics.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -1191,6 +1192,8 @@ export async function collectLiveOverview(
       : res.host;
     rawContainers.push(...res.containers);
   }
+
+  await hydrateHostsViaBeszel(config, hosts);
 
   const containers = await enrichContainersWithUpdates(
     rawContainers,
