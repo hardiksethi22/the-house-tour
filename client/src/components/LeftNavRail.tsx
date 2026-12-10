@@ -28,20 +28,49 @@ export type LeftNavPage =
   | 'files'
   | 'terminals';
 
-export const WORKSPACE_NAV_ITEMS: Array<{
+export type WorkspaceNavGroupId = 'monitor' | 'network' | 'infrastructure';
+
+export interface WorkspaceNavItem {
   id: LeftNavPage;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
+  group: WorkspaceNavGroupId;
+}
+
+export const WORKSPACE_NAV_GROUPS: Array<{
+  id: WorkspaceNavGroupId;
+  label: string;
+  items: WorkspaceNavItem[];
 }> = [
-  { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-  { id: 'apps', label: 'Apps', icon: AppWindow },
-  { id: 'flows', label: 'Flows', icon: GitBranch },
-  { id: 'tailmesh', label: 'Tailmesh', icon: Share2 },
-  { id: 'audit', label: 'Security Audit', icon: ShieldAlert },
-  { id: 'servers', label: 'Servers & Disks', icon: HardDrive },
-  { id: 'files', label: 'Files', icon: FolderOpen },
-  { id: 'terminals', label: 'Terminals', icon: Terminal },
+  {
+    id: 'monitor',
+    label: 'Monitor',
+    items: [
+      { id: 'overview', label: 'Overview', icon: LayoutDashboard, group: 'monitor' },
+      { id: 'apps', label: 'Apps', icon: AppWindow, group: 'monitor' },
+      { id: 'flows', label: 'Flows', icon: GitBranch, group: 'monitor' },
+    ],
+  },
+  {
+    id: 'network',
+    label: 'Network & Posture',
+    items: [
+      { id: 'tailmesh', label: 'Tailmesh', icon: Share2, group: 'network' },
+      { id: 'audit', label: 'Security Audit', icon: ShieldAlert, group: 'network' },
+    ],
+  },
+  {
+    id: 'infrastructure',
+    label: 'Infrastructure',
+    items: [
+      { id: 'servers', label: 'Servers & Disks', icon: HardDrive, group: 'infrastructure' },
+      { id: 'files', label: 'Files', icon: FolderOpen, group: 'infrastructure' },
+      { id: 'terminals', label: 'Terminals', icon: Terminal, group: 'infrastructure' },
+    ],
+  },
 ];
+
+export const WORKSPACE_NAV_ITEMS: WorkspaceNavItem[] = WORKSPACE_NAV_GROUPS.flatMap((g) => g.items);
 
 interface LeftNavRailProps {
   brand: BrandConfig;
@@ -154,70 +183,79 @@ export const LeftNavRail: React.FC<LeftNavRailProps> = ({
 
         {/* Workspace Navigation */}
         <div className="flex-1 min-h-0 overflow-y-auto px-2.5 py-3.5">
-          {!slim && (
-            <div className="px-2.5 pb-2 text-[11px] font-medium tracking-wide ink-3">
-              Workspace
-            </div>
-          )}
-          <nav className="space-y-0.5" aria-label="Primary navigation">
-            {WORKSPACE_NAV_ITEMS.map((item) => {
-              const Icon = item.icon;
-              const active = activePage === item.id;
-              const label = item.id === 'terminals' && readOnly ? 'Logs' : item.label;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => {
-                    onNavigate(item.id);
-                    if (isMobileDrawer) onCloseMobile();
-                  }}
-                  title={label}
-                  aria-current={active ? 'page' : undefined}
-                  className={`group relative flex w-full items-center ${
-                    slim ? 'justify-center px-2 py-2.5' : 'justify-between px-3 py-2'
-                  } rounded-xl text-[13px] font-medium transition cursor-pointer ${
-                    active
-                      ? 'liquid-pill ink-1'
-                      : 'ink-2 hover:ink-1 hover:bg-white/[0.045]'
-                  }`}
-                >
-                  <span className="flex items-center gap-2.5 min-w-0">
-                    <span className="relative shrink-0">
-                      <Icon className={`w-4 h-4 ${active ? 'ink-1' : 'ink-3 group-hover:ink-1'}`} />
-                      {slim && item.id === 'audit' && auditCriticalCount > 0 && (
-                        <span className="absolute -top-1 -right-1 h-2 w-2 rounded-full bg-rose-400" />
-                      )}
-                      {slim && item.id === 'servers' && upgradesCount > 0 && (
-                        <span className="absolute -top-1 -right-1 h-2 w-2 rounded-full bg-amber-400" />
-                      )}
-                    </span>
-                    {!slim && <span className="truncate">{label}</span>}
-                  </span>
+          <nav
+            className={slim ? 'space-y-3' : 'space-y-4'}
+            aria-label="Primary navigation"
+          >
+            {WORKSPACE_NAV_GROUPS.map((group) => (
+              <div key={group.id} className="space-y-0.5">
+                {!slim && (
+                  <div className="px-3 pb-1 text-[10.5px] font-semibold uppercase tracking-[0.06em] ink-3">
+                    {group.label}
+                  </div>
+                )}
+                <div className="space-y-0.5">
+                  {group.items.map((item) => {
+                    const Icon = item.icon;
+                    const active = activePage === item.id;
+                    const label = item.id === 'terminals' && readOnly ? 'Logs' : item.label;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => {
+                          onNavigate(item.id);
+                          if (isMobileDrawer) onCloseMobile();
+                        }}
+                        title={label}
+                        aria-current={active ? 'page' : undefined}
+                        className={`group relative flex w-full items-center whitespace-nowrap ${
+                          slim ? 'justify-center px-2 py-2.5' : 'justify-between gap-2 px-3 py-2'
+                        } rounded-xl text-[13px] font-medium transition cursor-pointer ${
+                          active
+                            ? 'liquid-pill ink-1'
+                            : 'ink-2 hover:ink-1 hover:bg-white/[0.045]'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2.5 min-w-0">
+                          <span className="relative shrink-0">
+                            <Icon className={`w-4 h-4 ${active ? 'ink-1' : 'ink-3 group-hover:ink-1'}`} />
+                            {slim && item.id === 'audit' && auditCriticalCount > 0 && (
+                              <span className="absolute -top-1 -right-1 h-2 w-2 rounded-full bg-rose-400" />
+                            )}
+                            {slim && item.id === 'servers' && upgradesCount > 0 && (
+                              <span className="absolute -top-1 -right-1 h-2 w-2 rounded-full bg-amber-400" />
+                            )}
+                          </span>
+                          {!slim && <span className="truncate">{label}</span>}
+                        </span>
 
-                  {/* Show badges ONLY for active/actionable states */}
-                  {!slim && (
-                    <>
-                      {item.id === 'audit' && auditCriticalCount > 0 && (
-                        <span className="pill-err rounded-full border px-1.5 py-0.5 font-mono text-[11px] leading-none">
-                          {auditCriticalCount}
-                        </span>
-                      )}
-                      {item.id === 'servers' && upgradesCount > 0 && (
-                        <span className="pill-warn rounded-full border px-1.5 py-0.5 font-mono text-[11px] leading-none">
-                          {upgradesCount}
-                        </span>
-                      )}
-                      {item.id === 'terminals' && tabsCount > 0 && (
-                        <span className="surface-chip rounded-md px-1.5 py-0.5 font-mono text-[11px] ink-1 leading-none">
-                          {tabsCount}
-                        </span>
-                      )}
-                    </>
-                  )}
-                </button>
-              );
-            })}
+                        {/* Show badges ONLY for active/actionable states */}
+                        {!slim && (
+                          <>
+                            {item.id === 'audit' && auditCriticalCount > 0 && (
+                              <span className="pill-err shrink-0 rounded-full border px-1.5 py-0.5 font-mono text-[11px] leading-none tabular-nums">
+                                {auditCriticalCount}
+                              </span>
+                            )}
+                            {item.id === 'servers' && upgradesCount > 0 && (
+                              <span className="pill-warn shrink-0 rounded-full border px-1.5 py-0.5 font-mono text-[11px] leading-none tabular-nums">
+                                {upgradesCount}
+                              </span>
+                            )}
+                            {item.id === 'terminals' && tabsCount > 0 && (
+                              <span className="surface-chip shrink-0 rounded-md px-1.5 py-0.5 font-mono text-[11px] ink-1 leading-none tabular-nums">
+                                {tabsCount}
+                              </span>
+                            )}
+                          </>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
           </nav>
         </div>
 

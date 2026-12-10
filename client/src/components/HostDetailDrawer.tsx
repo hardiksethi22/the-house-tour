@@ -1,0 +1,221 @@
+import React from 'react';
+import { ArrowUpRight, FolderOpen, Terminal } from 'lucide-react';
+import type { HostTelemetry, SanitizedServerConfig } from '../../../shared/types';
+import { DetailSideCard } from './DetailSideCard';
+import { normalizeDisplayMountPath } from '../utils/format';
+import { usePrivacy } from '../utils/privacy';
+
+export interface HostDetailDrawerProps {
+  open: boolean;
+  server: SanitizedServerConfig | null | undefined;
+  telemetry?: HostTelemetry;
+  readOnly?: boolean;
+  hostFsPrefix?: string;
+  onClose: () => void;
+  onOpenTerminal: (server: SanitizedServerConfig) => void;
+  onBrowseFiles: (server: SanitizedServerConfig) => void;
+  onInspectDisks?: (serverId: string) => void;
+}
+
+/**
+ * Shared slide-over inspector for host telemetry, mesh address, errors, and mounted disks.
+ */
+export const HostDetailDrawer: React.FC<HostDetailDrawerProps> = ({
+  open,
+  server,
+  telemetry,
+  readOnly = false,
+  hostFsPrefix,
+  onClose,
+  onOpenTerminal,
+  onBrowseFiles,
+  onInspectDisks,
+}) => {
+  const privacy = usePrivacy();
+
+  if (!server) {
+    return (
+      <DetailSideCard open={false} onClose={onClose} title="">
+        {null}
+      </DetailSideCard>
+    );
+  }
+
+  const online = telemetry?.online ?? false;
+  const tailnetUp = Boolean(telemetry?.tailnetOnline);
+  const probeUnavailable = Boolean(
+    telemetry?.error && telemetry.memoryUsedGb === 0 && !telemetry.loadAvg,
+  );
+  const hasLiveHostMetrics = Boolean(telemetry && !probeUnavailable);
+  const displayName = privacy.redactHostName(server.id, server.name);
+  const displayIp = privacy.redactIp(server.tailscaleIp);
+  const disks = telemetry?.disks || [];
+
+  const statusLabel =
+    online && !probeUnavailable
+      ? 'Online'
+      : online || tailnetUp
+        ? 'Tailnet Up'
+        : 'Offline';
+
+  const statusDotClass =
+    online && !probeUnavailable
+      ? 'bg-emerald-400'
+      : online || tailnetUp
+        ? 'bg-amber-400'
+        : 'bg-rose-400';
+
+  return (
+    <DetailSideCard
+      open={open}
+      onClose={onClose}
+      title={displayName}
+      subtitle={`${server.role} · ${server.os} (${server.arch})`}
+      footer={
+        <>
+          {!readOnly && server.sshEnabled && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenTerminal(server);
+              }}
+              className="liquid-pill inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium cursor-pointer"
+            >
+              <Terminal className="w-3.5 h-3.5" /> Open SSH
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              onClose();
+              onBrowseFiles(server);
+            }}
+            className="surface-chip inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium ink-1 cursor-pointer"
+          >
+            <FolderOpen className="w-3.5 h-3.5" /> Browse Files
+          </button>
+          {onInspectDisks && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onInspectDisks(server.id);
+              }}
+              className="ml-auto surface-chip inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium ink-1 cursor-pointer"
+            >
+              Disks & Stack <ArrowUpRight className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </>
+      }
+    >
+      <div className="liquid-glass-subtle rounded-2xl divide-y divide-white/[0.06] text-xs overflow-hidden">
+        <div className="flex items-center justify-between gap-2 px-4 py-2.5">
+          <span className="ink-3">Status & Uptime</span>
+          <span className="inline-flex items-center gap-1.5 font-mono font-medium ink-1 text-right">
+            <span className={`h-2 w-2 shrink-0 rounded-full ${statusDotClass}`} />
+            {statusLabel} · {telemetry?.uptime || server.os}
+          </span>
+        </div>
+        <div className="flex items-center justify-between gap-2 px-4 py-2.5">
+          <span className="ink-3">CPU & Load</span>
+          <span className="font-mono font-medium ink-1 text-right tabular-nums">
+            {hasLiveHostMetrics && telemetry ? `${telemetry.cpuPercent}%` : '—'} · {server.specs.cores} cores
+            {telemetry?.loadAvg ? ` (${telemetry.loadAvg.map((v) => v.toFixed(2)).join(' ')})` : ''}
+          </span>
+        </div>
+        <div className="flex items-center justify-between gap-2 px-4 py-2.5">
+          <span className="ink-3">Memory & Swap</span>
+          <span className="font-mono font-medium ink-1 text-right tabular-nums">
+            {hasLiveHostMetrics && telemetry
+              ? `${telemetry.memoryUsedGb} / ${telemetry.memoryTotalGb} GiB`
+              : `${server.specs.memoryGb} GiB`}
+            {telemetry?.swapTotalGb ? ` · Swap ${telemetry.swapUsedGb ?? 0}/${telemetry.swapTotalGb}G` : ''}
+          </span>
+        </div>
+        <div className="flex items-center justify-between gap-2 px-4 py-2.5">
+          <span className="ink-3">Thermal & Power</span>
+          <span className="font-mono font-medium ink-1 text-right tabular-nums">
+            {telemetry?.temperatureC !== undefined ? `${telemetry.temperatureC}°C` : 'n/a'}
+            {telemetry?.batteryPercent !== undefined
+              ? ` · ${telemetry.batteryPercent}% (${telemetry.batteryStatus || 'Batt'})`
+              : server.metricsMode === 'ssh-termux'
+                ? ' · Battery n/a'
+                : ' · AC'}
+          </span>
+        </div>
+        <div className="flex items-center justify-between gap-2 px-4 py-2.5">
+          <span className="ink-3">Tailscale Mesh</span>
+          <span className="font-mono font-medium ink-1 text-right tabular-nums">
+            {displayIp}
+            {telemetry?.tailnetEndpoint ? ` · ${privacy.redactText(telemetry.tailnetEndpoint)}` : ''}
+          </span>
+        </div>
+        {(server.dockerEnabled || (telemetry?.containersTotal ?? 0) > 0) && (
+          <div className="flex items-center justify-between gap-2 px-4 py-2.5">
+            <span className="ink-3">Containers</span>
+            <span className="font-mono font-medium ink-1 text-right tabular-nums">
+              {telemetry?.containersRunning ?? 0}/{telemetry?.containersTotal ?? 0} running
+            </span>
+          </div>
+        )}
+        <div className="flex items-center justify-between gap-2 px-4 py-2.5">
+          <span className="ink-3">Processor</span>
+          <span className="font-mono ink-2 text-right truncate max-w-[230px]" title={server.specs.cpuModel}>
+            {server.specs.cpuModel}
+          </span>
+        </div>
+      </div>
+
+      {telemetry?.error && (!online || probeUnavailable) && (
+        <div
+          className={`rounded-xl border p-3 text-xs font-mono break-words ${
+            tailnetUp || online ? 'pill-warn' : 'pill-err'
+          }`}
+        >
+          {privacy.redactText(telemetry.error)}
+        </div>
+      )}
+
+      {disks.length > 0 && (
+        <section className="space-y-2">
+          <h3 className="text-xs font-medium ink-3 px-0.5">
+            Mounted Storage ({disks.length})
+          </h3>
+          <div className="liquid-glass-subtle rounded-2xl divide-y divide-white/[0.06] overflow-hidden">
+            {disks.map((d) => {
+              const displayMount = privacy.redactPath(
+                normalizeDisplayMountPath(d.mountpoint, hostFsPrefix),
+              );
+              return (
+                <div key={d.mountpoint} className="px-4 py-2.5 space-y-1 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono font-semibold ink-1 truncate">{displayMount}</span>
+                    <span className="font-mono ink-2 tabular-nums shrink-0">
+                      {d.usedGb}/{d.totalGb} GB ({d.usedPercent}%)
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 ink-3">
+                    <span className="truncate font-mono">{privacy.redactText(d.filesystem)}</span>
+                    <span
+                      className={`shrink-0 ${
+                        d.health === 'critical'
+                          ? 'text-rose-400 font-medium'
+                          : d.health === 'warning'
+                            ? 'text-amber-400 font-medium'
+                            : ''
+                      }`}
+                    >
+                      {d.smartStatus || (d.isNetworkMount ? 'NFS' : d.health)}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+    </DetailSideCard>
+  );
+};

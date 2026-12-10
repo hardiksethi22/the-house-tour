@@ -7,13 +7,12 @@ import {
   Lock,
   LogOut,
   Menu,
-  Moon,
+  MoreHorizontal,
   Network,
   RefreshCw,
   Shield,
   SlidersHorizontal,
   Sparkles,
-  Sun,
 } from 'lucide-react';
 import { buildAutoDiscoveredApps } from '../../shared/autoApps';
 import type {
@@ -26,12 +25,13 @@ import type {
 import { AppsAndInsights } from './components/AppsAndInsights';
 import { SecurityAuditView } from './components/audit/SecurityAuditView';
 import { CommandPalette } from './components/CommandPalette';
-import { CozyBackdrop, normalizeBackdropTheme, type CanonicalBackdropTheme } from './components/CozyBackdrop';
+import { CozyBackdrop, normalizeBackdropTheme } from './components/CozyBackdrop';
 import { DemoTourGuide, TOUR_STEPS, type TourStep } from './components/DemoTourGuide';
 import { FileExplorer } from './components/FileExplorer';
 import { FlowTopology } from './components/FlowTopology';
 import { GoblinDiagramModal } from './components/GoblinDiagramModal';
 import { LeftNavRail, WORKSPACE_NAV_ITEMS } from './components/LeftNavRail';
+import { MobileMoreSheet } from './components/MobileMoreSheet';
 import { OverviewClusterStrip, OverviewInsights } from './components/OverviewInsights';
 import { ServerCard } from './components/ServerCard';
 import { ServersAndDisks } from './components/ServersAndDisks';
@@ -189,15 +189,9 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     }
   });
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [moreSheetOpen, setMoreSheetOpen] = useState(false);
 
   const mainRef = useRef<HTMLElement | null>(null);
-  const lastDarkThemeRef = useRef<Exclude<CanonicalBackdropTheme, 'white'>>('graphite');
-  const activeCanonicalTheme = normalizeBackdropTheme(appearance.theme);
-  useEffect(() => {
-    if (activeCanonicalTheme !== 'white') {
-      lastDarkThemeRef.current = activeCanonicalTheme;
-    }
-  }, [activeCanonicalTheme]);
   const [tabs, setTabs] = useState<DrawerTab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -242,6 +236,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
   const navigate = useCallback((nextPage: NavPage) => {
     setPage(nextPage);
+    setMoreSheetOpen(false);
+    setMobileNavOpen(false);
     mainRef.current?.scrollTo({ top: 0, behavior: 'auto' });
     window.scrollTo({ top: 0, behavior: 'auto' });
     const targetHash = `#${nextPage}`;
@@ -452,7 +448,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           ? 'grid-cols-1 sm:grid-cols-2 xl:grid-cols-3'
           : 'grid-cols-1 @lg:grid-cols-2 @[820px]:grid-cols-3';
 
-  const isDrawerHostedActive = page === 'apps' || page === 'flows' || page === 'files';
+  const isDrawerHostedActive =
+    page === 'audit' || page === 'flows' || page === 'files' || page === 'terminals';
 
   const bottomPaddingClass =
     page === 'terminals' || tabs.length === 0
@@ -586,25 +583,6 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               <kbd className="surface-chip hidden sm:inline rounded px-1.5 py-0.5 text-[10px] font-sans ink-2">
                 ⌘ K
               </kbd>
-            </button>
-
-            <button
-              type="button"
-              onClick={() =>
-                setAppearance((cur) => ({
-                  ...cur,
-                  theme: activeCanonicalTheme === 'white' ? lastDarkThemeRef.current : 'white',
-                }))
-              }
-              className="surface-chip rounded-full p-2 ink-2 hover:ink-1 cursor-pointer transition"
-              title={activeCanonicalTheme === 'white' ? 'Switch to Dark Mode' : 'Switch to Frost White Mode'}
-              aria-label={activeCanonicalTheme === 'white' ? 'Switch to Dark Mode' : 'Switch to Frost White Mode'}
-            >
-              {activeCanonicalTheme === 'white' ? (
-                <Moon className="w-3.5 h-3.5" />
-              ) : (
-                <Sun className="w-3.5 h-3.5" />
-              )}
             </button>
 
             <button
@@ -908,48 +886,88 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         )}
       </div>
 
-      {/* Mobile Bottom Navigation Bar (5 primary operational destinations) */}
+      {/* Mobile Bottom Navigation Bar (5 balanced destinations + More sheet) */}
       <nav
         aria-label="Mobile quick navigation"
-        className="glass-chrome fixed bottom-0 inset-x-0 z-40 flex lg:hidden items-center justify-around border-t border-white/[0.1] px-2 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))]"
+        className="glass-chrome fixed bottom-0 inset-x-0 z-40 flex lg:hidden items-center justify-around gap-1 border-t border-white/[0.1] px-2 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))]"
       >
-        {WORKSPACE_NAV_ITEMS.filter((item) =>
-          (['overview', 'servers', 'tailmesh', 'audit', 'terminals'] as NavPage[]).includes(item.id),
-        ).map((item) => {
+        {(
+          [
+            { id: 'overview', label: 'Home' },
+            { id: 'apps', label: 'Apps' },
+            { id: 'servers', label: 'Nodes' },
+            { id: 'tailmesh', label: 'Mesh' },
+          ] as Array<{ id: NavPage; label: string }>
+        ).map((slot) => {
+          const item = WORKSPACE_NAV_ITEMS.find((i) => i.id === slot.id);
+          if (!item) return null;
           const Icon = item.icon;
-          const active = page === item.id;
-          const shortLabel =
-            item.id === 'servers'
-              ? 'Nodes'
-              : item.id === 'terminals'
-                ? config.readOnly
-                  ? 'Logs'
-                  : 'Shell'
-                : item.id === 'overview'
-                  ? 'Home'
-                  : item.id === 'tailmesh'
-                    ? 'Mesh'
-                    : item.id === 'audit'
-                      ? 'Audit'
-                      : item.label;
+          const active = page === slot.id && !moreSheetOpen;
           return (
             <button
-              key={`mob-${item.id}`}
+              key={`mob-${slot.id}`}
               type="button"
-              onClick={() => navigate(item.id)}
-              className={`relative flex min-h-[44px] min-w-[54px] flex-1 flex-col items-center justify-center gap-0.5 rounded-xl py-1 px-1 text-[10.5px] font-medium transition cursor-pointer ${
+              onClick={() => navigate(slot.id)}
+              aria-current={active ? 'page' : undefined}
+              className={`relative flex min-h-[44px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-xl py-1 px-1 text-[10.5px] font-medium transition cursor-pointer ${
                 active ? 'liquid-pill ink-1' : 'ink-3 hover:ink-1'
               }`}
             >
               <Icon className="w-4 h-4 shrink-0" />
-              {item.id === 'audit' && auditCriticalCount > 0 && (
-                <span className="absolute top-1.5 right-3 h-1.5 w-1.5 rounded-full bg-rose-400" />
+              {slot.id === 'servers' && upgradesCount > 0 && (
+                <span
+                  aria-hidden="true"
+                  className="absolute top-1.5 right-3 h-1.5 w-1.5 rounded-full bg-amber-400"
+                />
               )}
-              <span className="truncate max-w-[60px]">{shortLabel}</span>
+              <span className="truncate max-w-full">{slot.label}</span>
             </button>
           );
         })}
+
+        <button
+          type="button"
+          onClick={() => setMoreSheetOpen(true)}
+          aria-expanded={moreSheetOpen}
+          aria-haspopup="dialog"
+          className={`relative flex min-h-[44px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-xl py-1 px-1 text-[10.5px] font-medium transition cursor-pointer ${
+            moreSheetOpen || isDrawerHostedActive ? 'liquid-pill ink-1' : 'ink-3 hover:ink-1'
+          }`}
+        >
+          <MoreHorizontal className="w-4 h-4 shrink-0" />
+          {(auditCriticalCount > 0 || tabs.length > 0) && (
+            <span
+              aria-hidden="true"
+              className={`absolute top-1.5 right-3 h-1.5 w-1.5 rounded-full ${
+                auditCriticalCount > 0 ? 'bg-rose-400' : 'bg-[#8dc7ff]'
+              }`}
+            />
+          )}
+          <span className="truncate max-w-full">More</span>
+        </button>
       </nav>
+
+      {/* Mobile More Action Sheet */}
+      <MobileMoreSheet
+        open={moreSheetOpen}
+        activePage={page}
+        readOnly={config.readOnly}
+        demoMode={staticDemo || config.demoMode}
+        privacyEnabled={privacy.enabled}
+        auditCriticalCount={auditCriticalCount}
+        tabsCount={tabs.length}
+        onClose={() => setMoreSheetOpen(false)}
+        onNavigate={navigate}
+        onOpenSettings={() => {
+          setMoreSheetOpen(false);
+          setSlidersOpen(true);
+        }}
+        onOpenGoblin={() => {
+          setMoreSheetOpen(false);
+          setGoblinOpen(true);
+        }}
+        onTogglePrivacy={privacy.toggle}
+      />
 
       {/* Appearance & Telemetry Popover */}
       <SlidersPopover
