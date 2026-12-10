@@ -84,6 +84,11 @@ const CACHE_TTL_MS = 20 * 60 * 1000;
 const updateCache = new Map<string, { expiresAt: number; result: ContainerImageUpdate }>();
 let wudCache: { expiresAt: number; map: Map<string, ContainerImageUpdate> } | null = null;
 
+export function clearWudCache(): void {
+  wudCache = null;
+  updateCache.clear();
+}
+
 async function fetchRegistryToken(wwwAuth: string): Promise<string | null> {
   const realm = wwwAuth.match(/realm="([^"]+)"/)?.[1];
   if (!realm) return null;

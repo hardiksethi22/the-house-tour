@@ -30,6 +30,7 @@ export const STATIC_DEMO_CONFIG: SanitizedHomelabConfig = {
   authMode: 'none',
   terminalPinRequired: false,
   configuredSecretKeys: [],
+  envSecretKeys: [],
   brand: {
     name: 'Homelab Control',
     subtitle: 'Static Demo Preview',

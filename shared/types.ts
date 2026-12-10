@@ -227,6 +227,7 @@ export interface SanitizedHomelabConfig {
   trustedUser?: string;
   terminalPinRequired: boolean;
   configuredSecretKeys: string[];
+  envSecretKeys?: string[];
   hostFsPrefix?: string;
   brand: BrandConfig;
   integrations: IntegrationsConfig;

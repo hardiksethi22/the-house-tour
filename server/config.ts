@@ -11,7 +11,7 @@ import type {
   ServerConfig,
 } from '../shared/types.js';
 import { validateAndNormalizeConfig } from './schema.js';
-import { getConfiguredSecretKeys } from './secrets.js';
+import { getConfiguredSecretKeys, getEnvSecretKeys } from './secrets.js';
 
 export interface LoadedConfig {
   config: HomelabConfig;
@@ -145,6 +145,7 @@ export function sanitizeConfig(
     trustedUser: securityMeta?.trustedUser,
     terminalPinRequired,
     configuredSecretKeys: getConfiguredSecretKeys(),
+    envSecretKeys: getEnvSecretKeys(),
     hostFsPrefix: config.hostFsPrefix,
     brand: config.brand,
     integrations: config.integrations,

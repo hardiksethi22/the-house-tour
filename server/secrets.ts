@@ -115,3 +115,7 @@ export function getConfiguredSecretKeys(cwd = process.cwd()): string[] {
     (k) => Boolean(process.env[k] || (fileSecrets as Record<string, string | undefined>)[k]),
   );
 }
+
+export function getEnvSecretKeys(): string[] {
+  return ALLOWED_SECRET_KEYS.filter((k) => Boolean(process.env[k]?.trim()));
+}

@@ -80,6 +80,46 @@ describe('Config & Sanitization', () => {
       else process.env.HOMELAB_CONFIG = prev;
     }
   });
+
+  it('includes envSecretKeys in sanitizeConfig() for process.env keys while excluding file-only secrets', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'homelab-env-keys-'));
+    const prevSecrets = process.env.HOMELAB_SECRETS;
+    const savedEnv: Record<string, string | undefined> = {};
+    for (const key of ALLOWED_SECRET_KEYS) {
+      savedEnv[key] = process.env[key];
+      delete process.env[key];
+    }
+
+    process.env.HOMELAB_SECRETS = path.join(tmpDir, 'secrets.json');
+    process.env.TAILSCALE_API_KEY = 'env-ts-token';
+    process.env.JELLYFIN_API_KEY = '   ';
+
+    try {
+      saveSecrets({
+        IMMICH_API_KEY: 'file-only-immich-key',
+        BESZEL_EMAIL: 'file-only@lab.local',
+      });
+
+      const loaded = loadHomelabConfig(process.cwd());
+      const sanitized = sanitizeConfig(loaded.config, false, false);
+
+      expect(sanitized.envSecretKeys).toEqual(['TAILSCALE_API_KEY']);
+      expect(sanitized.envSecretKeys).not.toContain('IMMICH_API_KEY');
+      expect(sanitized.envSecretKeys).not.toContain('BESZEL_EMAIL');
+      expect(sanitized.envSecretKeys).not.toContain('JELLYFIN_API_KEY');
+      expect(sanitized.configuredSecretKeys).toEqual(
+        expect.arrayContaining(['IMMICH_API_KEY', 'BESZEL_EMAIL', 'TAILSCALE_API_KEY']),
+      );
+    } finally {
+      for (const key of ALLOWED_SECRET_KEYS) {
+        if (savedEnv[key] === undefined) delete process.env[key];
+        else process.env[key] = savedEnv[key];
+      }
+      if (prevSecrets === undefined) delete process.env.HOMELAB_SECRETS;
+      else process.env.HOMELAB_SECRETS = prevSecrets;
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('OpenSSH Config Parser', () => {
@@ -1697,6 +1737,294 @@ describe('Security Hardening: Read-Only Mode, Session Auth, Proxy Auth & WS Orig
       expect(altHealth.reachable).toBe(true);
     } finally {
       await new Promise<void>((resolve) => tlsServer.close(() => resolve()));
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('POST /api/secrets Metadata, Demo Guard & Cache Invalidation', () => {
+  it('POST /api/secrets with DEMO_MODE=false saves allowed keys, ignores unknown keys, clears Beszel/WUD caches, and returns envSecretKeys', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'homelab-secrets-live-'));
+    const secretsFile = path.join(tmpDir, 'secrets.json');
+    const prevSecrets = process.env.HOMELAB_SECRETS;
+    const prevReadOnly = process.env.READ_ONLY;
+    const prevDemo = process.env.DEMO_MODE;
+    const prevHomelabDemo = process.env.HOMELAB_DEMO;
+    const savedEnv: Record<string, string | undefined> = {};
+    for (const key of ALLOWED_SECRET_KEYS) {
+      savedEnv[key] = process.env[key];
+      delete process.env[key];
+    }
+
+    let beszelAuthCalls = 0;
+    let wudCalls = 0;
+    let lastBeszelPassword = '';
+    let lastWudAuth = '';
+
+    const mockBackend = http.createServer((req, res) => {
+      res.setHeader('Content-Type', 'application/json');
+      if (req.url === '/api/collections/users/auth-with-password' && req.method === 'POST') {
+        beszelAuthCalls += 1;
+        let body = '';
+        req.on('data', (chunk) => {
+          body += String(chunk);
+        });
+        req.on('end', () => {
+          const parsed = JSON.parse(body || '{}') as { password?: string };
+          lastBeszelPassword = parsed.password || '';
+          res.end(JSON.stringify({ token: `pb-token-${beszelAuthCalls}` }));
+        });
+        return;
+      }
+      if (req.url?.startsWith('/api/collections/systems/records')) {
+        res.end(
+          JSON.stringify({
+            items: [
+              {
+                id: 'sys-1',
+                name: 'mock-node',
+                host: '127.0.0.1',
+                status: 'up',
+                info: { u: 3600, cpu: 12, mp: 40, dp: 25 },
+              },
+            ],
+          }),
+        );
+        return;
+      }
+      if (req.url?.startsWith('/api/collections/system_stats/records')) {
+        res.end(JSON.stringify({ items: [] }));
+        return;
+      }
+      if (req.url === '/api/containers') {
+        wudCalls += 1;
+        lastWudAuth = req.headers.authorization || '';
+        res.end(JSON.stringify([]));
+        return;
+      }
+      res.statusCode = 404;
+      res.end('{}');
+    });
+
+    await new Promise<void>((resolve) => mockBackend.listen(0, '127.0.0.1', resolve));
+    const addr = mockBackend.address();
+    if (!addr || typeof addr === 'string') throw new Error('Failed to bind mock backend');
+    const mockUrl = `http://127.0.0.1:${addr.port}`;
+
+    process.env.HOMELAB_SECRETS = secretsFile;
+    process.env.READ_ONLY = 'false';
+    process.env.DEMO_MODE = 'false';
+    process.env.HOMELAB_DEMO = 'false';
+    process.env.TAILSCALE_API_KEY = 'env-ts-secret';
+
+    saveSecrets({
+      BESZEL_EMAIL: 'ops@lab.local',
+      BESZEL_PASSWORD: 'old-beszel-password',
+      WUD_USERNAME: 'wud-user',
+      WUD_PASSWORD: 'old-wud-password',
+    });
+
+    const runtime = createAppRuntime({
+      config: {
+        demoMode: false,
+        pollIntervalMs: 15000,
+        brand: {
+          name: 'Test Lab',
+          subtitle: 'Cache Test',
+          defaultBackdrop: 'graphite',
+          showMascots: false,
+        },
+        integrations: {
+          beszelUrl: mockUrl,
+          wudUrl: mockUrl,
+        },
+        servers: [
+          {
+            id: 'mock-node',
+            name: 'mock-node',
+            hostname: 'mock-node',
+            role: 'Test',
+            mascot: 'cloud-chan',
+            accent: 'sky',
+            os: 'Linux',
+            arch: 'x86_64',
+            tailscaleIp: '127.0.0.1',
+            specs: { cores: 2, cpuModel: 'Test', memoryGb: 4, diskGb: 40 },
+            ssh: { host: '127.0.0.1', port: 1, user: 'nobody' },
+            docker: { mode: 'none' },
+            metricsMode: 'ssh-linux',
+          },
+        ],
+        apps: [],
+        flows: [],
+      },
+      configPath: 'memory://test',
+      usingExampleFallback: false,
+    });
+
+    const httpServer = http.createServer(runtime.app);
+    await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
+    const srvAddr = httpServer.address();
+    if (!srvAddr || typeof srvAddr === 'string') throw new Error('Failed to bind app server');
+    const baseUrl = `http://127.0.0.1:${srvAddr.port}`;
+
+    try {
+      // Warm Beszel and WUD caches
+      const firstOv = await fetch(`${baseUrl}/api/overview?refresh=1`);
+      expect(firstOv.status).toBe(200);
+      expect(beszelAuthCalls).toBe(1);
+      expect(wudCalls).toBe(1);
+
+      // Confirm caches serve subsequent refreshes before /api/secrets invalidates them
+      const cachedOv = await fetch(`${baseUrl}/api/overview?refresh=1`);
+      expect(cachedOv.status).toBe(200);
+      expect(beszelAuthCalls).toBe(1);
+      expect(wudCalls).toBe(1);
+
+      const res = await fetch(`${baseUrl}/api/secrets`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          IMMICH_API_KEY: 'live-immich-key',
+          BESZEL_PASSWORD: 'new-beszel-password',
+          WUD_PASSWORD: 'new-wud-password',
+          UNKNOWN_BOGUS_KEY: 'ignore-me',
+        }),
+      });
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as {
+        ok: boolean;
+        demoMode?: boolean;
+        configuredSecretKeys: string[];
+        envSecretKeys: string[];
+      };
+
+      expect(body.ok).toBe(true);
+      expect(body.demoMode).toBeUndefined();
+      expect(body.envSecretKeys).toEqual(['TAILSCALE_API_KEY']);
+      expect(body.configuredSecretKeys).toEqual(
+        expect.arrayContaining([
+          'IMMICH_API_KEY',
+          'BESZEL_EMAIL',
+          'BESZEL_PASSWORD',
+          'WUD_USERNAME',
+          'WUD_PASSWORD',
+          'TAILSCALE_API_KEY',
+        ]),
+      );
+      expect(body.configuredSecretKeys).not.toContain('UNKNOWN_BOGUS_KEY');
+
+      const stored = loadSecrets();
+      expect(stored.IMMICH_API_KEY).toBe('live-immich-key');
+      expect(stored.BESZEL_PASSWORD).toBe('new-beszel-password');
+      expect(fs.readFileSync(secretsFile, 'utf8')).not.toContain('UNKNOWN_BOGUS_KEY');
+
+      // Both Beszel and WUD caches were cleared before overview refresh, so new credentials were used
+      expect(beszelAuthCalls).toBe(2);
+      expect(lastBeszelPassword).toBe('new-beszel-password');
+      expect(wudCalls).toBe(2);
+      expect(lastWudAuth).toBe(
+        `Basic ${Buffer.from('wud-user:new-wud-password').toString('base64')}`,
+      );
+    } finally {
+      runtime.telemetry.stop();
+      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+      await new Promise<void>((resolve) => mockBackend.close(() => resolve()));
+      for (const key of ALLOWED_SECRET_KEYS) {
+        if (savedEnv[key] === undefined) delete process.env[key];
+        else process.env[key] = savedEnv[key];
+      }
+      if (prevSecrets === undefined) delete process.env.HOMELAB_SECRETS;
+      else process.env.HOMELAB_SECRETS = prevSecrets;
+      if (prevReadOnly === undefined) delete process.env.READ_ONLY;
+      else process.env.READ_ONLY = prevReadOnly;
+      if (prevDemo === undefined) delete process.env.DEMO_MODE;
+      else process.env.DEMO_MODE = prevDemo;
+      if (prevHomelabDemo === undefined) delete process.env.HOMELAB_DEMO;
+      else process.env.HOMELAB_DEMO = prevHomelabDemo;
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('POST /api/secrets with DEMO_MODE=true and READ_ONLY=false returns 200 demoMode: true without creating or mutating HOMELAB_SECRETS', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'homelab-secrets-demo-'));
+    const secretsFile = path.join(tmpDir, 'secrets.json');
+    const prevSecrets = process.env.HOMELAB_SECRETS;
+    const prevReadOnly = process.env.READ_ONLY;
+    const prevDemo = process.env.DEMO_MODE;
+    const prevConfig = process.env.CONFIG_PATH;
+    const savedEnv: Record<string, string | undefined> = {};
+    for (const key of ALLOWED_SECRET_KEYS) {
+      savedEnv[key] = process.env[key];
+      delete process.env[key];
+    }
+
+    process.env.HOMELAB_SECRETS = secretsFile;
+    process.env.READ_ONLY = 'false';
+    process.env.DEMO_MODE = 'true';
+    process.env.CONFIG_PATH = path.resolve(process.cwd(), 'config/config.example.yaml');
+    process.env.RADARR_API_KEY = 'env-radarr-key';
+
+    const loaded = loadHomelabConfig(process.cwd());
+    const runtime = createAppRuntime(loaded);
+    const httpServer = http.createServer(runtime.app);
+    await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
+    const addr = httpServer.address();
+    if (!addr || typeof addr === 'string') throw new Error('Failed to bind demo app server');
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      expect(fs.existsSync(secretsFile)).toBe(false);
+
+      const res = await fetch(`${baseUrl}/api/secrets`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ IMMICH_API_KEY: 'should-not-persist' }),
+      });
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as {
+        ok: boolean;
+        demoMode?: boolean;
+        configuredSecretKeys: string[];
+        envSecretKeys: string[];
+      };
+      expect(body.ok).toBe(true);
+      expect(body.demoMode).toBe(true);
+      expect(body.envSecretKeys).toEqual(['RADARR_API_KEY']);
+      expect(body.configuredSecretKeys).toEqual(['RADARR_API_KEY']);
+      expect(fs.existsSync(secretsFile)).toBe(false);
+
+      // Even if secrets.json already exists on disk, demo mode must not mutate it
+      saveSecrets({ BESZEL_EMAIL: 'keep@lab.local' });
+      const res2 = await fetch(`${baseUrl}/api/secrets`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ BESZEL_EMAIL: 'overwrite@lab.local', IMMICH_API_KEY: 'no-write' }),
+      });
+      expect(res2.status).toBe(200);
+      const body2 = (await res2.json()) as {
+        ok: boolean;
+        demoMode?: boolean;
+        configuredSecretKeys: string[];
+        envSecretKeys: string[];
+      };
+      expect(body2.demoMode).toBe(true);
+      expect(loadSecrets()).toEqual({ BESZEL_EMAIL: 'keep@lab.local' });
+    } finally {
+      runtime.telemetry.stop();
+      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+      for (const key of ALLOWED_SECRET_KEYS) {
+        if (savedEnv[key] === undefined) delete process.env[key];
+        else process.env[key] = savedEnv[key];
+      }
+      if (prevSecrets === undefined) delete process.env.HOMELAB_SECRETS;
+      else process.env.HOMELAB_SECRETS = prevSecrets;
+      if (prevReadOnly === undefined) delete process.env.READ_ONLY;
+      else process.env.READ_ONLY = prevReadOnly;
+      if (prevDemo === undefined) delete process.env.DEMO_MODE;
+      else process.env.DEMO_MODE = prevDemo;
+      if (prevConfig === undefined) delete process.env.CONFIG_PATH;
+      else process.env.CONFIG_PATH = prevConfig;
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });

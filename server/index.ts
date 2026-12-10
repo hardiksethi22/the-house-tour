@@ -12,6 +12,7 @@ import {
   SESSION_COOKIE_NAME,
   verifyPasswordHash,
 } from './auth.js';
+import { clearBeszelMetricsCache } from './beszelMetrics.js';
 import { createDockerClient, TelemetryService } from './collectors.js';
 import { loadHomelabConfig, sanitizeConfig } from './config.js';
 import { buildDemoLogs, buildDemoOverview } from './demoData.js';
@@ -24,7 +25,8 @@ import {
   uploadServerFile,
   validateUploadFilename,
 } from './files.js';
-import { getConfiguredSecretKeys, saveSecrets } from './secrets.js';
+import { clearWudCache } from './imageUpdates.js';
+import { getConfiguredSecretKeys, getEnvSecretKeys, saveSecrets } from './secrets.js';
 import { execSshCommand } from './sshClient.js';
 import { registerAuditRoutes } from './routes/audit.js';
 import { registerTailmeshRoutes } from './routes/tailmesh.js';
@@ -177,11 +179,26 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
       res.status(403).json({ error: 'Mutations disabled in READ_ONLY mode' });
       return;
     }
+    if (isReqDemo(req)) {
+      res.json({
+        ok: true,
+        demoMode: true,
+        configuredSecretKeys: getConfiguredSecretKeys(),
+        envSecretKeys: getEnvSecretKeys(),
+      });
+      return;
+    }
     try {
       const body = req.body as Record<string, string>;
       saveSecrets(body || {});
+      clearBeszelMetricsCache();
+      clearWudCache();
       await telemetry.getOverview(true);
-      res.json({ ok: true, configuredSecretKeys: getConfiguredSecretKeys() });
+      res.json({
+        ok: true,
+        configuredSecretKeys: getConfiguredSecretKeys(),
+        envSecretKeys: getEnvSecretKeys(),
+      });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
     }
