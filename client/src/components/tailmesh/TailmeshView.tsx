@@ -524,40 +524,42 @@ export const TailmeshView: React.FC<TailmeshViewProps> = ({
   }, [selection, peerById, privacy]);
 
   return (
-    <div className="space-y-4">
-      {/* Header & Summary Strip */}
-      <section className="liquid-glass rounded-3xl p-4 sm:p-5 space-y-3.5">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-sm sm:text-base font-semibold tracking-tight ink-1">
-                Tailmesh Topology & ACL Reachability
-              </h2>
-              {snapshot?.tailnetName && (
-                <span className="surface-chip rounded-full px-2.5 py-0.5 font-mono text-[11px] ink-2">
-                  {privacy.redactText(snapshot.tailnetName)}
-                </span>
-              )}
-              {snapshot && (
-                <span className="font-mono text-[11px] ink-3">
-                  · {snapshot.source}
-                </span>
-              )}
-            </div>
-            <p className="mt-0.5 text-xs ink-2">
-              Interactive WireGuard mesh peers, Direct vs. DERP transport, subnet router zones, and zero-trust isolation assertions.
-            </p>
+    <div className="space-y-3">
+      {/* Streamlined Command Bar & Inline Toolbar */}
+      <section className="liquid-glass rounded-3xl px-4 py-3 sm:px-5 sm:py-3.5 space-y-2.5">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <h2
+              title="Interactive WireGuard mesh peers, Direct vs. DERP transport, subnet router zones, and zero-trust isolation assertions."
+              className="text-sm sm:text-base font-semibold tracking-tight ink-1"
+            >
+              Tailmesh
+            </h2>
+            {snapshot?.tailnetName && (
+              <span className="surface-chip rounded-full px-2.5 py-0.5 font-mono text-[11px] ink-2">
+                {privacy.redactText(snapshot.tailnetName)}
+              </span>
+            )}
+            {snapshot && (
+              <span className="font-mono text-[11px] ink-3">
+                · {snapshot.source}
+              </span>
+            )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {/* View Toggle */}
-            <div className="surface-chip inline-flex items-center gap-0.5 rounded-2xl p-1">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+            {/* View Mode Segmented Control */}
+            <div
+              role="group"
+              aria-label="Tailmesh view mode"
+              className="surface-chip inline-flex items-center gap-0.5 rounded-2xl p-1"
+            >
               {[
-                { id: 'graph' as const, label: 'Mesh Graph', icon: Network },
+                { id: 'graph' as const, label: 'Graph', fullTitle: 'Mesh Graph', icon: Network },
                 ...(hasPolicyLoaded
-                  ? [{ id: 'matrix' as const, label: 'Reachability Matrix', icon: Grid }]
+                  ? [{ id: 'matrix' as const, label: 'Matrix', fullTitle: 'Reachability Matrix', icon: Grid }]
                   : []),
-                { id: 'table' as const, label: 'Peers Table', icon: Table2 },
+                { id: 'table' as const, label: 'Table', fullTitle: 'Peers Table', icon: Table2 },
               ].map((tab) => {
                 const Icon = tab.icon;
                 const active = viewMode === tab.id;
@@ -565,8 +567,10 @@ export const TailmeshView: React.FC<TailmeshViewProps> = ({
                   <button
                     key={tab.id}
                     type="button"
+                    aria-pressed={active}
+                    title={tab.fullTitle}
                     onClick={() => onChangeViewMode(tab.id)}
-                    className={`inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium transition cursor-pointer ${
+                    className={`inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
                       active ? 'liquid-pill ink-1' : 'ink-2 hover:ink-1'
                     }`}
                   >
@@ -581,6 +585,7 @@ export const TailmeshView: React.FC<TailmeshViewProps> = ({
               type="button"
               onClick={() => void pingAllPeers()}
               disabled={pingingAll || !snapshot}
+              title="Ping all online peers"
               className="liquid-pill inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium cursor-pointer disabled:opacity-50"
             >
               {pingingAll ? (
@@ -588,11 +593,12 @@ export const TailmeshView: React.FC<TailmeshViewProps> = ({
               ) : (
                 <Activity className="w-3.5 h-3.5 text-emerald-400" />
               )}
-              {pingingAll ? 'Pinging...' : 'Ping All Peers'}
+              {pingingAll ? 'Pinging...' : 'Ping All'}
             </button>
 
             <button
               type="button"
+              aria-pressed={autoRefresh}
               onClick={() => setAutoRefresh((v) => !v)}
               title={
                 autoRefresh
@@ -605,7 +611,7 @@ export const TailmeshView: React.FC<TailmeshViewProps> = ({
             >
               <span
                 className={`h-1.5 w-1.5 rounded-full ${
-                  autoRefresh ? 'bg-emerald-400 animate-pulse' : 'bg-zinc-500'
+                  autoRefresh ? 'bg-emerald-400 animate-pulse' : 'bg-current opacity-40'
                 }`}
               />
               {autoRefresh ? `Auto · ${Math.round(effectiveIntervalMs / 1000)}s` : 'Paused'}
@@ -616,7 +622,7 @@ export const TailmeshView: React.FC<TailmeshViewProps> = ({
               onClick={() => void fetchSnapshot(true, false)}
               disabled={loading}
               title="Refresh Tailmesh snapshot now"
-              className="surface-chip rounded-full p-2 ink-2 hover:ink-1 cursor-pointer"
+              className="surface-chip rounded-full p-1.5 ink-2 hover:ink-1 cursor-pointer"
               aria-label="Refresh Tailmesh snapshot"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
@@ -624,48 +630,43 @@ export const TailmeshView: React.FC<TailmeshViewProps> = ({
           </div>
         </div>
 
-        {/* Unified Mesh Summary Strip */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 divide-y sm:divide-y-0 sm:divide-x divide-white/[0.08] rounded-2xl surface-chip overflow-hidden">
-          <div
-            title={`Peers online (${summary.online} of ${summary.total}, including self)`}
-            className="px-3.5 py-2.5 flex items-center justify-between gap-2"
-          >
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium ink-3">
+        {/* Single Inline Summary + Peer Filters + Graph Overlays Toolbar */}
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 pt-2.5 border-t border-[var(--surface-border)]">
+          {/* Inline 5-Metric Summary Readout */}
+          <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-[11px]">
+            <span
+              title={`Peers online (${summary.online} of ${summary.total}, including self)`}
+              className="inline-flex items-center gap-1.5 ink-3"
+            >
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-              Online
+              <span>Online</span>
+              <span className="font-mono font-semibold ink-1 tabular-nums">
+                {summary.online}/{summary.total}
+              </span>
             </span>
-            <span className="font-mono text-xs font-semibold ink-1 tabular-nums">
-              {summary.online}/{summary.total}
+
+            <span className="inline-flex items-center gap-1.5 ink-3">
+              <span>Direct / DERP</span>
+              <span className="font-mono font-semibold tabular-nums">
+                <span className="text-emerald-300">{summary.direct}</span>
+                <span className="ink-3 mx-0.5">/</span>
+                <span className={summary.derp > 0 ? 'text-amber-300' : 'ink-2'}>{summary.derp}</span>
+              </span>
             </span>
-          </div>
-          <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
-            <span className="text-[11px] font-medium ink-3">Direct / DERP</span>
-            <span className="font-mono text-xs font-semibold ink-1 tabular-nums">
-              <span className="text-emerald-300">{summary.direct}</span>
-              <span className="ink-3 mx-1">/</span>
-              <span className={summary.derp > 0 ? 'text-amber-300' : 'ink-2'}>{summary.derp}</span>
-            </span>
-          </div>
-          <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium ink-3">
+
+            <span className="inline-flex items-center gap-1.5 ink-3">
               <Shield className="w-3 h-3 text-indigo-300" />
-              Tagged
+              <span>Tagged</span>
+              <span className="font-mono font-semibold ink-1 tabular-nums">{summary.tagged}</span>
             </span>
-            <span className="font-mono text-xs font-semibold ink-1 tabular-nums">
-              {summary.tagged}
-            </span>
-          </div>
-          <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium ink-3">
+
+            <span className="inline-flex items-center gap-1.5 ink-3">
               <Waypoints className="w-3 h-3 text-amber-300" />
-              Routers
+              <span>Routers</span>
+              <span className="font-mono font-semibold ink-1 tabular-nums">{summary.subnetRouters}</span>
             </span>
-            <span className="font-mono text-xs font-semibold ink-1 tabular-nums">
-              {summary.subnetRouters}
-            </span>
-          </div>
-          <div className="col-span-2 sm:col-span-1 px-3.5 py-2.5 flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium ink-3">
+
+            <span className="inline-flex items-center gap-1.5 ink-3">
               <ShieldCheck
                 className={`w-3 h-3 ${
                   summary.isoTotal === 0
@@ -675,69 +676,84 @@ export const TailmeshView: React.FC<TailmeshViewProps> = ({
                       : 'text-amber-300'
                 }`}
               />
-              Isolation
-            </span>
-            <span className="font-mono text-xs font-semibold ink-1 tabular-nums">
-              {summary.isoTotal > 0 ? `${summary.isoPass}/${summary.isoTotal}` : '0'}
+              <span>Isolation</span>
+              <span className="font-mono font-semibold ink-1 tabular-nums">
+                {summary.isoTotal > 0 ? `${summary.isoPass}/${summary.isoTotal}` : '0'}
+              </span>
             </span>
           </div>
-        </div>
 
-        {/* Filter Chips & Graph Overlay Toggles */}
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/[0.07]">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {(
-              [
-                { id: 'all', label: 'All' },
-                { id: 'servers', label: 'Servers' },
-                { id: 'direct', label: 'Direct' },
-                { id: 'derp', label: 'DERP' },
-              ] as const
-            ).map((f) => (
-              <button
-                key={f.id}
-                type="button"
-                onClick={() => setPeerFilter(f.id)}
-                className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
-                  peerFilter === f.id ? 'liquid-pill ink-1' : 'surface-chip ink-2 hover:ink-1'
-                }`}
-              >
-                {f.label}
-              </button>
-            ))}
-          </div>
-
-          {viewMode === 'graph' && (
-            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-              <button
-                type="button"
-                onClick={() => setShowSubnetZones((v) => !v)}
-                className={`rounded-full border px-2.5 py-1 font-medium cursor-pointer transition ${
-                  showSubnetZones ? 'badge-peach' : 'surface-chip ink-3'
-                }`}
-              >
-                Subnet Zones
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowAclPorts((v) => !v)}
-                className={`rounded-full border px-2.5 py-1 font-medium cursor-pointer transition ${
-                  showAclPorts ? 'badge-sky' : 'surface-chip ink-3'
-                }`}
-              >
-                ACL Ports
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowBlockedBoundaries((v) => !v)}
-                className={`rounded-full border px-2.5 py-1 font-medium cursor-pointer transition ${
-                  showBlockedBoundaries ? 'pill-err' : 'surface-chip ink-3'
-                }`}
-              >
-                Blocked Boundaries
-              </button>
+          {/* Peer Filters & Graph Overlay Toggles */}
+          <div className="flex flex-wrap items-center gap-2">
+            <div
+              role="group"
+              aria-label="Filter Tailmesh peers"
+              className="surface-chip inline-flex items-center gap-0.5 rounded-full p-0.5"
+            >
+              {(
+                [
+                  { id: 'all', label: 'All' },
+                  { id: 'servers', label: 'Servers' },
+                  { id: 'direct', label: 'Direct' },
+                  { id: 'derp', label: 'DERP' },
+                ] as const
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  aria-pressed={peerFilter === f.id}
+                  onClick={() => setPeerFilter(f.id)}
+                  className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium transition cursor-pointer ${
+                    peerFilter === f.id ? 'liquid-pill ink-1' : 'ink-2 hover:ink-1'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
             </div>
-          )}
+
+            {viewMode === 'graph' && (
+              <div
+                role="group"
+                aria-label="Graph overlays"
+                className="flex flex-wrap items-center gap-1.5 text-[11px]"
+              >
+                <button
+                  type="button"
+                  aria-pressed={showSubnetZones}
+                  title="Toggle LAN Subnet Zones"
+                  onClick={() => setShowSubnetZones((v) => !v)}
+                  className={`rounded-full border px-2.5 py-0.5 font-medium cursor-pointer transition ${
+                    showSubnetZones ? 'badge-peach' : 'surface-chip ink-3 hover:ink-1'
+                  }`}
+                >
+                  Zones
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={showAclPorts}
+                  title="Toggle ACL Port Labels"
+                  onClick={() => setShowAclPorts((v) => !v)}
+                  className={`rounded-full border px-2.5 py-0.5 font-medium cursor-pointer transition ${
+                    showAclPorts ? 'badge-sky' : 'surface-chip ink-3 hover:ink-1'
+                  }`}
+                >
+                  ACL Ports
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={showBlockedBoundaries}
+                  title="Toggle Blocked Zero-Trust Boundaries"
+                  onClick={() => setShowBlockedBoundaries((v) => !v)}
+                  className={`rounded-full border px-2.5 py-0.5 font-medium cursor-pointer transition ${
+                    showBlockedBoundaries ? 'pill-err' : 'surface-chip ink-3 hover:ink-1'
+                  }`}
+                >
+                  Blocked
+                </button>
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Policy / Collection Warnings */}

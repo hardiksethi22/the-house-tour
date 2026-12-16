@@ -119,9 +119,9 @@ const TailmeshPeerNode: React.FC<NodeProps<Node<PeerNodeData>>> = ({ data }) => 
   return (
     <div
       onClick={() => onSelect(peer)}
-      className={`liquid-glass group relative w-[248px] cursor-pointer rounded-2xl p-3 transition-all duration-200 hover:border-white/30 ${
+      className={`liquid-glass group relative w-[248px] cursor-pointer rounded-2xl p-3 transition-all duration-200 hover:border-[var(--surface-border-strong)] ${
         !peer.online ? 'opacity-65' : ''
-      } ${isSelected ? 'ring-1 ring-white/60 border-white/50' : ''}`}
+      } ${isSelected ? 'ring-2 ring-[var(--focus-ring)] border-[var(--surface-border-strong)]' : ''}`}
     >
       {/* Distributed Left Handles */}
       <Handle id="left-top" type="target" position={Position.Left} style={{ top: '28%' }} className="!h-1.5 !w-1.5 !border-0 !bg-transparent !opacity-0 !pointer-events-none" />
@@ -184,13 +184,13 @@ const TailmeshPeerNode: React.FC<NodeProps<Node<PeerNodeData>>> = ({ data }) => 
           </span>
         ))}
         {peer.approvedRoutes.length > 0 && (
-          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-200/90">
+          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-200">
             <Waypoints className="w-3 h-3" />
             Subnet Router
           </span>
         )}
         {peer.exitNodeOption && (
-          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-sky-200/90">
+          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-sky-200">
             <Globe className="w-3 h-3" />
             Exit Node
           </span>
@@ -380,7 +380,7 @@ const TailmeshEdgeRenderer: React.FC<EdgeProps<Edge<MeshEdgeData>>> = ({
                 ? 'pill-err'
                 : isDerp
                   ? 'pill-warn'
-                  : 'edge-label-pill hover:border-white/35'
+                  : 'edge-label-pill hover:border-[var(--surface-border-strong)]'
             }`}
           >
             {isBlocked && <ShieldOff className="inline w-2.5 h-2.5 mr-1 -mt-0.5" />}
@@ -911,35 +911,19 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
       className={
         isFullscreen
           ? 'fixed inset-0 z-[75] flex flex-col h-dvh w-screen bg-[var(--bg-canvas)] overflow-hidden'
-          : 'flow-canvas flex flex-col h-[600px] sm:h-[560px] lg:h-[calc(100vh-295px)] lg:min-h-[480px] overflow-hidden rounded-2xl'
+          : 'flow-canvas relative flex flex-col h-[620px] sm:h-[600px] lg:h-[calc(100vh-185px)] lg:min-h-[540px] overflow-hidden rounded-2xl'
       }
     >
-      {/* Clean non-overlapping header strip for Legend & Fullscreen toggle */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] px-3 py-2 bg-black/15 shrink-0">
-        <div className="flex flex-wrap items-center gap-3 text-[11px] ink-2">
-          <span className="inline-flex items-center gap-1.5">
-            <span className="h-[2.5px] w-4 rounded bg-emerald-400" />
-            Direct
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="h-[2.5px] w-4 border-t-2 border-dashed border-amber-400" />
-            DERP
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="h-[2.5px] w-4 border-t-2 border-dashed border-rose-400" />
-            Blocked
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="h-[2.5px] w-4 border-t-2 border-dotted border-[#e5b95c]" />
-            Subnet
-          </span>
-        </div>
-
+      {/* Interactive Canvas */}
+      <div className="relative flex-1 min-h-0">
+        {/* Compact Floating Fullscreen Toggle */}
         <button
           type="button"
           onClick={() => setIsFullscreen((v) => !v)}
-          className="surface-chip inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1 text-xs font-medium ink-1 hover:border-white/30 cursor-pointer"
+          aria-pressed={isFullscreen}
+          aria-label={isFullscreen ? 'Exit Fullscreen Graph' : 'Open Fullscreen Graph'}
           title={isFullscreen ? 'Exit Fullscreen (Esc)' : 'Open Fullscreen Graph'}
+          className="liquid-glass absolute top-3 right-3 z-10 inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium ink-1 hover:border-[var(--surface-border-strong)] cursor-pointer"
         >
           {isFullscreen ? (
             <>
@@ -949,14 +933,34 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
           ) : (
             <>
               <Expand className="w-3.5 h-3.5" />
-              <span>Fullscreen Graph</span>
+              <span>Fullscreen</span>
             </>
           )}
         </button>
-      </div>
 
-      {/* Interactive Canvas */}
-      <div className="relative flex-1 min-h-0">
+        {/* Compact Floating Frosted Legend Pill */}
+        <div
+          aria-label="Mesh connection legend"
+          className="liquid-glass pointer-events-auto absolute bottom-3 right-3 z-10 flex max-w-[calc(100%-3.5rem)] flex-wrap items-center gap-x-3 gap-y-1 rounded-full px-3 py-1.5 text-[11px] font-medium ink-2"
+        >
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-[2.5px] w-3.5 rounded bg-emerald-400" />
+            Direct
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-[2.5px] w-3.5 border-t-2 border-dashed border-amber-400" />
+            DERP
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-[2.5px] w-3.5 border-t-2 border-dashed border-rose-400" />
+            Blocked
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-[2.5px] w-3.5 border-t-2 border-dotted border-amber-500" />
+            Subnet
+          </span>
+        </div>
+
         {/* Directional Arrowheads */}
         <svg className="absolute h-0 w-0 pointer-events-none" aria-hidden="true">
           <defs>
