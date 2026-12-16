@@ -45,26 +45,70 @@ export function resolveSecretsPath(cwd = process.cwd()): string {
   return process.env.HOMELAB_SECRETS || path.resolve(cwd, 'config/secrets.json');
 }
 
-export function loadSecrets(cwd = process.cwd()): HomelabSecrets {
-  const filePath = resolveSecretsPath(cwd);
+export function resolveSecretsOverridePath(cwd = process.cwd()): string {
+  if (process.env.HOMELAB_SECRETS_OVERRIDE) {
+    return process.env.HOMELAB_SECRETS_OVERRIDE;
+  }
+  const dataDir = path.resolve(cwd, 'data');
+  if (fs.existsSync(dataDir)) {
+    return path.join(dataDir, 'secrets.override.json');
+  }
+  return path.resolve(cwd, 'config/secrets.override.json');
+}
+
+function readSecretsRaw(filePath: string): Record<string, string | null> {
   if (!fs.existsSync(filePath)) return {};
   try {
     const raw = fs.readFileSync(filePath, 'utf8');
     const parsed = JSON.parse(raw) as Record<string, unknown>;
-    const clean: HomelabSecrets = {};
+    const out: Record<string, string | null> = {};
     for (const k of ALLOWED_SECRET_KEYS) {
-      if (typeof parsed[k] === 'string' && parsed[k].trim()) {
-        clean[k] = parsed[k].trim();
+      if (parsed[k] === null) {
+        out[k] = null;
+      } else if (typeof parsed[k] === 'string' && parsed[k].trim()) {
+        out[k] = parsed[k].trim();
       }
     }
-    return clean;
+    return out;
   } catch {
     return {};
   }
 }
 
+export function loadSecrets(cwd = process.cwd()): HomelabSecrets {
+  const primaryPath = resolveSecretsPath(cwd);
+  const overridePath = resolveSecretsOverridePath(cwd);
+  const base = readSecretsRaw(primaryPath);
+  const clean: HomelabSecrets = {};
+
+  for (const k of ALLOWED_SECRET_KEYS) {
+    if (typeof base[k] === 'string') {
+      clean[k] = base[k];
+    }
+  }
+
+  if (overridePath !== primaryPath && fs.existsSync(overridePath)) {
+    const over = readSecretsRaw(overridePath);
+    for (const k of ALLOWED_SECRET_KEYS) {
+      if (over[k] === null) {
+        delete clean[k];
+      } else if (typeof over[k] === 'string') {
+        clean[k] = over[k];
+      }
+    }
+  }
+
+  return clean;
+}
+
+function isReadOnlyFsError(err: unknown): boolean {
+  const code = err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : '';
+  return code === 'EROFS' || code === 'EACCES' || code === 'EPERM';
+}
+
 export function saveSecrets(updates: Record<string, string>, cwd = process.cwd()): HomelabSecrets {
-  const filePath = resolveSecretsPath(cwd);
+  const primaryPath = resolveSecretsPath(cwd);
+  const overridePath = resolveSecretsOverridePath(cwd);
   const current = loadSecrets(cwd);
   const next: HomelabSecrets = { ...current };
 
@@ -76,9 +120,33 @@ export function saveSecrets(updates: Record<string, string>, cwd = process.cwd()
     }
   }
 
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(filePath, JSON.stringify(next, null, 2), { mode: 0o600 });
-  return next;
+  try {
+    fs.mkdirSync(path.dirname(primaryPath), { recursive: true });
+    fs.writeFileSync(primaryPath, JSON.stringify(next, null, 2), { mode: 0o600 });
+    return next;
+  } catch (err) {
+    if (!isReadOnlyFsError(err) || overridePath === primaryPath) {
+      throw err;
+    }
+
+    // Primary secrets file is read-only (e.g. SOPS/tmpfs :ro mount); persist only changed UI keys to override store
+    const baseRaw = readSecretsRaw(primaryPath);
+    const overNext: Record<string, string | null> = readSecretsRaw(overridePath);
+    for (const k of ALLOWED_SECRET_KEYS) {
+      if (!(k in updates)) continue;
+      const v = updates[k]?.trim();
+      if (v) {
+        overNext[k] = v;
+      } else if (typeof baseRaw[k] === 'string') {
+        overNext[k] = null;
+      } else {
+        delete overNext[k];
+      }
+    }
+    fs.mkdirSync(path.dirname(overridePath), { recursive: true });
+    fs.writeFileSync(overridePath, JSON.stringify(overNext, null, 2), { mode: 0o600 });
+    return loadSecrets(cwd);
+  }
 }
 
 export function getSecretValue(key: string, cwd = process.cwd()): string | undefined {

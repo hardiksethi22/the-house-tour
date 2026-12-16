@@ -42,6 +42,7 @@ config/config.yaml
 config.yaml
 config/homelab.yaml
 config/secrets.json
+config/secrets.override.json
 /src/
 data/
 keys/

@@ -2404,4 +2404,64 @@ describe('Android Edge Telemetry, ProxyJump & AdGuard/Syncthing/Doctor', () => {
       else process.env.CONFIG_PATH = prevConfig;
     }
   });
+
+  it('persists secrets to override path cleanly when primary HOMELAB_SECRETS file is read-only (EROFS/EACCES)', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'homelab-ro-secrets-'));
+    const primaryFile = path.join(tmpDir, 'secrets.json');
+    const dataDir = path.join(tmpDir, 'data');
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.writeFileSync(primaryFile, JSON.stringify({ IMMICH_API_KEY: 'sops-base-key' }), { mode: 0o600 });
+    fs.chmodSync(primaryFile, 0o444);
+
+    const prevSecrets = process.env.HOMELAB_SECRETS;
+    const prevOverride = process.env.HOMELAB_SECRETS_OVERRIDE;
+    process.env.HOMELAB_SECRETS = primaryFile;
+    delete process.env.HOMELAB_SECRETS_OVERRIDE;
+
+    try {
+      // Skip only if running as root where mode 0444 remains writable
+      if (typeof process.getuid === 'function' && process.getuid() === 0) return;
+
+      const updated = saveSecrets(
+        {
+          ADGUARD_USERNAME: 'admin',
+          SYNCTHING_API_KEY: 'st-token',
+        },
+        tmpDir,
+      );
+      expect(updated.IMMICH_API_KEY).toBe('sops-base-key');
+      expect(updated.ADGUARD_USERNAME).toBe('admin');
+      expect(updated.SYNCTHING_API_KEY).toBe('st-token');
+
+      const loaded = loadSecrets(tmpDir);
+      expect(loaded).toEqual({
+        IMMICH_API_KEY: 'sops-base-key',
+        ADGUARD_USERNAME: 'admin',
+        SYNCTHING_API_KEY: 'st-token',
+      });
+
+      const overrideFile = path.join(dataDir, 'secrets.override.json');
+      expect(fs.existsSync(overrideFile)).toBe(true);
+      const overrideJson = JSON.parse(fs.readFileSync(overrideFile, 'utf8')) as Record<string, unknown>;
+      // Base SOPS secrets must not be duplicated into the override file
+      expect(overrideJson.IMMICH_API_KEY).toBeUndefined();
+      expect(overrideJson.ADGUARD_USERNAME).toBe('admin');
+
+      // Clearing a key inherited from read-only base marks it null in override so it stays cleared
+      const cleared = saveSecrets({ IMMICH_API_KEY: '' }, tmpDir);
+      expect(cleared.IMMICH_API_KEY).toBeUndefined();
+      expect(cleared.ADGUARD_USERNAME).toBe('admin');
+    } finally {
+      try {
+        fs.chmodSync(primaryFile, 0o600);
+      } catch {
+        // ignore
+      }
+      if (prevSecrets === undefined) delete process.env.HOMELAB_SECRETS;
+      else process.env.HOMELAB_SECRETS = prevSecrets;
+      if (prevOverride === undefined) delete process.env.HOMELAB_SECRETS_OVERRIDE;
+      else process.env.HOMELAB_SECRETS_OVERRIDE = prevOverride;
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
