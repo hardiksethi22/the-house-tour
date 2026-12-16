@@ -88,6 +88,7 @@ function sanitizeServer(server: ServerConfig): SanitizedServerConfig {
     sshTarget: server.ssh?.host
       ? `${server.ssh.username}@${server.ssh.host}:${server.ssh.port ?? 22}`
       : undefined,
+    sshJumpHost: server.ssh?.jumpHost,
     dockerEnabled: docker.mode !== 'none',
     dockerMode: docker.mode,
   };

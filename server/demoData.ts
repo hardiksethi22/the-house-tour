@@ -2,17 +2,22 @@ import path from 'node:path';
 import { buildAutoDiscoveredApps } from '../shared/autoApps.js';
 import { buildDemoTailmeshSnapshot } from './collectors/tailmesh/demo.js';
 import type {
+  AdGuardStatsSnapshot,
   AppHealthStatus,
   AppInsight,
   ContainerInfo,
+  DiagnosticCategory,
+  DiagnosticsReport,
   DiskMountHealth,
   FileEntry,
   FileListResponse,
   FileReadResponse,
   HomelabConfig,
+  HostServiceCheck,
   HostTelemetry,
   OverviewPayload,
   ServerConfig,
+  SyncthingStatsSnapshot,
   TailscaleLivePeer,
 } from '../shared/types.js';
 
@@ -236,10 +241,20 @@ function buildDemoInsight(appId: string, now: string, config: HomelabConfig): Ap
       metrics: [{ label: 'Streams', value: String(totalContainers) }],
     },
     syncthing: {
-      summary: '3 peers connected · 100% synced',
+      summary: '3/3 peers connected · 100% synced',
       metrics: [
-        { label: 'Peers', value: '3' },
-        { label: 'Sync', value: '100%' },
+        { label: 'Peers', value: '3/3' },
+        { label: 'Synced', value: '100%' },
+        { label: 'Folders', value: '2' },
+      ],
+    },
+    adguardhome: {
+      summary: '148,920 queries · 21.4% blocked · 11.8ms',
+      metrics: [
+        { label: 'Queries', value: '148,920' },
+        { label: 'Blocked', value: '21.4%' },
+        { label: 'Latency', value: '11.8ms' },
+        { label: 'Ratelimit', value: '0/s' },
       ],
     },
     nextcloud: {
@@ -317,20 +332,123 @@ export function buildDemoOverview(config: HomelabConfig): OverviewPayload {
       });
     });
 
-    const isMobile = server.metricsMode === 'ssh-termux';
-    const baseCpu = isMobile ? 14 : idx === 1 ? 18 : 9;
+    const isMobile =
+      server.platform === 'android' ||
+      server.platform === 'edge-android' ||
+      server.metricsMode === 'ssh-termux';
+    const isHome = !isMobile && idx === 1;
+    const baseCpu = isMobile ? 14 : isHome ? 18 : 9;
     const totalMem = server.specs.memoryGb || 8;
     const baseMem = Math.max(1.2, Number((totalMem * (idx === 0 ? 0.32 : 0.38)).toFixed(1)));
     const memUsed = Number(Math.min(totalMem - 0.3, jitter(baseMem, 0.35, idx)).toFixed(2));
     const disks = buildDemoDisks(server, config, idx);
     const primaryDisk = disks[0];
-    const demoUptimes = ['up 1w 23h 45m', 'up 1w 4d 4h', 'up 8h 46m'];
+    const demoUptimes = ['up 1w 23h 45m', 'up 1w 4d 4h', 'up 12d 14h'];
+
+    const jumpSource = server.ssh?.jumpHost;
+    const connectionPath =
+      server.metricsMode === 'local-linux'
+        ? 'local'
+        : jumpSource
+          ? `jump:${jumpSource}`
+          : 'direct';
+
+    const healthChecks: HostServiceCheck[] = isMobile
+      ? [
+          {
+            id: 'nord-status',
+            name: 'Edge Archive Watchdog (:8099)',
+            status: 'healthy',
+            summary: '142 staged files · 486.4 MB',
+            detail: 'Next cleanup: 3h 40m (oldest expires in 2d)',
+            checkedAt: now,
+          },
+          {
+            id: 'syncthing-edge',
+            name: 'Syncthing Sync Engine',
+            status: 'healthy',
+            summary: 'REST health OK · :22000/:8384 active',
+            checkedAt: now,
+          },
+          {
+            id: 'beszel-agent',
+            name: 'Beszel Agent (:45876)',
+            status: 'healthy',
+            summary: 'Agent process running',
+            checkedAt: now,
+          },
+          {
+            id: 'tailscale-edge',
+            name: 'Tailscale Edge Mesh',
+            status: 'healthy',
+            summary: `Connected (${server.tailscaleIp})`,
+            checkedAt: now,
+          },
+          {
+            id: 'root-wakelock',
+            name: 'Root & Wake-Lock Guard',
+            status: 'healthy',
+            summary: 'Magisk root active · wake-lock held',
+            detail: 'Boot scripts: 90-beszel-agent.sh 95-tailscale-watchdog.sh',
+            checkedAt: now,
+          },
+        ]
+      : isHome
+        ? [
+            {
+              id: 'home-healthcheck',
+              name: 'Systemd Healthcheck Timer',
+              status: 'healthy',
+              summary: 'home-healthcheck.timer active · last run OK',
+              detail: 'Last run: 4m ago',
+              checkedAt: now,
+            },
+            {
+              id: 'tailscale-corpdns',
+              name: 'Tailscale MagicDNS Loop Guard',
+              status: 'healthy',
+              summary: 'CorpDNS: false (DNS loop safe)',
+              checkedAt: now,
+            },
+            {
+              id: 'adguard-dns',
+              name: 'AdGuard DNS & WebUI',
+              status: 'healthy',
+              summary: 'DNS :53 listening · UI :8083 up',
+              checkedAt: now,
+            },
+            {
+              id: 'storage-smart',
+              name: 'Storage & SMART Health',
+              status: 'healthy',
+              summary: `/ at ${primaryDisk?.usedPercent ?? 34}% (PASSED)`,
+              checkedAt: now,
+            },
+          ]
+        : [
+            {
+              id: 'docker-daemon',
+              name: 'Docker Engine',
+              status: 'healthy',
+              summary: `${templates.length}/${templates.length} running`,
+              checkedAt: now,
+            },
+            {
+              id: 'tailscale-corpdns',
+              name: 'Tailscale MagicDNS Loop Guard',
+              status: 'healthy',
+              summary: 'CorpDNS: false (cloud relay clean)',
+              checkedAt: now,
+            },
+          ];
 
     hosts[server.id] = {
       serverId: server.id,
       online: true,
       source: 'demo',
       lastUpdated: now,
+      lastSeen: now,
+      connectionPath,
       uptime: demoUptimes[idx % demoUptimes.length],
       loadAvg: [jitter(0.32, 0.12, idx), 0.28, 0.24],
       cpuPercent: jitter(baseCpu, 4.5, idx),
@@ -343,10 +461,37 @@ export function buildDemoOverview(config: HomelabConfig): OverviewPayload {
       diskPercent: primaryDisk?.usedPercent,
       disks,
       ...(isMobile
-        ? { batteryPercent: 86, batteryStatus: 'CHARGING', temperatureC: 33.4 }
+        ? {
+            batteryPercent: 69,
+            batteryStatus: 'Not charging',
+            temperatureC: 29.3,
+            android: {
+              batteryVoltageMv: 3923,
+              batteryCurrentMa: 0,
+              batteryTempC: 29.3,
+              batteryHealth: 'Good',
+              rootGranted: true,
+              wakeLockActive: true,
+              tailscaleState: `Connected (${server.tailscaleIp})`,
+              syncthingRunning: true,
+              syncthingApiReachable: true,
+              beszelAgentRunning: true,
+              storage: {
+                stagedFilesCount: 142,
+                stagedSizeMb: 486.4,
+                oldestFile: 'IMG_20261119_084210.jpg',
+                oldestAgeDays: 28,
+                daysUntilCleanup: 2,
+                nextCleanupIn: '3h 40m',
+                cleanupStatus: 'OK',
+                healthUrlReachable: true,
+              },
+            },
+          }
         : idx === 1
           ? { batteryPercent: 100, batteryStatus: 'Full', temperatureC: 46.2 }
           : { temperatureC: 39.8 }),
+      healthChecks,
       containersRunning: templates.length,
       containersTotal: templates.length,
     };
@@ -411,6 +556,22 @@ export function buildDemoOverview(config: HomelabConfig): OverviewPayload {
     rxBytes: p.rxBytes,
   }));
 
+  const demoAdguard = buildDemoAdGuardSnapshot(config, now);
+  const demoSyncthing = buildDemoSyncthingSnapshot(config, now);
+  if (demoAdguard && appInsights[demoAdguard.appId]) {
+    appInsights[demoAdguard.appId] = {
+      appId: demoAdguard.appId,
+      status: 'ok',
+      summary: demoAdguard.summary,
+      metrics: [
+        { label: 'Queries', value: (demoAdguard.totalQueries ?? 0).toLocaleString() },
+        { label: 'Blocked', value: `${demoAdguard.blockedPercent ?? 0}%` },
+        { label: 'Latency', value: `${demoAdguard.avgProcessingMs ?? 0}ms` },
+      ],
+      updatedAt: now,
+    };
+  }
+
   return {
     mode: 'demo',
     timestamp: now,
@@ -419,7 +580,288 @@ export function buildDemoOverview(config: HomelabConfig): OverviewPayload {
     discoveredApps,
     appHealth,
     appInsights,
+    adguard: demoAdguard,
+    syncthing: demoSyncthing,
     tailscalePeers,
+  };
+}
+
+export function buildDemoAdGuardSnapshot(
+  config: HomelabConfig,
+  now = new Date().toISOString(),
+): AdGuardStatsSnapshot {
+  const homeSrv = config.servers[1] || config.servers[0];
+  const matchedApp = config.apps.find(
+    (a) => a.insightConfig?.type === 'adguard' || /adguard/i.test(`${a.id} ${a.name}`),
+  );
+  return {
+    appId: matchedApp?.id || `auto-${homeSrv?.id || 'home-node'}-adguardhome`,
+    serverId: matchedApp?.serverId || homeSrv?.id || 'home-node',
+    url: matchedApp?.url || `http://${homeSrv?.tailscaleIp || '100.64.0.20'}:8083`,
+    status: 'ok',
+    summary: '148,920 queries · 21.4% blocked · 11.8ms avg',
+    protectionEnabled: true,
+    running: true,
+    version: 'v0.107.56',
+    dnsPort: 53,
+    ratelimit: 0,
+    totalQueries: 148920,
+    blockedFiltering: 31868,
+    blockedPercent: 21.4,
+    replacedSafebrowsing: 14,
+    replacedParental: 0,
+    avgProcessingMs: 11.8,
+    topQueriedDomains: [
+      { name: 'api.github.com', count: 14210 },
+      { name: 'registry-1.docker.io', count: 9840 },
+      { name: 'immich.internal', count: 6510 },
+      { name: 'connectivitycheck.gstatic.com', count: 5280 },
+      { name: 'time.apple.com', count: 4120 },
+    ],
+    topBlockedDomains: [
+      { name: 'doubleclick.net', count: 8420 },
+      { name: 'app-measurement.com', count: 6190 },
+      { name: 'graph.instagram.com', count: 4310 },
+      { name: 'metrics.icloud.com', count: 3880 },
+      { name: 'pagead2.googlesyndication.com', count: 2940 },
+    ],
+    topClients: [
+      { name: homeSrv?.tailscaleIp || '100.64.0.20', count: 48200 },
+      { name: config.servers[0]?.tailscaleIp || '100.64.0.10', count: 39150 },
+      { name: config.servers[2]?.tailscaleIp || '100.64.0.30', count: 28410 },
+      { name: '192.168.1.1', count: 19320 },
+    ],
+    upstreamServers: ['https://dns.quad9.net/dns-query', 'https://cloudflare-dns.com/dns-query'],
+    dnsQueriesSeries: [4200, 4650, 5100, 4800, 5400, 6100, 5900, 6400, 6800, 7200, 6900, 7450],
+    blockedSeries: [890, 940, 1120, 1010, 1180, 1340, 1290, 1410, 1480, 1520, 1470, 1590],
+    updatedAt: now,
+  };
+}
+
+export function buildDemoSyncthingSnapshot(
+  config: HomelabConfig,
+  now = new Date().toISOString(),
+): SyncthingStatsSnapshot {
+  const cloudSrv = config.servers[0];
+  const homeSrv = config.servers[1];
+  const edgeSrv = config.servers.find(
+    (s) => s.platform === 'android' || s.platform === 'edge-android' || s.metricsMode === 'ssh-termux',
+  );
+  const matchedApp = config.apps.find(
+    (a) => a.insightConfig?.type === 'syncthing' || /syncthing/i.test(`${a.id} ${a.name}`),
+  );
+  return {
+    appId: matchedApp?.id || 'syncthing',
+    serverId: matchedApp?.serverId || cloudSrv?.id || 'cloud-node',
+    nodeName: cloudSrv?.name || 'Cloud Server',
+    url: matchedApp?.url || `http://${cloudSrv?.tailscaleIp || '100.64.0.10'}:8384`,
+    status: 'ok',
+    summary: '3/3 peers connected · 100% synced',
+    myId: 'DEMO123-SYNCTHING-CLOUD-NODE',
+    version: 'v1.29.2',
+    uptimeSec: 1249200,
+    connectedDevices: 2,
+    totalDevices: 2,
+    overallCompletionPercent: 100,
+    outOfSyncItems: 0,
+    folders: [
+      {
+        id: 'nord-camera-roll',
+        label: 'Camera Roll (Edge)',
+        state: 'idle',
+        completionPercent: 100,
+        needItems: 0,
+        needBytes: 0,
+        globalFiles: 4218,
+        localFiles: 4218,
+        path: '/mnt/shared-storage/mobile-staging',
+      },
+      {
+        id: 'immich-ingest',
+        label: 'Immich External Import',
+        state: 'idle',
+        completionPercent: 100,
+        needItems: 0,
+        needBytes: 0,
+        globalFiles: 14820,
+        localFiles: 14820,
+        path: '/mnt/shared-storage/immich-library',
+      },
+    ],
+    devices: [
+      {
+        deviceId: 'NORD-EDGE-01',
+        name: edgeSrv?.name || 'Edge Phone',
+        connected: true,
+        address: `${edgeSrv?.tailscaleIp || '100.64.0.30'}:22000`,
+        clientVersion: 'v1.29.2',
+      },
+      {
+        deviceId: 'HOME-NAS-01',
+        name: homeSrv?.name || 'Home Server',
+        connected: true,
+        address: `${homeSrv?.tailscaleIp || '100.64.0.20'}:22000`,
+        clientVersion: 'v1.29.2',
+      },
+    ],
+    edgeSyncRunning: true,
+    edgeSyncTarget: edgeSrv?.name || 'Edge Phone',
+    updatedAt: now,
+  };
+}
+
+export function buildDemoDiagnosticsReport(
+  config: HomelabConfig,
+  opt?: { category?: DiagnosticCategory; serverId?: string },
+): DiagnosticsReport {
+  const now = new Date().toISOString();
+  const cloud = config.servers[0];
+  const home = config.servers[1] || cloud;
+  const edge =
+    config.servers.find(
+      (s) => s.platform === 'android' || s.platform === 'edge-android' || s.metricsMode === 'ssh-termux',
+    ) || config.servers[2];
+
+  const allChecks: DiagnosticsReport['checks'] = [
+    {
+      id: `dns-corpdns:${home.id}`,
+      category: 'dns-tailscale',
+      serverId: home.id,
+      title: `${home.name}: Tailscale CorpDNS Flag`,
+      status: 'pass',
+      summary: 'CorpDNS: false (DNS loop safe)',
+      command: 'tailscale debug prefs | grep CorpDNS',
+      output: '"CorpDNS": false',
+      latencyMs: 38,
+      checkedAt: now,
+    },
+    {
+      id: 'dns-resolve:magicdns',
+      category: 'dns-tailscale',
+      serverId: home.id,
+      title: 'Tailscale MagicDNS (100.100.100.100)',
+      status: 'pass',
+      summary: 'Resolved via 100.100.100.100 in 4ms',
+      latencyMs: 4,
+      checkedAt: now,
+    },
+    {
+      id: 'dns-resolve:adguard-dns',
+      category: 'dns-tailscale',
+      serverId: home.id,
+      title: `AdGuard Home DNS (${home.tailscaleIp}:53)`,
+      status: 'pass',
+      summary: `Resolved via ${home.tailscaleIp} in 11ms`,
+      latencyMs: 11,
+      checkedAt: now,
+    },
+    {
+      id: 'dns-resolve:public-failover',
+      category: 'dns-tailscale',
+      title: 'Public Failover DNS (94.140.14.14)',
+      status: 'pass',
+      summary: 'Resolved via 94.140.14.14 in 18ms',
+      latencyMs: 18,
+      checkedAt: now,
+    },
+    {
+      id: `adguard-ratelimit:${home.id}`,
+      category: 'dns-tailscale',
+      serverId: home.id,
+      title: 'AdGuard Home Rate Limit & Protection',
+      status: 'pass',
+      summary: 'ratelimit: 0 (Docker NAT safe) · Protection active',
+      checkedAt: now,
+    },
+    {
+      id: `docker-oom:${cloud.id}`,
+      category: 'docker-network',
+      serverId: cloud.id,
+      title: `${cloud.name}: OOMKilled & Restart Loops`,
+      status: 'pass',
+      summary: '9 containers inspected · 0 OOMKilled · 0 restart loops',
+      latencyMs: 42,
+      checkedAt: now,
+    },
+    {
+      id: `disk-pressure:${home.id}`,
+      category: 'docker-network',
+      serverId: home.id,
+      title: `${home.name}: Disk Pressure (>85% Guard)`,
+      status: 'pass',
+      summary: 'All mounts healthy · peak / at 34%',
+      checkedAt: now,
+    },
+    {
+      id: `port-conflicts:${home.id}`,
+      category: 'docker-network',
+      serverId: home.id,
+      title: `${home.name}: Published Port Conflicts`,
+      status: 'pass',
+      summary: 'No conflicting published container ports',
+      checkedAt: now,
+    },
+    {
+      id: `syncthing-sync:${cloud.id}`,
+      category: 'syncthing-edge',
+      serverId: cloud.id,
+      title: 'Syncthing Completion & Peer Sync',
+      status: 'pass',
+      summary: '2/2 peers connected · 100% synced (0 pending)',
+      checkedAt: now,
+    },
+    ...(edge
+      ? [
+          {
+            id: `edge-thermal:${edge.id}`,
+            category: 'syncthing-edge' as const,
+            serverId: edge.id,
+            title: `${edge.name}: Battery & Thermal Guard`,
+            status: 'pass' as const,
+            summary: '69% (Not charging) · 29.3°C · 3923mV',
+            checkedAt: now,
+          },
+          {
+            id: `edge-archive:${edge.id}`,
+            category: 'syncthing-edge' as const,
+            serverId: edge.id,
+            title: `${edge.name}: Edge Storage & 30d Archive`,
+            status: 'pass' as const,
+            summary: '142 staged (486.4 MB) · /data 45% used · cleanup in 2d',
+            checkedAt: now,
+          },
+        ]
+      : []),
+    {
+      id: `host-hc:${home.id}:home-healthcheck`,
+      category: 'host-health',
+      serverId: home.id,
+      title: `${home.name}: Systemd Healthcheck Timer`,
+      status: 'pass',
+      summary: 'home-healthcheck.timer active · last run OK',
+      checkedAt: now,
+    },
+  ];
+
+  const checks = allChecks.filter(
+    (c) =>
+      (!opt?.category || c.category === opt.category) &&
+      (!opt?.serverId || !c.serverId || c.serverId === opt.serverId),
+  );
+
+  return {
+    runId: `diag-demo-${Date.now()}`,
+    mode: 'demo',
+    readOnly: false,
+    startedAt: now,
+    finishedAt: now,
+    counts: {
+      pass: checks.filter((c) => c.status === 'pass').length,
+      warn: checks.filter((c) => c.status === 'warn').length,
+      fail: checks.filter((c) => c.status === 'fail').length,
+      skipped: checks.filter((c) => c.status === 'skipped').length,
+    },
+    checks,
   };
 }
 

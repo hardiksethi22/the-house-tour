@@ -15,6 +15,7 @@ import { FindingIdSchema, IpAddressSchema, NodeIdSchema, PortSchema, TargetHostS
 const ACCENT_ENUM = z.enum(['sky', 'peach', 'mint', 'lavender', 'rose', 'amber']);
 const MASCOT_ENUM = z.enum(['cloud-chan', 'home-kun', 'pocket-bot']);
 const CATEGORY_ENUM = z.enum(['media', 'photos', 'observability', 'productivity', 'network']);
+const PLATFORM_ENUM = z.enum(['linux', 'android', 'edge-android']);
 const METRICS_MODE_ENUM = z.enum(['ssh-linux', 'ssh-termux', 'local-linux']);
 const DOCKER_MODE_ENUM = z.enum(['socket', 'tcp', 'ssh', 'none']);
 const BACKDROP_ENUM = z.enum([
@@ -61,6 +62,7 @@ const SshSchema = z.object({
   username: z.string().min(1),
   privateKeyPath: z.string().optional(),
   sshAlias: z.string().optional(),
+  jumpHost: z.string().min(1).optional(),
   enabled: z.boolean().optional(),
 });
 
@@ -73,6 +75,7 @@ const ServerOrNodeSchema = z
     mascot: MASCOT_ENUM.optional(),
     icon: z.string().optional(),
     accent: ACCENT_ENUM.optional(),
+    platform: PLATFORM_ENUM.optional(),
     os: z.string().optional(),
     arch: z.string().optional(),
     tailscaleIp: z.string().min(1).optional(),
@@ -81,6 +84,7 @@ const ServerOrNodeSchema = z
     sshUser: z.string().optional(),
     sshPort: z.coerce.number().int().min(1).max(65535).optional(),
     sshPrivateKeyPath: z.string().optional(),
+    jumpHost: z.string().min(1).optional(),
     dockerEndpoint: z.string().optional(),
     mounts: z.array(z.string().min(1)).optional(),
     specs: z
@@ -125,6 +129,7 @@ const InsightTypeEnum = z.enum([
   'vaultwarden',
   'n8n',
   'syncthing',
+  'adguard',
   'dozzle',
 ]);
 
@@ -277,6 +282,8 @@ const RawConfigSchema = z
         portainerUrl: z.string().optional(),
         wudUrl: z.string().optional(),
         ntfyUrl: z.string().optional(),
+        adguardUrl: z.string().optional(),
+        syncthingUrl: z.string().optional(),
       })
       .optional(),
     servers: z.array(ServerOrNodeSchema).optional(),
@@ -374,14 +381,20 @@ export function validateAndNormalizeConfig(
 
   const servers: ServerConfig[] = rawNodes.map((n, idx) => {
     const tailscaleIp = n.tailscaleIp || n.host!;
+    const jumpHost = n.ssh?.jumpHost || n.jumpHost;
     const ssh = n.ssh
-      ? n.ssh
+      ? {
+          ...n.ssh,
+          port: n.ssh.port ?? n.sshPort,
+          ...(jumpHost ? { jumpHost } : {}),
+        }
       : n.sshUser
         ? {
             host: tailscaleIp,
             port: n.sshPort ?? 22,
             username: n.sshUser,
             privateKeyPath: n.sshPrivateKeyPath,
+            ...(jumpHost ? { jumpHost } : {}),
             enabled: true,
           }
         : undefined;
@@ -391,6 +404,16 @@ export function validateAndNormalizeConfig(
       : n.dockerEndpoint
         ? parseDockerEndpoint(n.dockerEndpoint)
         : { mode: 'none' };
+
+    const inferredPlatform =
+      n.platform || (n.metricsMode === 'ssh-termux' ? 'edge-android' : 'linux');
+    const inferredMetricsMode =
+      n.metricsMode ||
+      (inferredPlatform === 'android' || inferredPlatform === 'edge-android'
+        ? 'ssh-termux'
+        : ssh
+          ? 'ssh-linux'
+          : 'local-linux');
 
     const externalLinks = n.externalLinks
       ? {
@@ -409,6 +432,7 @@ export function validateAndNormalizeConfig(
       role: n.role || 'Homelab Node',
       mascot: n.mascot || mascotCycle[idx % mascotCycle.length],
       accent: n.accent || accCycle[idx % accCycle.length],
+      platform: inferredPlatform,
       os: n.os || 'Linux',
       arch: n.arch || 'x86_64',
       tailscaleIp,
@@ -416,7 +440,7 @@ export function validateAndNormalizeConfig(
       specs: n.specs || { cores: 2, cpuModel: 'Unknown CPU', memoryGb: 4 },
       docker,
       ssh,
-      metricsMode: n.metricsMode || (ssh ? 'ssh-linux' : 'local-linux'),
+      metricsMode: inferredMetricsMode,
       mounts: n.mounts,
       externalLinks,
     };

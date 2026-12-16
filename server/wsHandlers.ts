@@ -137,10 +137,14 @@ async function handleSshConnection(
     };
     resetIdleTimer();
 
+    const routeNote =
+      session.connectionPath && session.connectionPath !== 'direct'
+        ? ` (${session.connectionPath.replace(/^jump:/, 'via ')})`
+        : '';
     sendJson(ws, {
       type: 'status',
       status: 'connected',
-      message: `Connected to ${server.ssh?.username}@${server.ssh?.host}`,
+      message: `Connected to ${server.ssh?.username}@${session.resolvedHost || server.ssh?.host}${routeNote}`,
     });
 
     session.stream.on('data', (chunk: Buffer) => {

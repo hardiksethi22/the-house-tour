@@ -36,8 +36,11 @@ export interface ServerSshConfig {
   username: string;
   privateKeyPath?: string;
   sshAlias?: string;
+  jumpHost?: string;
   enabled?: boolean;
 }
+
+export type ServerPlatform = 'linux' | 'android' | 'edge-android';
 
 export interface ServerConfig {
   id: string;
@@ -46,6 +49,7 @@ export interface ServerConfig {
   role: string;
   mascot: MascotKind;
   accent: AccentTone;
+  platform?: ServerPlatform;
   os: string;
   arch: string;
   tailscaleIp: string;
@@ -107,6 +111,7 @@ export interface AppConfig {
       | 'vaultwarden'
       | 'n8n'
       | 'syncthing'
+      | 'adguard'
       | 'dozzle';
     apiKeyEnv?: string;
     apiKey?: string;
@@ -197,6 +202,8 @@ export interface IntegrationsConfig {
   portainerUrl?: string;
   wudUrl?: string;
   ntfyUrl?: string;
+  adguardUrl?: string;
+  syncthingUrl?: string;
 }
 
 export interface HomelabConfig {
@@ -216,6 +223,7 @@ export interface SanitizedServerConfig extends Omit<ServerConfig, 'ssh' | 'docke
   sshEnabled: boolean;
   sshUsername?: string;
   sshTarget?: string;
+  sshJumpHost?: string;
   dockerEnabled: boolean;
   dockerMode: ServerDockerConfig['mode'];
 }
@@ -294,6 +302,41 @@ export interface ContainerInfo {
   memoryLimitMb: number | null;
 }
 
+export interface HostServiceCheck {
+  id: string;
+  name: string;
+  status: 'healthy' | 'degraded' | 'offline' | 'unknown';
+  summary: string;
+  detail?: string;
+  latencyMs?: number;
+  checkedAt?: string;
+}
+
+export interface EdgeStorageStats {
+  stagedFilesCount?: number;
+  stagedSizeMb?: number;
+  oldestFile?: string;
+  oldestAgeDays?: number;
+  daysUntilCleanup?: number;
+  nextCleanupIn?: string;
+  cleanupStatus?: string;
+  healthUrlReachable?: boolean;
+}
+
+export interface EdgeAndroidTelemetry {
+  batteryVoltageMv?: number;
+  batteryCurrentMa?: number;
+  batteryTempC?: number;
+  batteryHealth?: string;
+  rootGranted?: boolean;
+  wakeLockActive?: boolean;
+  tailscaleState?: string;
+  syncthingRunning?: boolean;
+  syncthingApiReachable?: boolean;
+  beszelAgentRunning?: boolean;
+  storage?: EdgeStorageStats;
+}
+
 export interface HostTelemetry {
   serverId: string;
   online: boolean;
@@ -301,6 +344,8 @@ export interface HostTelemetry {
   tailnetEndpoint?: string;
   source: 'live' | 'demo' | 'fallback';
   lastUpdated: string;
+  lastSeen?: string;
+  connectionPath?: string;
   error?: string;
   uptime: string;
   loadAvg?: [number, number, number];
@@ -317,6 +362,8 @@ export interface HostTelemetry {
   batteryPercent?: number;
   batteryStatus?: string;
   temperatureC?: number;
+  android?: EdgeAndroidTelemetry;
+  healthChecks?: HostServiceCheck[];
   containersRunning: number;
   containersTotal: number;
 }
@@ -373,6 +420,114 @@ export interface FileReadResponse {
   source: FileTransportSource;
 }
 
+export interface AdGuardTopItem {
+  name: string;
+  count: number;
+}
+
+export interface AdGuardStatsSnapshot {
+  appId: string;
+  serverId: string;
+  url: string;
+  status: 'ok' | 'degraded' | 'auth-needed' | 'offline';
+  summary: string;
+  protectionEnabled?: boolean;
+  running?: boolean;
+  version?: string;
+  dnsPort?: number;
+  ratelimit?: number;
+  ratelimitWarning?: string;
+  totalQueries?: number;
+  blockedFiltering?: number;
+  blockedPercent?: number;
+  replacedSafebrowsing?: number;
+  replacedParental?: number;
+  avgProcessingMs?: number;
+  topQueriedDomains?: AdGuardTopItem[];
+  topBlockedDomains?: AdGuardTopItem[];
+  topClients?: AdGuardTopItem[];
+  upstreamServers?: string[];
+  dnsQueriesSeries?: number[];
+  blockedSeries?: number[];
+  updatedAt: string;
+}
+
+export interface SyncthingFolderStatus {
+  id: string;
+  label: string;
+  state: string;
+  completionPercent: number;
+  needItems?: number;
+  needBytes?: number;
+  globalFiles?: number;
+  localFiles?: number;
+  path?: string;
+}
+
+export interface SyncthingDeviceStatus {
+  deviceId: string;
+  name: string;
+  connected: boolean;
+  address?: string;
+  paused?: boolean;
+  clientVersion?: string;
+}
+
+export interface SyncthingStatsSnapshot {
+  appId?: string;
+  serverId: string;
+  nodeName: string;
+  url?: string;
+  status: 'ok' | 'degraded' | 'auth-needed' | 'offline';
+  summary: string;
+  myId?: string;
+  version?: string;
+  uptimeSec?: number;
+  connectedDevices: number;
+  totalDevices: number;
+  overallCompletionPercent?: number;
+  outOfSyncItems: number;
+  folders: SyncthingFolderStatus[];
+  devices: SyncthingDeviceStatus[];
+  edgeSyncRunning?: boolean;
+  edgeSyncTarget?: string;
+  updatedAt: string;
+}
+
+export type DiagnosticCategory = 'dns-tailscale' | 'docker-network' | 'syncthing-edge' | 'host-health';
+export type DiagnosticStatus = 'pass' | 'warn' | 'fail' | 'skipped';
+
+export interface DiagnosticCheckResult {
+  id: string;
+  category: DiagnosticCategory;
+  serverId?: string;
+  serviceId?: string;
+  title: string;
+  status: DiagnosticStatus;
+  summary: string;
+  detail?: string;
+  command?: string;
+  output?: string;
+  remediation?: string;
+  latencyMs?: number;
+  checkedAt: string;
+}
+
+export interface DiagnosticsReport {
+  runId: string;
+  mode: 'live' | 'demo';
+  readOnly: boolean;
+  startedAt: string;
+  finishedAt: string;
+  counts: {
+    pass: number;
+    warn: number;
+    fail: number;
+    skipped: number;
+  };
+  checks: DiagnosticCheckResult[];
+}
+
 export interface OverviewPayload {
   mode: 'live' | 'demo' | 'hybrid';
   timestamp: string;
@@ -381,5 +536,7 @@ export interface OverviewPayload {
   discoveredApps?: AppConfig[];
   appHealth: Record<string, AppHealthStatus>;
   appInsights: Record<string, AppInsight>;
+  adguard?: AdGuardStatsSnapshot;
+  syncthing?: SyncthingStatsSnapshot;
   tailscalePeers: TailscaleLivePeer[];
 }

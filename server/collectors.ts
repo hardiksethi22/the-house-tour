@@ -3,25 +3,40 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import Docker from 'dockerode';
 import type {
+  AdGuardStatsSnapshot,
   AppConfig,
   AppHealthStatus,
   AppInsight,
   ContainerInfo,
   DiskMountHealth,
+  EdgeAndroidTelemetry,
+  EdgeStorageStats,
   HomelabConfig,
+  HostServiceCheck,
   HostTelemetry,
   OverviewPayload,
   ServerConfig,
   ServiceHealthState,
+  SyncthingStatsSnapshot,
   TailscaleLivePeer,
 } from '../shared/types.js';
 import { buildAutoDiscoveredApps, findContainerForApp } from '../shared/autoApps.js';
-import { collectAllAppInsights } from './appInsights.js';
+import {
+  collectAdGuardSnapshot,
+  collectAllAppInsights,
+  collectSyncthingSnapshot,
+} from './appInsights.js';
 import { buildDemoOverview } from './demoData.js';
 import { probeHttpEndpoint } from './httpProbe.js';
 import { enrichContainersWithUpdates } from './imageUpdates.js';
 import { getSecretValue } from './secrets.js';
-import { closeAllPooledSshClients, execSshCommand, execSshRaw } from './sshClient.js';
+import {
+  closeAllPooledSshClients,
+  execSshCommand,
+  execSshRaw,
+  getServerSshConnectionInfo,
+  setSshClusterServers,
+} from './sshClient.js';
 import { applyRecentTailmeshProbeToPeers } from './collectors/tailmesh/pingState.js';
 import { hydrateHostsViaBeszel } from './beszelMetrics.js';
 
@@ -37,6 +52,7 @@ const prevCpuByServer = new Map<string, CpuSample>();
 
 const SMART_CACHE_TTL_MS = 10 * 60 * 1000;
 const DISK_PROBE_CACHE_TTL_MS = 60 * 1000;
+const HEALTH_PROBE_CACHE_TTL_MS = 45 * 1000;
 const DOCKER_STATS_CACHE_TTL_MS = 60 * 1000;
 const SSH_DOCKER_CACHE_TTL_MS = 90 * 1000;
 const SSH_DOCKER_STATS_FALLBACK_TTL_MS = 120 * 1000;
@@ -55,6 +71,11 @@ interface CachedDockerStats {
 
 const smartCache = new Map<string, { raw: string; fetchedAt: number }>();
 const diskCache = new Map<string, { raw: string; fetchedAt: number }>();
+const hostHealthCache = new Map<
+  string,
+  { healthChecks: HostServiceCheck[]; android?: EdgeAndroidTelemetry; fetchedAt: number }
+>();
+const lastSeenByServer = new Map<string, string>();
 const prevContainerCpuSamples = new Map<string, { totalUsage: number; systemCpuUsage: number }>();
 const containerEnvPortCache = new Map<string, number | null>();
 const dockerStatsCache = new Map<string, CachedDockerStats>();
@@ -70,6 +91,8 @@ export function invalidateTailscaleOverviewCache(): void {
 let appProbeCache: {
   appHealth: Record<string, AppHealthStatus>;
   appInsights: OverviewPayload['appInsights'];
+  adguard?: AdGuardStatsSnapshot;
+  syncthing?: SyncthingStatsSnapshot;
   discoveredApps: AppConfig[];
   discoveredSig: string;
   fetchedAt: number;
@@ -103,15 +126,46 @@ const TERMUX_FAST_PROBE_SCRIPT = [
   'echo "__STAT__"; head -n 1 /proc/stat 2>/dev/null || (if command -v su >/dev/null; then if command -v timeout >/dev/null; then timeout 2 su -c "head -n 1 /proc/stat" </dev/null 2>/dev/null; else su -c "head -n 1 /proc/stat" </dev/null 2>/dev/null; fi; else false; fi) || (top -n 1 -b 2>/dev/null | grep -m1 "%cpu") || true',
   'echo "__MEM__"; cat /proc/meminfo 2>/dev/null || true',
   'echo "__TEMP__"; cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null || cat /sys/class/thermal/thermal_zone1/temp 2>/dev/null || true',
-  'echo "__BATT__"; termux-battery-status 2>/dev/null || (for b in /sys/class/power_supply/battery /sys/class/power_supply/bms /sys/class/power_supply/BAT*; do if [ -r "$b/capacity" ]; then c=$(cat "$b/capacity" 2>/dev/null); s=$(cat "$b/status" 2>/dev/null); [ -n "$c" ] && printf "{\\"percentage\\":%s,\\"status\\":\\"%s\\"}\\n" "$c" "${s:-UNKNOWN}" && exit 0; fi; done; dumpsys battery 2>/dev/null || (if command -v su >/dev/null; then if command -v timeout >/dev/null; then timeout 2 su -c "dumpsys battery" </dev/null 2>/dev/null; else su -c "dumpsys battery" </dev/null 2>/dev/null; fi; fi)) || true',
+  'echo "__BATT__"; B=$( (command -v timeout >/dev/null && timeout 2 termux-battery-status 2>/dev/null) || termux-battery-status 2>/dev/null || true); if [ -n "$B" ]; then printf "%s\\n" "$B"; elif [ -r /sys/class/power_supply/battery/capacity ]; then P=/sys/class/power_supply/battery; c=$(cat $P/capacity 2>/dev/null); s=$(cat $P/status 2>/dev/null); t=$(cat $P/temp 2>/dev/null); v=$(cat $P/voltage_now 2>/dev/null); i=$(cat $P/current_now 2>/dev/null); h=$(cat $P/health 2>/dev/null); echo "__SYSFS__$c|$s|$t|$v|$i|$h"; elif command -v su >/dev/null; then RUN_SU=\'P=/sys/class/power_supply/battery; [ -r "$P/capacity" ] && echo "__SYSFS__$(cat $P/capacity 2>/dev/null)|$(cat $P/status 2>/dev/null)|$(cat $P/temp 2>/dev/null)|$(cat $P/voltage_now 2>/dev/null)|$(cat $P/current_now 2>/dev/null)|$(cat $P/health 2>/dev/null)"; dumpsys battery 2>/dev/null || true\'; if command -v timeout >/dev/null; then timeout 2 su -c "$RUN_SU" </dev/null 2>/dev/null || true; else su -c "$RUN_SU" </dev/null 2>/dev/null || true; fi; else dumpsys battery 2>/dev/null || true; fi',
 ].join('; ');
 
-export function buildFastProbeScript(metricsMode?: ServerConfig['metricsMode']): string {
-  return metricsMode === 'ssh-termux' ? TERMUX_FAST_PROBE_SCRIPT : LINUX_FAST_PROBE_SCRIPT;
+export function isAndroidServer(server: Pick<ServerConfig, 'platform' | 'metricsMode'>): boolean {
+  return (
+    server.platform === 'android' ||
+    server.platform === 'edge-android' ||
+    server.metricsMode === 'ssh-termux'
+  );
+}
+
+export function buildFastProbeScript(
+  metricsMode?: ServerConfig['metricsMode'],
+  platform?: ServerConfig['platform'],
+): string {
+  if (metricsMode === 'ssh-termux' || platform === 'android' || platform === 'edge-android') {
+    return TERMUX_FAST_PROBE_SCRIPT;
+  }
+  return LINUX_FAST_PROBE_SCRIPT;
 }
 
 const DISK_PROBE_SCRIPT =
-  'df -kP -T -x tmpfs -x devtmpfs -x squashfs -x overlay -x efivarfs 2>/dev/null || df -k /data /storage/emulated /storage/emulated/0 / /hostfs 2>/dev/null || df -k 2>/dev/null || true';
+  'df -kP -T -x tmpfs -x devtmpfs -x squashfs -x overlay -x efivarfs 2>/dev/null || df -k /data /sdcard /storage/emulated/0 / /hostfs 2>/dev/null || df -k 2>/dev/null || true';
+
+const ANDROID_DISK_PROBE_SCRIPT =
+  'df -k /data /sdcard /storage/emulated/0 / 2>/dev/null || df -k 2>/dev/null || true';
+
+const ANDROID_EDGE_HEALTH_PROBE_SCRIPT = [
+  'echo "__NORD_STATUS__"; (python3 -c "import urllib.request; print(urllib.request.urlopen(\'http://127.0.0.1:8099/\', timeout=2).read().decode())" 2>/dev/null || curl -sf --max-time 2 http://127.0.0.1:8099/ 2>/dev/null || wget -qO- -T 2 http://127.0.0.1:8099/ 2>/dev/null || true)',
+  'echo "__NORD_HEALTH__"; (python3 -c "import urllib.request; print(urllib.request.urlopen(\'http://127.0.0.1:8099/health\', timeout=2).status)" 2>/dev/null || curl -s --max-time 2 -o /dev/null -w "%{http_code}" http://127.0.0.1:8099/health 2>/dev/null || echo 0)',
+  'echo "__SYNCTHING_HEALTH__"; (curl -skf --max-time 2 https://127.0.0.1:8384/rest/noauth/health 2>/dev/null || curl -sf --max-time 2 http://127.0.0.1:8384/rest/noauth/health 2>/dev/null || true)',
+  'echo "__EDGE_ROOT__"; RUN_ROOT=\'echo "UID=$(id -u 2>/dev/null)"; echo "WAKELOCK_FILE=$(cat /sys/power/wake_lock 2>/dev/null | tr "\\n" " ")"; echo "WAKELOCK_PROC=$(dumpsys power 2>/dev/null | grep -E "mHoldingWakeLockSuspendBlocker=true|termux.*wakelock" | head -n 2 | tr "\\n" " "; pgrep -af "termux-wake-lock|wake" 2>/dev/null | head -n 2 | tr "\\n" " ")"; echo "SYNCTHING=$(pgrep -af "syncthing" 2>/dev/null | head -n 2)"; echo "BESZEL=$(pgrep -af "beszel-agent" 2>/dev/null | head -n 2)"; echo "TAILSCALE=$(ip -o addr show 2>/dev/null | grep -oE "100\\.[0-9]+\\.[0-9]+\\.[0-9]+" | head -n 1)"; echo "TAILSCALE_PROC=$(pgrep -af "tailscale" 2>/dev/null | head -n 2)"; echo "BOOT_SCRIPTS=$(ls /data/adb/service.d 2>/dev/null | tr "\\n" " ")"\'; if command -v su >/dev/null; then if command -v timeout >/dev/null; then timeout 2 su -c "$RUN_ROOT" </dev/null 2>/dev/null || true; else su -c "$RUN_ROOT" </dev/null 2>/dev/null || true; fi; else sh -c "$RUN_ROOT" 2>/dev/null || true; fi',
+].join('; ');
+
+const LINUX_HOST_HEALTH_PROBE_SCRIPT = [
+  'echo "__HC_SERVICE__"; if systemctl list-unit-files home-healthcheck.timer 2>/dev/null | grep -q home-healthcheck; then echo "TIMER=$(systemctl is-active home-healthcheck.timer 2>/dev/null || echo inactive)"; echo "SVC_ACTIVE=$(systemctl is-active home-healthcheck.service 2>/dev/null || echo inactive)"; echo "SVC_SHOW=$(systemctl show home-healthcheck.service -p Result,ExecMainStatus,ExecMainExitTimestamp --value 2>/dev/null | tr "\\n" "|")"; fi',
+  'echo "__HC_TS__"; tailscale debug prefs 2>/dev/null | grep -m1 "CorpDNS" || true',
+  'echo "__HC_ADGUARD__"; if docker ps --format "{{.Names}}" 2>/dev/null | grep -qi adguard || ss -ltn 2>/dev/null | grep -q ":8083 "; then echo "ADGUARD_HTTP=$(ss -ltn 2>/dev/null | grep -q ":8083 " && echo 1 || echo 0)"; echo "DNS_53=$(ss -lun 2>/dev/null | grep -E "(\\*|0\\.0\\.0\\.0|100\\.[0-9.]+|192\\.168\\.[0-9.]+):53 " >/dev/null && echo 1 || echo 0)"; fi',
+  'echo "__HC_DOCKER__"; docker info --format "{{.ServerVersion}}|{{.ContainersRunning}}|{{.Containers}}" 2>/dev/null || true',
+].join('; ');
 
 const SMART_PROBE_SCRIPT =
   'for d in /dev/sd? /dev/nvme?n?; do [ -e "$d" ] && (sudo -n smartctl -H "$d" 2>/dev/null || smartctl -H "$d" 2>/dev/null || true); done; true';
@@ -177,7 +231,7 @@ function parseDiskHealth(diskRaw: string, smartRaw: string, server?: ServerConfi
 
   const mounts: DiskMountHealth[] = [];
   const seen = new Set<string>();
-  const isTermux = server?.metricsMode === 'ssh-termux';
+  const isTermux = Boolean(server && isAndroidServer(server));
 
   for (const line of diskRaw.split(/\r?\n/)) {
     if (!line.trim() || line.startsWith('Filesystem')) continue;
@@ -224,10 +278,20 @@ function parseDiskHealth(diskRaw: string, smartRaw: string, server?: ServerConfi
     }
 
     const displayMount =
-      isTermux && mountpoint === '/data/user/0' ? '/data' : mountpoint;
+      isTermux && mountpoint === '/data/user/0'
+        ? '/data'
+        : isTermux && (mountpoint === '/storage/emulated/0' || mountpoint === '/storage/self/primary')
+          ? '/sdcard'
+          : mountpoint;
 
     // Android mirrors /data and /storage/emulated with identical blocks; keep primary mount once
-    if (seen.has(displayMount) || (isTermux && mountpoint === '/storage/emulated' && seen.has('/data'))) {
+    if (
+      seen.has(displayMount) ||
+      (isTermux &&
+        (mountpoint === '/storage/emulated' || displayMount === '/sdcard') &&
+        seen.has('/data') &&
+        mounts.some((m) => m.mountpoint === '/data' && Math.round(totalKb / 1024 / 1024) === Math.round(m.totalGb)))
+    ) {
       continue;
     }
     seen.add(displayMount);
@@ -327,35 +391,82 @@ export function parseProbeOutput(
 
   let batteryPercent: number | undefined;
   let batteryStatus: string | undefined;
+  let batteryVoltageMv: number | undefined;
+  let batteryCurrentMa: number | undefined;
+  let batteryHealth: string | undefined;
+  let batteryTempC: number | undefined;
   const battRaw = (sections.BATT || '').trim();
+  const sysfsLine = battRaw
+    .split(/\r?\n/)
+    .find((line) => line.startsWith('__SYSFS__'));
+  if (sysfsLine) {
+    const [capRaw, statusRaw, tempRaw, voltRaw, currRaw, healthRaw] = sysfsLine
+      .slice('__SYSFS__'.length)
+      .split('|');
+    const capNum = Number(capRaw);
+    if (!Number.isNaN(capNum) && capRaw !== '') batteryPercent = capNum;
+    if (statusRaw && statusRaw.trim()) batteryStatus = statusRaw.trim();
+    const rawDeciTemp = Number(tempRaw);
+    if (!Number.isNaN(rawDeciTemp) && rawDeciTemp > 0) {
+      batteryTempC = Number((rawDeciTemp > 1000 ? rawDeciTemp / 1000 : rawDeciTemp / 10).toFixed(1));
+      if (!temperatureC) temperatureC = batteryTempC;
+    }
+    const rawUv = Number(voltRaw);
+    if (!Number.isNaN(rawUv) && rawUv > 0) {
+      batteryVoltageMv = Math.round(rawUv > 20000 ? rawUv / 1000 : rawUv);
+    }
+    const rawUa = Number(currRaw);
+    if (!Number.isNaN(rawUa) && currRaw !== '') {
+      batteryCurrentMa = Math.round(Math.abs(rawUa) > 10000 ? rawUa / 1000 : rawUa);
+    }
+    if (healthRaw && healthRaw.trim()) batteryHealth = healthRaw.trim();
+  }
+
   if (battRaw.startsWith('{')) {
     try {
       const batt = JSON.parse(battRaw) as {
         percentage?: number;
         status?: string;
         temperature?: number;
+        temp?: number;
+        voltageMv?: number;
+        currentMa?: number;
+        health?: string;
       };
       if (typeof batt.percentage === 'number') batteryPercent = batt.percentage;
       if (batt.status) batteryStatus = batt.status;
       if (typeof batt.temperature === 'number' && !temperatureC) {
         temperatureC = Number(batt.temperature.toFixed(1));
+      } else if (typeof batt.temp === 'number' && batt.temp > 0) {
+        batteryTempC = Number((batt.temp > 100 ? batt.temp / 10 : batt.temp).toFixed(1));
+        if (!temperatureC) temperatureC = batteryTempC;
       }
+      if (typeof batt.voltageMv === 'number' && batt.voltageMv > 0) batteryVoltageMv = batt.voltageMv;
+      if (typeof batt.currentMa === 'number') batteryCurrentMa = batt.currentMa;
+      if (batt.health) batteryHealth = batt.health;
     } catch {
       // Ignore partial Termux battery JSON
     }
   } else if (battRaw.includes('level:')) {
     const levelMatch = battRaw.match(/level:\s*(\d+)/i);
-    if (levelMatch) batteryPercent = Number(levelMatch[1]);
+    if (levelMatch && batteryPercent === undefined) batteryPercent = Number(levelMatch[1]);
     const acMatch = battRaw.match(/(AC|USB|Wireless)\s+powered:\s*true/i);
     const statusCodeMatch = battRaw.match(/status:\s*(\d+)/i);
-    if (batteryPercent === 100 && acMatch) batteryStatus = 'Full';
-    else if (acMatch || statusCodeMatch?.[1] === '2') batteryStatus = 'Charging';
-    else if (statusCodeMatch?.[1] === '5') batteryStatus = 'Full';
-    else batteryStatus = 'Discharging';
+    if (!batteryStatus) {
+      if (statusCodeMatch?.[1] === '5' || (batteryPercent === 100 && acMatch)) batteryStatus = 'Full';
+      else if (statusCodeMatch?.[1] === '4') batteryStatus = 'Not charging';
+      else if (statusCodeMatch?.[1] === '2') batteryStatus = 'Charging';
+      else if (statusCodeMatch?.[1] === '3') batteryStatus = 'Discharging';
+      else if (acMatch) batteryStatus = 'Charging';
+      else batteryStatus = 'Discharging';
+    }
     const tempMatch = battRaw.match(/\btemperature:\s*(\d+)/i);
-    if (tempMatch && !temperatureC) {
+    if (tempMatch) {
       const deciC = Number(tempMatch[1]);
-      if (deciC > 50 && deciC < 1000) temperatureC = Number((deciC / 10).toFixed(1));
+      if (deciC > 50 && deciC < 1000) {
+        batteryTempC = batteryTempC ?? Number((deciC / 10).toFixed(1));
+        if (!temperatureC) temperatureC = Number((deciC / 10).toFixed(1));
+      }
     }
   }
 
@@ -365,6 +476,12 @@ export function parseProbeOutput(
     loadAvg ? loadAvg[0] / Math.max(1, server.specs.cores) : 0.1,
     server.metricsMode,
   );
+
+  const hasAndroidBatteryExtra =
+    batteryVoltageMv !== undefined ||
+    batteryCurrentMa !== undefined ||
+    batteryTempC !== undefined ||
+    batteryHealth !== undefined;
 
   return {
     serverId: server.id,
@@ -386,6 +503,16 @@ export function parseProbeOutput(
     batteryPercent,
     batteryStatus,
     temperatureC,
+    ...(hasAndroidBatteryExtra
+      ? {
+          android: {
+            batteryVoltageMv,
+            batteryCurrentMa,
+            batteryTempC,
+            batteryHealth,
+          },
+        }
+      : {}),
     containersRunning: containers.filter((c) => c.state === 'running').length,
     containersTotal: containers.length,
   };
@@ -741,11 +868,264 @@ async function collectContainersViaSshCached(server: ServerConfig, ttlMs = SSH_D
   return fresh;
 }
 
+export function parseAndroidEdgeHealth(raw: string): {
+  healthChecks: HostServiceCheck[];
+  android: EdgeAndroidTelemetry;
+} {
+  const checkedAt = new Date().toISOString();
+  const sections: Record<string, string> = {};
+  let current = '';
+  for (const line of raw.split(/\r?\n/)) {
+    const m = line.match(/^__(NORD_STATUS|NORD_HEALTH|SYNCTHING_HEALTH|EDGE_ROOT)__$/);
+    if (m) {
+      current = m[1];
+      sections[current] = '';
+    } else if (current) {
+      sections[current] = sections[current] ? `${sections[current]}\n${line}` : line;
+    }
+  }
+
+  let storage: EdgeStorageStats | undefined;
+  const nordStatusRaw = (sections.NORD_STATUS || '').trim();
+  const nordHttpCode = Number((sections.NORD_HEALTH || '').trim()) || 0;
+  if (nordStatusRaw.startsWith('{')) {
+    try {
+      const data = JSON.parse(nordStatusRaw) as Record<string, unknown>;
+      const num = (k1: string, k2?: string): number | undefined => {
+        const v = data[k1] ?? (k2 ? data[k2] : undefined);
+        return typeof v === 'number' && !Number.isNaN(v) ? v : undefined;
+      };
+      const str = (k1: string, k2?: string): string | undefined => {
+        const v = data[k1] ?? (k2 ? data[k2] : undefined);
+        return typeof v === 'string' && v.trim() ? v.trim() : undefined;
+      };
+      storage = {
+        stagedFilesCount: num('staged_files_count', 'stagedFilesCount') ?? num('file_count'),
+        stagedSizeMb: num('staged_size_mb', 'stagedSizeMb') ?? num('total_size_mb'),
+        oldestFile: str('oldest_file', 'oldestFile'),
+        oldestAgeDays: num('oldest_age_days', 'oldestAgeDays'),
+        daysUntilCleanup: num('days_until_oldest_file_deleted', 'daysUntilCleanup'),
+        nextCleanupIn: str('next_cleanup_check_in', 'nextCleanupIn'),
+        cleanupStatus: str('status', 'cleanup_status') || (nordHttpCode === 200 ? 'OK' : undefined),
+        healthUrlReachable: nordHttpCode >= 200 && nordHttpCode < 400,
+      };
+    } catch {
+      // Ignore malformed status JSON
+    }
+  }
+
+  const kv: Record<string, string> = {};
+  for (const line of (sections.EDGE_ROOT || '').split(/\r?\n/)) {
+    const eq = line.indexOf('=');
+    if (eq > 0) {
+      kv[line.slice(0, eq).trim()] = line.slice(eq + 1).trim();
+    }
+  }
+
+  const rootGranted = kv.UID === '0' ? true : kv.UID ? false : undefined;
+  const wakeLockFile = (kv.WAKELOCK_FILE || '').trim();
+  const wakeLockProc = (kv.WAKELOCK_PROC || '').trim();
+  const wakeLockActive =
+    rootGranted === undefined && !wakeLockFile && !wakeLockProc
+      ? undefined
+      : Boolean(wakeLockProc || (wakeLockFile && wakeLockFile !== 'none'));
+
+  const syncthingProc = (kv.SYNCTHING || '').trim();
+  const syncthingHealthBody = (sections.SYNCTHING_HEALTH || '').trim();
+  const syncthingApiReachable = syncthingHealthBody.includes('OK') || syncthingHealthBody.startsWith('{');
+  const syncthingRunning = Boolean(syncthingProc || syncthingApiReachable);
+
+  const beszelAgentRunning = kv.BESZEL !== undefined ? Boolean(kv.BESZEL.trim()) : undefined;
+  const tailscaleIp = (kv.TAILSCALE || '').trim();
+  const tailscaleProc = (kv.TAILSCALE_PROC || '').trim();
+  const tailscaleState = tailscaleIp
+    ? `Connected (${tailscaleIp})`
+    : tailscaleProc
+      ? 'Daemon active'
+      : kv.TAILSCALE !== undefined
+        ? 'Offline'
+        : undefined;
+
+  const healthChecks: HostServiceCheck[] = [];
+  if (nordHttpCode > 0 || storage) {
+    const healthy = nordHttpCode >= 200 && nordHttpCode < 400;
+    healthChecks.push({
+      id: 'nord-status',
+      name: 'Edge Archive Watchdog (:8099)',
+      status: healthy ? 'healthy' : 'degraded',
+      summary: healthy
+        ? `${storage?.stagedFilesCount ?? 0} staged files · ${storage?.stagedSizeMb !== undefined ? `${storage.stagedSizeMb} MB` : 'HTTP 200'}`
+        : `HTTP ${nordHttpCode || 'unreachable'}`,
+      detail: storage?.nextCleanupIn ? `Next cleanup: ${storage.nextCleanupIn}` : undefined,
+      checkedAt,
+    });
+  } else {
+    healthChecks.push({
+      id: 'nord-status',
+      name: 'Edge Archive Watchdog (:8099)',
+      status: 'offline',
+      summary: 'Status server not responding on :8099',
+      checkedAt,
+    });
+  }
+
+  healthChecks.push({
+    id: 'syncthing-edge',
+    name: 'Syncthing Sync Engine',
+    status: syncthingApiReachable ? 'healthy' : syncthingRunning ? 'healthy' : 'offline',
+    summary: syncthingApiReachable
+      ? 'REST health OK · :22000/:8384 active'
+      : syncthingRunning
+        ? 'App process active'
+        : 'Syncthing process not detected',
+    checkedAt,
+  });
+
+  healthChecks.push({
+    id: 'beszel-agent',
+    name: 'Beszel Agent (:45876)',
+    status: beszelAgentRunning === undefined ? 'unknown' : beszelAgentRunning ? 'healthy' : 'offline',
+    summary: beszelAgentRunning ? 'Agent process running' : 'Beszel agent stopped',
+    checkedAt,
+  });
+
+  healthChecks.push({
+    id: 'tailscale-edge',
+    name: 'Tailscale Edge Mesh',
+    status: tailscaleIp ? 'healthy' : tailscaleProc ? 'degraded' : 'offline',
+    summary: tailscaleState || 'No tailnet status',
+    checkedAt,
+  });
+
+  healthChecks.push({
+    id: 'root-wakelock',
+    name: 'Root & Wake-Lock Guard',
+    status: rootGranted && wakeLockActive !== false ? 'healthy' : rootGranted ? 'degraded' : 'offline',
+    summary: rootGranted
+      ? wakeLockActive
+        ? 'Magisk root active · wake-lock held'
+        : 'Magisk root active · check Termux wake-lock'
+      : 'Root su -c unavailable',
+    detail: kv.BOOT_SCRIPTS ? `Boot scripts: ${kv.BOOT_SCRIPTS}` : undefined,
+    checkedAt,
+  });
+
+  return {
+    healthChecks,
+    android: {
+      rootGranted,
+      wakeLockActive,
+      tailscaleState,
+      syncthingRunning,
+      syncthingApiReachable,
+      beszelAgentRunning,
+      ...(storage ? { storage } : {}),
+    },
+  };
+}
+
+export function parseLinuxHostHealth(raw: string, disks: DiskMountHealth[] = []): HostServiceCheck[] {
+  const checkedAt = new Date().toISOString();
+  const sections: Record<string, string> = {};
+  let current = '';
+  for (const line of raw.split(/\r?\n/)) {
+    const m = line.match(/^__(HC_SERVICE|HC_TS|HC_ADGUARD|HC_DOCKER)__$/);
+    if (m) {
+      current = m[1];
+      sections[current] = '';
+    } else if (current) {
+      sections[current] = sections[current] ? `${sections[current]}\n${line}` : line;
+    }
+  }
+
+  const checks: HostServiceCheck[] = [];
+  const svcBlock = sections.HC_SERVICE || '';
+  if (svcBlock.includes('TIMER=')) {
+    const timer = svcBlock.match(/TIMER=(\S+)/)?.[1] || 'unknown';
+    const show = svcBlock.match(/SVC_SHOW=(.+)/)?.[1] || '';
+    const [resultRaw, codeRaw, exitTs] = show.split('|');
+    const okTimer = timer === 'active';
+    const okRun = codeRaw === '0' || resultRaw === 'success' || !codeRaw;
+    checks.push({
+      id: 'home-healthcheck',
+      name: 'Systemd Healthcheck Timer',
+      status: okTimer && okRun ? 'healthy' : okTimer ? 'degraded' : 'offline',
+      summary: okTimer
+        ? okRun
+          ? 'home-healthcheck.timer active · last run OK'
+          : `Timer active · last exit code ${codeRaw} (${resultRaw || 'failed'})`
+        : `Timer ${timer}`,
+      detail: exitTs?.trim() ? `Last run: ${exitTs.trim()}` : undefined,
+      checkedAt,
+    });
+  }
+
+  const tsLine = (sections.HC_TS || '').trim();
+  if (tsLine) {
+    const corpDnsEnabled = /"CorpDNS":\s*true/i.test(tsLine);
+    const adguardBlock = sections.HC_ADGUARD || '';
+    const isDnsServer = adguardBlock.includes('DNS_53=1');
+    checks.push({
+      id: 'tailscale-corpdns',
+      name: 'Tailscale MagicDNS Loop Guard',
+      status: corpDnsEnabled && isDnsServer ? 'degraded' : 'healthy',
+      summary: corpDnsEnabled
+        ? isDnsServer
+          ? 'CorpDNS: true on DNS host (risk of DNS loop)'
+          : 'CorpDNS: true (client mode)'
+        : 'CorpDNS: false (DNS loop safe)',
+      checkedAt,
+    });
+  }
+
+  const adguardBlock = sections.HC_ADGUARD || '';
+  if (adguardBlock.includes('ADGUARD_HTTP=1') || adguardBlock.includes('DNS_53=1')) {
+    const httpOk = adguardBlock.includes('ADGUARD_HTTP=1');
+    const dnsOk = adguardBlock.includes('DNS_53=1');
+    checks.push({
+      id: 'adguard-dns',
+      name: 'AdGuard DNS & WebUI',
+      status: httpOk && dnsOk ? 'healthy' : 'degraded',
+      summary: `${dnsOk ? 'DNS :53 listening' : 'DNS :53 down'} · ${httpOk ? 'UI :8083 up' : 'UI :8083 down'}`,
+      checkedAt,
+    });
+  }
+
+  const dockerLine = (sections.HC_DOCKER || '').trim();
+  if (dockerLine.includes('|')) {
+    const [ver, running, total] = dockerLine.split('|');
+    checks.push({
+      id: 'docker-daemon',
+      name: 'Docker Engine',
+      status: 'healthy',
+      summary: `v${ver} · ${running}/${total} running`,
+      checkedAt,
+    });
+  }
+
+  if (disks.length > 0) {
+    const worst = disks.reduce((a, b) => (b.usedPercent > a.usedPercent ? b : a), disks[0]);
+    const smartFail = disks.some((d) => d.smartStatus === 'FAILED');
+    checks.push({
+      id: 'storage-smart',
+      name: 'Storage & SMART Health',
+      status: smartFail || worst.usedPercent >= 90 ? 'offline' : worst.usedPercent >= 78 ? 'degraded' : 'healthy',
+      summary: smartFail
+        ? 'SMART self-test FAILED'
+        : `${worst.mountpoint} at ${worst.usedPercent}% (${worst.usedGb}/${worst.totalGb} GB)`,
+      checkedAt,
+    });
+  }
+
+  return checks;
+}
+
 async function collectServerLive(
   server: ServerConfig,
   bypassProbeCaches = false,
 ): Promise<{ host: HostTelemetry; containers: ContainerInfo[] }> {
-  if (server.metricsMode === 'ssh-termux' && !bypassProbeCaches) {
+  const androidNode = isAndroidServer(server);
+  if (androidNode && !bypassProbeCaches) {
     const cached = termuxCache.get(server.id);
     if (cached && cached.result.host.online && Date.now() - cached.fetchedAt < TERMUX_CACHE_TTL_MS) {
       return cached.result;
@@ -801,7 +1181,7 @@ async function collectServerLive(
 
   try {
     let probeRaw = '';
-    const fastProbeScript = buildFastProbeScript(server.metricsMode);
+    const fastProbeScript = buildFastProbeScript(server.metricsMode, server.platform);
     if (server.metricsMode === 'local-linux' && process.platform === 'linux') {
       const { stdout } = await execFileAsync('sh', ['-c', fastProbeScript], { timeout: 4000 });
       probeRaw = stdout;
@@ -812,15 +1192,16 @@ async function collectServerLive(
     }
 
     const now = Date.now();
+    const diskScript = androidNode ? ANDROID_DISK_PROBE_SCRIPT : DISK_PROBE_SCRIPT;
     const cachedDisk = diskCache.get(server.id);
     let diskRaw = cachedDisk?.raw ?? '';
     if (bypassProbeCaches || !cachedDisk || now - cachedDisk.fetchedAt >= DISK_PROBE_CACHE_TTL_MS) {
       try {
         if (server.metricsMode === 'local-linux' && process.platform === 'linux') {
-          const { stdout } = await execFileAsync('sh', ['-c', DISK_PROBE_SCRIPT], { timeout: 4500 });
+          const { stdout } = await execFileAsync('sh', ['-c', diskScript], { timeout: 4500 });
           diskRaw = stdout;
         } else if (server.ssh?.enabled) {
-          diskRaw = await execSshCommand(server, DISK_PROBE_SCRIPT, 4500);
+          diskRaw = await execSshCommand(server, diskScript, 4500);
         }
         diskCache.set(server.id, { raw: diskRaw, fetchedAt: now });
       } catch {
@@ -831,7 +1212,7 @@ async function collectServerLive(
       probeRaw = `${probeRaw}\n__DISK__\n${diskRaw}`;
     }
 
-    if (server.metricsMode !== 'ssh-termux') {
+    if (!androidNode) {
       const cachedSmart = smartCache.get(server.id);
       let smartRaw = cachedSmart?.raw ?? '';
       if (!cachedSmart || now - cachedSmart.fetchedAt >= SMART_CACHE_TTL_MS) {
@@ -853,20 +1234,78 @@ async function collectServerLive(
     }
 
     const host = parseProbeOutput(server, probeRaw, containers);
+
+    const cachedHealth = hostHealthCache.get(server.id);
+    if (!bypassProbeCaches && cachedHealth && now - cachedHealth.fetchedAt < HEALTH_PROBE_CACHE_TTL_MS) {
+      host.healthChecks = cachedHealth.healthChecks;
+      if (cachedHealth.android) {
+        host.android = { ...host.android, ...cachedHealth.android };
+      }
+    } else {
+      try {
+        if (androidNode && server.ssh?.enabled) {
+          const rawHealth = await execSshCommand(server, ANDROID_EDGE_HEALTH_PROBE_SCRIPT, 6500);
+          const parsedEdge = parseAndroidEdgeHealth(rawHealth);
+          host.healthChecks = parsedEdge.healthChecks;
+          host.android = { ...host.android, ...parsedEdge.android };
+          hostHealthCache.set(server.id, {
+            healthChecks: parsedEdge.healthChecks,
+            android: parsedEdge.android,
+            fetchedAt: now,
+          });
+        } else if (!androidNode) {
+          let rawLinuxHealth = '';
+          if (server.metricsMode === 'local-linux' && process.platform === 'linux') {
+            const { stdout } = await execFileAsync('sh', ['-c', LINUX_HOST_HEALTH_PROBE_SCRIPT], {
+              timeout: 4500,
+            });
+            rawLinuxHealth = stdout;
+          } else if (server.ssh?.enabled) {
+            rawLinuxHealth = await execSshCommand(server, LINUX_HOST_HEALTH_PROBE_SCRIPT, 4500);
+          }
+          if (rawLinuxHealth) {
+            const healthChecks = parseLinuxHostHealth(rawLinuxHealth, host.disks || []);
+            host.healthChecks = healthChecks;
+            hostHealthCache.set(server.id, { healthChecks, fetchedAt: now });
+          }
+        }
+      } catch {
+        // Keep last cached host health if transient failure
+      }
+    }
+
+    if (server.metricsMode === 'local-linux') {
+      host.connectionPath = 'local';
+    } else {
+      host.connectionPath = getServerSshConnectionInfo(server.id)?.connectionPath || host.connectionPath || 'direct';
+    }
+    host.lastSeen = host.lastUpdated;
+    lastSeenByServer.set(server.id, host.lastUpdated);
+
     const result = { host, containers };
-    if (server.metricsMode === 'ssh-termux' && host.online) {
+    if (androidNode && host.online) {
       termuxCache.set(server.id, { result, fetchedAt: Date.now() });
     }
     return result;
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     const dockerOnline = containers.length > 0;
+    const nowIso = new Date().toISOString();
+    if (dockerOnline) {
+      lastSeenByServer.set(server.id, nowIso);
+    }
     const result: { host: HostTelemetry; containers: ContainerInfo[] } = {
       host: {
         serverId: server.id,
         online: dockerOnline,
         source: dockerOnline ? 'live' : 'fallback',
-        lastUpdated: new Date().toISOString(),
+        lastUpdated: nowIso,
+        lastSeen: dockerOnline ? nowIso : lastSeenByServer.get(server.id),
+        connectionPath: dockerOnline
+          ? server.docker.mode === 'tcp'
+            ? 'docker-tcp'
+            : 'local'
+          : undefined,
         error: dockerOnline ? `Host probe: ${reason}` : dockerError || reason,
         uptime: dockerOnline ? 'docker online' : 'unreachable',
         cpuPercent: 0,
@@ -878,7 +1317,7 @@ async function collectServerLive(
       },
       containers,
     };
-    if (server.metricsMode === 'ssh-termux') {
+    if (androidNode) {
       termuxCache.delete(server.id);
     }
     return result;
@@ -1659,6 +2098,7 @@ export async function collectLiveOverview(
   forceImageCheck = false,
   bypassProbeCaches = false,
 ): Promise<OverviewPayload> {
+  setSshClusterServers(config.servers);
   const tailscalePeers = await collectTailscaleLive(config, bypassProbeCaches);
 
   // If a peer just transitioned online on Tailnet, bust any cached host/docker state immediately
@@ -1686,6 +2126,7 @@ export async function collectLiveOverview(
     hosts[res.host.serverId] = peer
       ? {
           ...res.host,
+          lastSeen: res.host.lastSeen || (!res.host.online ? peer.lastSeen : res.host.lastUpdated),
           tailnetOnline: peer.online,
           tailnetEndpoint: !peer.online
             ? 'Offline'
@@ -1700,6 +2141,75 @@ export async function collectLiveOverview(
   }
 
   await hydrateHostsViaBeszel(config, hosts);
+  await Promise.all(
+    config.servers
+      .filter((srv) => isAndroidServer(srv) && !hosts[srv.id]?.android?.storage)
+      .map(async (srv) => {
+        const urls = [srv.tailscaleIp, srv.lanIp]
+          .filter((ip, idx, arr): ip is string => Boolean(ip) && arr.indexOf(ip) === idx)
+          .map((ip) => `http://${ip}:8099`);
+        for (const base of urls) {
+          const res = await probeHttpEndpoint(`${base}/`, { timeoutMs: 1400, readBody: true });
+          if (res.status >= 200 && res.status < 400 && res.bodyText?.trim().startsWith('{')) {
+            try {
+              const data = JSON.parse(res.bodyText) as Record<string, unknown>;
+              const num = (k1: string, k2?: string): number | undefined => {
+                const v = data[k1] ?? (k2 ? data[k2] : undefined);
+                return typeof v === 'number' && !Number.isNaN(v) ? v : undefined;
+              };
+              const str = (k1: string, k2?: string): string | undefined => {
+                const v = data[k1] ?? (k2 ? data[k2] : undefined);
+                return typeof v === 'string' && v.trim() ? v.trim() : undefined;
+              };
+              const healthRes = await probeHttpEndpoint(`${base}/health`, { timeoutMs: 1100 });
+              const healthy = healthRes.status >= 200 && healthRes.status < 400;
+              const storage: EdgeStorageStats = {
+                stagedFilesCount: num('staged_files_count', 'stagedFilesCount') ?? num('file_count'),
+                stagedSizeMb: num('staged_size_mb', 'stagedSizeMb') ?? num('total_size_mb'),
+                oldestFile: str('oldest_file', 'oldestFile'),
+                oldestAgeDays: num('oldest_age_days', 'oldestAgeDays'),
+                daysUntilCleanup: num('days_until_oldest_file_deleted', 'daysUntilCleanup'),
+                nextCleanupIn: str('next_cleanup_check_in', 'nextCleanupIn'),
+                cleanupStatus: str('status', 'cleanup_status') || (healthy ? 'OK' : undefined),
+                healthUrlReachable: healthy,
+              };
+              const current = hosts[srv.id];
+              if (current) {
+                const existingChecks = current.healthChecks || [];
+                const statusCheck: HostServiceCheck = {
+                  id: 'nord-status',
+                  name: 'Edge Archive Watchdog (:8099)',
+                  status: healthy ? 'healthy' : 'degraded',
+                  summary: healthy
+                    ? `${storage.stagedFilesCount ?? 0} staged files · ${storage.stagedSizeMb ?? 0} MB`
+                    : `HTTP ${healthRes.status || 'unreachable'}`,
+                  detail: storage.nextCleanupIn ? `Next cleanup: ${storage.nextCleanupIn}` : undefined,
+                  checkedAt: new Date().toISOString(),
+                };
+                hosts[srv.id] = {
+                  ...current,
+                  android: { ...current.android, storage },
+                  healthChecks: [
+                    statusCheck,
+                    ...existingChecks.filter((c) => c.id !== 'nord-status'),
+                  ],
+                };
+              }
+              break;
+            } catch {
+              // ignore invalid JSON
+            }
+          }
+        }
+      }),
+  );
+  for (const h of Object.values(hosts)) {
+    if (h.online && h.lastSeen) {
+      lastSeenByServer.set(h.serverId, h.lastSeen);
+    } else if (!h.online && !h.lastSeen) {
+      h.lastSeen = lastSeenByServer.get(h.serverId);
+    }
+  }
 
   const containers = await enrichContainersWithUpdates(
     rawContainers,
@@ -1716,6 +2226,8 @@ export async function collectLiveOverview(
   const now = Date.now();
   let appHealth: Record<string, AppHealthStatus>;
   let appInsights: OverviewPayload['appInsights'];
+  let adguard: AdGuardStatsSnapshot | undefined;
+  let syncthing: SyncthingStatsSnapshot | undefined;
   if (
     !forceImageCheck &&
     !bypassProbeCaches &&
@@ -1725,6 +2237,8 @@ export async function collectLiveOverview(
   ) {
     appHealth = appProbeCache.appHealth;
     appInsights = appProbeCache.appInsights;
+    adguard = appProbeCache.adguard;
+    syncthing = appProbeCache.syncthing;
   } else {
     const serverById = new Map(config.servers.map((s) => [s.id, s]));
     const allAppsToProbe = [...config.apps, ...discoveredApps];
@@ -1741,7 +2255,14 @@ export async function collectLiveOverview(
       appHealth[hr.appId] = hr;
     }
 
-    appInsights = await collectAllAppInsights(config.apps, containers, hosts, appHealth);
+    const [insightsMap, adguardSnap, syncthingSnap] = await Promise.all([
+      collectAllAppInsights(config.apps, containers, hosts, appHealth),
+      collectAdGuardSnapshot(config, containers, hosts, discoveredApps),
+      collectSyncthingSnapshot(config, containers, hosts, discoveredApps),
+    ]);
+    appInsights = insightsMap;
+    adguard = adguardSnap;
+    syncthing = syncthingSnap;
     for (const app of allAppsToProbe) {
       if (appHealth[app.id]) {
         appHealth[app.id] = reconcileServiceHealth(
@@ -1755,6 +2276,8 @@ export async function collectLiveOverview(
     appProbeCache = {
       appHealth,
       appInsights,
+      adguard,
+      syncthing,
       discoveredApps,
       discoveredSig,
       fetchedAt: Date.now(),
@@ -1769,6 +2292,8 @@ export async function collectLiveOverview(
     discoveredApps,
     appHealth,
     appInsights,
+    ...(adguard ? { adguard } : {}),
+    ...(syncthing ? { syncthing } : {}),
     tailscalePeers,
   };
 }
@@ -1786,6 +2311,7 @@ export class TelemetryService {
   private listeners = new Set<(payload: OverviewPayload) => void>();
 
   constructor(private config: HomelabConfig) {
+    setSshClusterServers(config.servers);
     this.demoMode = Boolean(config.demoMode);
     this.pollIntervalMs = Math.max(3000, config.pollIntervalMs ?? 15000);
   }

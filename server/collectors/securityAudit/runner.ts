@@ -24,7 +24,7 @@ import { isReadOnlyMode } from '../../auth.js';
 import { runDockerSecurityCheck } from './dockerSecurityCheck.js';
 import { runExternalProviderChecks } from './externalProviderCheck.js';
 import { runFirewallCheck } from './firewallCheck.js';
-import { runListenersCheck } from './listenersCheck.js';
+import { evaluateListeners, runListenersCheck } from './listenersCheck.js';
 import { runMeshIsolationChecks } from './meshIsolationCheck.js';
 import { getAuditLayerForNode } from './nodeExec.js';
 import { runPublicExposureChecks } from './publicExposureCheck.js';
@@ -477,12 +477,12 @@ export async function runSecurityAudit(
       const layer = getAuditLayerForNode(server);
 
       let hasWildcardIpv6Listeners = false;
+      let listenersResult: Awaited<ReturnType<typeof runListenersCheck>> | null = null;
 
       if (enableCat('listeners')) {
         try {
-          const lRes = await runListenersCheck(server, override);
-          hasWildcardIpv6Listeners = lRes.hasWildcardIpv6Listeners;
-          freshFindings.push(...lRes.findings);
+          listenersResult = await runListenersCheck(server, override);
+          hasWildcardIpv6Listeners = listenersResult.hasWildcardIpv6Listeners;
         } catch (err) {
           unreachableNodes.add(server.id);
           freshFindings.push({
@@ -508,6 +508,33 @@ export async function runSecurityAudit(
           ? runDockerSecurityCheck(server, options.containers || [], override)
           : Promise.resolve([]),
       ]);
+
+      if (listenersResult) {
+        const fwConfirmedActive =
+          fwRes.status === 'fulfilled' &&
+          fwRes.value.some(
+            (f) =>
+              f.severity === 'pass' ||
+              f.id.endsWith(':firewall:ipv6-unconfirmed') ||
+              f.id.endsWith(':firewall:public-ipv6-missing'),
+          ) &&
+          !fwRes.value.some((f) => f.id.endsWith(':firewall:inactive'));
+
+        if (fwConfirmedActive && listenersResult.ssRaw !== undefined) {
+          const reEvaluated = evaluateListeners({
+            serverId: server.id,
+            nodeLabel: server.name,
+            layer,
+            ssRaw: listenersResult.ssRaw,
+            override,
+            isFirewallConfirmedActive: true,
+            checkedAt: listenersResult.checkedAt || new Date().toISOString(),
+          });
+          freshFindings.push(...reEvaluated.findings);
+        } else {
+          freshFindings.push(...listenersResult.findings);
+        }
+      }
 
       const pushSettled = (res: PromiseSettledResult<AuditFinding[]>, cat: AuditCategory) => {
         if (res.status === 'fulfilled') {

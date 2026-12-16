@@ -9,6 +9,7 @@ export interface ParsedSshConfigEntry {
   hostName?: string;
   user?: string;
   port?: number;
+  proxyJump?: string;
   identityFiles: string[];
 }
 
@@ -35,9 +36,10 @@ export function parseSshConfig(aliases: string[], configFiles?: string[]): Parse
     path.join(os.homedir(), '.ssh', 'config'),
   ];
 
-  const result: ParsedSshConfigEntry = { identityFiles: [] };
+  const specific: ParsedSshConfigEntry = { identityFiles: [] };
+  const wildcard: ParsedSshConfigEntry = { identityFiles: [] };
   const validTargets = aliases.filter(Boolean);
-  if (validTargets.length === 0) return result;
+  if (validTargets.length === 0) return specific;
 
   for (const cfgPath of candidates) {
     if (!fs.existsSync(cfgPath)) continue;
@@ -48,7 +50,7 @@ export function parseSshConfig(aliases: string[], configFiles?: string[]): Parse
       continue;
     }
 
-    let currentMatches = false;
+    let matchKind: 'none' | 'specific' | 'wildcard' = 'none';
     for (const rawLine of raw.split(/\r?\n/)) {
       const line = rawLine.replace(/#.*$/, '').trim();
       if (!line) continue;
@@ -59,28 +61,53 @@ export function parseSshConfig(aliases: string[], configFiles?: string[]): Parse
 
       if (key === 'host') {
         const patterns = val.split(/\s+/);
-        currentMatches = validTargets.some((t) => patterns.some((p) => matchHostPattern(p, t)));
+        const specificHit = validTargets.some((t) =>
+          patterns.some((p) => p !== '*' && matchHostPattern(p, t)),
+        );
+        if (specificHit) {
+          matchKind = 'specific';
+        } else if (patterns.includes('*')) {
+          matchKind = 'wildcard';
+        } else {
+          matchKind = 'none';
+        }
         continue;
       }
-      if (!currentMatches) continue;
+      if (matchKind === 'none') continue;
 
-      if (key === 'hostname' && !result.hostName) {
-        result.hostName = val;
-      } else if (key === 'user' && !result.user) {
-        result.user = val;
-      } else if (key === 'port' && !result.port) {
+      const targetBucket = matchKind === 'specific' ? specific : wildcard;
+      if (key === 'hostname' && !targetBucket.hostName && !/^<.*>$/.test(val)) {
+        targetBucket.hostName = val;
+      } else if (key === 'user' && !targetBucket.user && !/^<.*>$/.test(val)) {
+        targetBucket.user = val;
+      } else if (key === 'port' && !targetBucket.port) {
         const parsed = Number(val);
-        if (!Number.isNaN(parsed)) result.port = parsed;
+        if (!Number.isNaN(parsed) && parsed > 0 && parsed <= 65535) targetBucket.port = parsed;
+      } else if (key === 'proxyjump' && !targetBucket.proxyJump && val.toLowerCase() !== 'none') {
+        targetBucket.proxyJump = val;
       } else if (key === 'identityfile') {
         const expanded = expandTilde(val.replace(/^["']|["']$/g, ''));
-        if (!result.identityFiles.includes(expanded)) {
-          result.identityFiles.push(expanded);
+        if (!targetBucket.identityFiles.includes(expanded)) {
+          targetBucket.identityFiles.push(expanded);
         }
       }
     }
   }
 
-  return result;
+  const combinedIdentityFiles = [...specific.identityFiles];
+  for (const file of wildcard.identityFiles) {
+    if (!combinedIdentityFiles.includes(file)) {
+      combinedIdentityFiles.push(file);
+    }
+  }
+
+  return {
+    hostName: specific.hostName || wildcard.hostName,
+    user: specific.user || wildcard.user,
+    port: specific.port ?? wildcard.port,
+    proxyJump: specific.proxyJump || wildcard.proxyJump,
+    identityFiles: combinedIdentityFiles,
+  };
 }
 
 export function resolveCandidateKeys(server: ServerConfig, sshCfg: ParsedSshConfigEntry): string[] {
@@ -92,7 +119,6 @@ export function resolveCandidateKeys(server: ServerConfig, sshCfg: ParsedSshConf
   };
 
   add(process.env.HOMELAB_SSH_KEY);
-  sshCfg.identityFiles.forEach(add);
   add(server.ssh?.privateKeyPath);
 
   // Also check mounted /app/keys directory (Oracle Docker deployment)
@@ -114,6 +140,8 @@ export function resolveCandidateKeys(server: ServerConfig, sshCfg: ParsedSshConf
     }
   }
 
+  sshCfg.identityFiles.forEach(add);
+
   add(path.join(os.homedir(), '.ssh', 'oci_arm_key'));
   add(path.join(os.homedir(), '.ssh', 'id_ed25519_homelab'));
   add(path.join(os.homedir(), '.ssh', 'id_ed25519'));
@@ -128,25 +156,54 @@ export function resolveCandidateKeys(server: ServerConfig, sshCfg: ParsedSshConf
   });
 }
 
-function resolveConnectionTuple(server: ServerConfig): {
+let clusterServersRegistry: ServerConfig[] = [];
+
+export function setSshClusterServers(servers: ReadonlyArray<ServerConfig>): void {
+  clusterServersRegistry = [...servers];
+}
+
+export interface SshConnectionMeta {
+  connectionPath: string;
+  resolvedHost: string;
+  resolvedPort: number;
+  lastSuccessAt: string;
+}
+
+const serverConnectionMeta = new Map<string, SshConnectionMeta>();
+const ROUTE_CACHE_TTL_MS = 25_000;
+const routeHintCache = new Map<string, { routeKey: string; expiresAt: number }>();
+
+export function getServerSshConnectionInfo(serverId: string): SshConnectionMeta | undefined {
+  return serverConnectionMeta.get(serverId);
+}
+
+interface ResolvedConnectionTuple {
   key: string;
   host: string;
   port: number;
   username: string;
+  jumpHost?: string;
   configs: ConnectConfig[];
-} {
+}
+
+function resolveConnectionTuple(server: ServerConfig, hostOverride?: string): ResolvedConnectionTuple {
   if (!server.ssh || server.ssh.enabled === false) {
     throw new Error(`SSH is not enabled for ${server.id}`);
   }
 
   const sshCfg = parseSshConfig([server.ssh.sshAlias || '', server.id, server.hostname, server.ssh.host]);
-  const host = server.ssh.host || sshCfg.hostName;
+  const host = hostOverride || server.ssh.host || sshCfg.hostName;
   if (!host) {
     throw new Error(`No SSH host resolved for ${server.id}`);
   }
 
-  const username = sshCfg.user || server.ssh.username;
+  // Explicit YAML configuration takes priority over ~/.ssh/config stale aliases
+  const username = server.ssh.username || sshCfg.user;
+  if (!username) {
+    throw new Error(`No SSH username resolved for ${server.id}`);
+  }
   const port = server.ssh.port ?? sshCfg.port ?? 22;
+  const jumpHost = server.ssh.jumpHost || sshCfg.proxyJump;
   const keyPaths = resolveCandidateKeys(server, sshCfg);
 
   const configs: ConnectConfig[] = [];
@@ -162,7 +219,7 @@ function resolveConnectionTuple(server: ServerConfig): {
         ...(process.env.HOMELAB_SSH_PASSPHRASE
           ? { passphrase: process.env.HOMELAB_SSH_PASSPHRASE }
           : {}),
-        readyTimeout: 4500,
+        readyTimeout: 4000,
         keepaliveInterval: 30000,
         keepaliveCountMax: 2,
       });
@@ -177,7 +234,7 @@ function resolveConnectionTuple(server: ServerConfig): {
       port,
       username,
       agent: process.env.SSH_AUTH_SOCK,
-      readyTimeout: 6500,
+      readyTimeout: 5500,
       keepaliveInterval: 30000,
       keepaliveCountMax: 2,
     });
@@ -194,12 +251,9 @@ function resolveConnectionTuple(server: ServerConfig): {
     host,
     port,
     username,
+    jumpHost,
     configs,
   };
-}
-
-function buildConnectConfigs(server: ServerConfig): ConnectConfig[] {
-  return resolveConnectionTuple(server).configs;
 }
 
 const SSH_POOL_IDLE_MS = 90_000;
@@ -207,6 +261,10 @@ const SSH_POOL_IDLE_MS = 90_000;
 interface PooledSshEntry {
   key: string;
   client: Client;
+  cleanupJump?: () => void;
+  connectionPath: string;
+  resolvedHost: string;
+  resolvedPort: number;
   activeOps: number;
   idleTimer?: NodeJS.Timeout;
   dead: boolean;
@@ -224,6 +282,11 @@ function evictPoolEntry(entry: PooledSshEntry): void {
     entry.dead = true;
     try {
       entry.client.end();
+    } catch {
+      // ignore
+    }
+    try {
+      entry.cleanupJump?.();
     } catch {
       // ignore
     }
@@ -273,50 +336,167 @@ async function checkTcpReachable(host: string, port: number, timeoutMs = 1600): 
   });
 }
 
-async function acquirePooledClient(server: ServerConfig): Promise<PooledSshEntry> {
-  const { key, host, port, configs } = resolveConnectionTuple(server);
-  const existing = sshPool.get(key);
-  if (existing && !existing.dead) {
-    if (existing.idleTimer) {
-      clearTimeout(existing.idleTimer);
-      existing.idleTimer = undefined;
-    }
-    return existing;
+function findJumpServer(
+  jumpRef: string,
+  allServers: ReadonlyArray<ServerConfig>,
+  visited: Set<string>,
+): ServerConfig | undefined {
+  const norm = jumpRef.trim().toLowerCase();
+  const match = allServers.find(
+    (s) =>
+      !visited.has(s.id) &&
+      s.ssh &&
+      s.ssh.enabled !== false &&
+      (s.id.toLowerCase() === norm ||
+        s.ssh.sshAlias?.toLowerCase() === norm ||
+        s.hostname.toLowerCase() === norm ||
+        s.tailscaleIp.toLowerCase() === norm),
+  );
+  if (match) return match;
+
+  // Allow jumping via an OpenSSH config host alias when not listed in servers[]
+  const cfg = parseSshConfig([jumpRef]);
+  if (cfg.hostName && cfg.user && !visited.has(jumpRef)) {
+    return {
+      id: jumpRef,
+      name: jumpRef,
+      hostname: jumpRef,
+      role: 'SSH Jump Host',
+      mascot: 'home-kun',
+      accent: 'peach',
+      os: 'Linux',
+      arch: 'x86_64',
+      tailscaleIp: cfg.hostName,
+      specs: { cores: 2, cpuModel: 'Unknown', memoryGb: 4 },
+      docker: { mode: 'none' },
+      metricsMode: 'ssh-linux',
+      ssh: {
+        host: cfg.hostName,
+        port: cfg.port ?? 22,
+        username: cfg.user,
+        sshAlias: jumpRef,
+        enabled: true,
+      },
+    };
   }
-
-  const inflight = inFlightSshConnects.get(key);
-  if (inflight) {
-    return inflight;
-  }
-
-  const connectPromise = checkTcpReachable(host, port, 1600)
-    .then(() => connectWithFallback(configs))
-    .then((client) => {
-      const entry: PooledSshEntry = {
-        key,
-        client,
-        activeOps: 0,
-        dead: false,
-      };
-      const markDead = () => evictPoolEntry(entry);
-      client.on('close', markDead);
-      client.on('end', markDead);
-      client.on('error', markDead);
-      sshPool.set(key, entry);
-      return entry;
-    })
-    .finally(() => {
-      inFlightSshConnects.delete(key);
-    });
-
-  inFlightSshConnects.set(key, connectPromise);
-  return connectPromise;
+  return undefined;
 }
 
-export function closeAllPooledSshClients(): void {
-  for (const entry of Array.from(sshPool.values())) {
-    evictPoolEntry(entry);
+interface SshConnectResult {
+  client: Client;
+  connectionPath: string;
+  resolvedHost: string;
+  resolvedPort: number;
+  cleanupJump?: () => void;
+}
+
+interface ConnectRouteAttempt {
+  routeKey: string;
+  connectionPath: string;
+  targetHost: string;
+  targetPort: number;
+  jumpServer?: ServerConfig;
+}
+
+function buildRouteAttempts(
+  server: ServerConfig,
+  allServers: ReadonlyArray<ServerConfig>,
+  visited: Set<string>,
+): ConnectRouteAttempt[] {
+  const primary = resolveConnectionTuple(server);
+  const attempts: ConnectRouteAttempt[] = [];
+  const seen = new Set<string>();
+
+  const pushAttempt = (a: ConnectRouteAttempt) => {
+    if (seen.has(a.routeKey)) return;
+    seen.add(a.routeKey);
+    attempts.push(a);
+  };
+
+  pushAttempt({
+    routeKey: `direct:${primary.host}:${primary.port}`,
+    connectionPath: 'direct',
+    targetHost: primary.host,
+    targetPort: primary.port,
+  });
+
+  if (server.lanIp && server.lanIp !== primary.host) {
+    pushAttempt({
+      routeKey: `lan:${server.lanIp}:${primary.port}`,
+      connectionPath: 'lan',
+      targetHost: server.lanIp,
+      targetPort: primary.port,
+    });
   }
+
+  if (primary.jumpHost) {
+    const jumpServer = findJumpServer(primary.jumpHost, allServers, visited);
+    if (jumpServer) {
+      // Over a LAN jump host, try LAN IP first (most reliable for mobile/split-ACL peers), then Tailscale IP
+      const jumpTargets = [server.lanIp, primary.host].filter(
+        (ip, idx, arr): ip is string => Boolean(ip) && arr.indexOf(ip) === idx,
+      );
+      for (const targetIp of jumpTargets) {
+        pushAttempt({
+          routeKey: `jump:${jumpServer.id}:${targetIp}:${primary.port}`,
+          connectionPath: `jump:${jumpServer.id}`,
+          targetHost: targetIp,
+          targetPort: primary.port,
+          jumpServer,
+        });
+      }
+    }
+  }
+
+  const cachedHint = routeHintCache.get(server.id);
+  if (cachedHint && cachedHint.expiresAt > Date.now()) {
+    attempts.sort((a, b) => {
+      if (a.routeKey === cachedHint.routeKey) return -1;
+      if (b.routeKey === cachedHint.routeKey) return 1;
+      return 0;
+    });
+  }
+
+  return attempts;
+}
+
+function openJumpForwardStream(
+  jumpClient: Client,
+  targetHost: string,
+  targetPort: number,
+  timeoutMs = 2800,
+): Promise<ClientChannel> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(new Error(`ProxyJump forwardOut timed out connecting to ${targetHost}:${targetPort}`));
+    }, timeoutMs);
+
+    jumpClient.forwardOut('127.0.0.1', 0, targetHost, targetPort, (err, stream) => {
+      if (settled) {
+        try {
+          stream?.close();
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      if (err || !stream) {
+        reject(err || new Error(`ProxyJump forwardOut failed for ${targetHost}:${targetPort}`));
+        return;
+      }
+      resolve(stream);
+    });
+  });
+}
+
+function shouldRetryNextKey(err: Error & { level?: string }): boolean {
+  if (err.level === 'client-authentication') return true;
+  return /auth|key|passphrase|signature|method|parse|decrypt|cipher|agent/i.test(err.message);
 }
 
 function connectWithFallback(configs: ConnectConfig[]): Promise<Client> {
@@ -347,11 +527,7 @@ function connectWithFallback(configs: ConnectConfig[]): Promise<Client> {
           } catch {
             // ignore
           }
-          // Retry with next candidate key on auth failure
-          if (
-            idx < configs.length &&
-            (err.message.includes('authentication') || err.message.includes('Unsupported key'))
-          ) {
+          if (idx < configs.length && shouldRetryNextKey(err as Error & { level?: string })) {
             tryNext();
           } else {
             reject(err);
@@ -362,6 +538,206 @@ function connectWithFallback(configs: ConnectConfig[]): Promise<Client> {
 
     tryNext();
   });
+}
+
+async function connectOverJumpWithFallback(
+  targetConfigs: ConnectConfig[],
+  jumpClient: Client,
+  targetHost: string,
+  targetPort: number,
+): Promise<Client> {
+  const errors: string[] = [];
+  for (let i = 0; i < targetConfigs.length; i++) {
+    const cfg = targetConfigs[i];
+    const sock = await openJumpForwardStream(jumpClient, targetHost, targetPort);
+    try {
+      const client = await new Promise<Client>((resolve, reject) => {
+        const inner = new Client();
+        let settled = false;
+        inner
+          .on('ready', () => {
+            settled = true;
+            resolve(inner);
+          })
+          .on('error', (err) => {
+            if (settled) return;
+            settled = true;
+            try {
+              inner.end();
+            } catch {
+              // ignore
+            }
+            try {
+              sock.close();
+            } catch {
+              // ignore
+            }
+            reject(err);
+          })
+          .connect({ ...cfg, sock });
+      });
+      return client;
+    } catch (err) {
+      const typedErr = err as Error & { level?: string };
+      errors.push(typedErr.message);
+      if (i < targetConfigs.length - 1 && shouldRetryNextKey(typedErr)) {
+        continue;
+      }
+      throw new Error(errors[errors.length - 1] || typedErr.message, { cause: err });
+    }
+  }
+  throw new Error(errors[errors.length - 1] || 'ProxyJump authentication failed');
+}
+
+async function connectWithRouting(
+  server: ServerConfig,
+  allServers: ReadonlyArray<ServerConfig> = clusterServersRegistry,
+  visited: Set<string> = new Set(),
+): Promise<SshConnectResult> {
+  if (visited.has(server.id)) {
+    throw new Error(`Circular SSH jumpHost detected at ${server.id}`);
+  }
+  const nextVisited = new Set(visited);
+  nextVisited.add(server.id);
+
+  const attempts = buildRouteAttempts(server, allServers, nextVisited);
+  const errors: string[] = [];
+
+  for (const attempt of attempts) {
+    if (!attempt.jumpServer) {
+      try {
+        await checkTcpReachable(attempt.targetHost, attempt.targetPort, 1200);
+        const configs = resolveConnectionTuple(server, attempt.targetHost).configs;
+        const client = await connectWithFallback(configs);
+        serverConnectionMeta.set(server.id, {
+          connectionPath: attempt.connectionPath,
+          resolvedHost: attempt.targetHost,
+          resolvedPort: attempt.targetPort,
+          lastSuccessAt: new Date().toISOString(),
+        });
+        routeHintCache.set(server.id, {
+          routeKey: attempt.routeKey,
+          expiresAt: Date.now() + ROUTE_CACHE_TTL_MS,
+        });
+        return {
+          client,
+          connectionPath: attempt.connectionPath,
+          resolvedHost: attempt.targetHost,
+          resolvedPort: attempt.targetPort,
+        };
+      } catch (err) {
+        errors.push(`${attempt.connectionPath} (${attempt.targetHost}): ${err instanceof Error ? err.message : String(err)}`);
+      }
+      continue;
+    }
+
+    if (nextVisited.size >= 3) continue; // cap tunnel depth to 2 hops
+
+    let jumpRes: SshConnectResult | null = null;
+    try {
+      jumpRes = await connectWithRouting(attempt.jumpServer, allServers, nextVisited);
+      const configs = resolveConnectionTuple(server, attempt.targetHost).configs;
+      const client = await connectOverJumpWithFallback(
+        configs,
+        jumpRes.client,
+        attempt.targetHost,
+        attempt.targetPort,
+      );
+      const cleanupJump = () => {
+        try {
+          jumpRes?.client.end();
+        } catch {
+          // ignore
+        }
+        try {
+          jumpRes?.cleanupJump?.();
+        } catch {
+          // ignore
+        }
+      };
+      serverConnectionMeta.set(server.id, {
+        connectionPath: attempt.connectionPath,
+        resolvedHost: attempt.targetHost,
+        resolvedPort: attempt.targetPort,
+        lastSuccessAt: new Date().toISOString(),
+      });
+      routeHintCache.set(server.id, {
+        routeKey: attempt.routeKey,
+        expiresAt: Date.now() + ROUTE_CACHE_TTL_MS,
+      });
+      return {
+        client,
+        connectionPath: attempt.connectionPath,
+        resolvedHost: attempt.targetHost,
+        resolvedPort: attempt.targetPort,
+        cleanupJump,
+      };
+    } catch (err) {
+      try {
+        jumpRes?.client.end();
+      } catch {
+        // ignore
+      }
+      try {
+        jumpRes?.cleanupJump?.();
+      } catch {
+        // ignore
+      }
+      errors.push(`${attempt.connectionPath} -> ${attempt.targetHost}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  routeHintCache.delete(server.id);
+  throw new Error(errors.join(' | ') || `Unable to reach ${server.id} via any configured SSH route`);
+}
+
+async function acquirePooledClient(server: ServerConfig): Promise<PooledSshEntry> {
+  const { key } = resolveConnectionTuple(server);
+  const existing = sshPool.get(key);
+  if (existing && !existing.dead) {
+    if (existing.idleTimer) {
+      clearTimeout(existing.idleTimer);
+      existing.idleTimer = undefined;
+    }
+    return existing;
+  }
+
+  const inflight = inFlightSshConnects.get(key);
+  if (inflight) {
+    return inflight;
+  }
+
+  const connectPromise = connectWithRouting(server)
+    .then(({ client, cleanupJump, connectionPath, resolvedHost, resolvedPort }) => {
+      const entry: PooledSshEntry = {
+        key,
+        client,
+        cleanupJump,
+        connectionPath,
+        resolvedHost,
+        resolvedPort,
+        activeOps: 0,
+        dead: false,
+      };
+      const markDead = () => evictPoolEntry(entry);
+      client.on('close', markDead);
+      client.on('end', markDead);
+      client.on('error', markDead);
+      sshPool.set(key, entry);
+      return entry;
+    })
+    .finally(() => {
+      inFlightSshConnects.delete(key);
+    });
+
+  inFlightSshConnects.set(key, connectPromise);
+  return connectPromise;
+}
+
+export function closeAllPooledSshClients(): void {
+  for (const entry of Array.from(sshPool.values())) {
+    evictPoolEntry(entry);
+  }
 }
 
 export interface SshExecResult {
@@ -467,6 +843,8 @@ export async function execSshCommand(
 export interface SshSessionHandle {
   client: Client;
   stream: ClientChannel;
+  connectionPath?: string;
+  resolvedHost?: string;
   close: () => void;
 }
 
@@ -535,19 +913,21 @@ export async function openSshShell(
   cols = 100,
   rows = 28,
 ): Promise<SshSessionHandle> {
-  const configs = buildConnectConfigs(server);
-  const client = await connectWithFallback(configs);
+  const { client, cleanupJump, connectionPath, resolvedHost } = await connectWithRouting(server);
 
   return new Promise((resolve, reject) => {
     client.shell({ term: 'xterm-256color', cols, rows }, (err, stream) => {
       if (err) {
         client.end();
+        cleanupJump?.();
         reject(err);
         return;
       }
       resolve({
         client,
         stream,
+        connectionPath,
+        resolvedHost,
         close: () => {
           try {
             stream.close();
@@ -555,6 +935,7 @@ export async function openSshShell(
             // ignore
           }
           client.end();
+          cleanupJump?.();
         },
       });
     });
@@ -565,19 +946,21 @@ export async function openSshExecStream(
   server: ServerConfig,
   command: string,
 ): Promise<SshSessionHandle> {
-  const configs = buildConnectConfigs(server);
-  const client = await connectWithFallback(configs);
+  const { client, cleanupJump, connectionPath, resolvedHost } = await connectWithRouting(server);
 
   return new Promise((resolve, reject) => {
     client.exec(command, (err, stream) => {
       if (err) {
         client.end();
+        cleanupJump?.();
         reject(err);
         return;
       }
       resolve({
         client,
         stream,
+        connectionPath,
+        resolvedHost,
         close: () => {
           try {
             stream.close();
@@ -585,6 +968,7 @@ export async function openSshExecStream(
             // ignore
           }
           client.end();
+          cleanupJump?.();
         },
       });
     });

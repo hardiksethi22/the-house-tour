@@ -11,6 +11,7 @@ import { AnimeMascot } from './AnimeMascots';
 import { ACCENT_STYLES, AppIcon } from './AppIcon';
 import { HostDetailDrawer } from './HostDetailDrawer';
 import { copyToClipboard } from '../utils/clipboard';
+import { formatConnectionPathLabel, formatRelativeTimestamp } from '../utils/health';
 import { usePrivacy } from '../utils/privacy';
 
 interface ServerCardProps {
@@ -24,6 +25,7 @@ interface ServerCardProps {
   onOpenTerminal: (server: SanitizedServerConfig) => void;
   onBrowseFiles: (server: SanitizedServerConfig) => void;
   onInspectDisks: (serverId: string) => void;
+  onDiagnoseHost?: (serverId: string) => void;
 }
 
 const RadialGauge: React.FC<{
@@ -138,6 +140,7 @@ export const ServerCard: React.FC<ServerCardProps> = ({
   onOpenTerminal,
   onBrowseFiles,
   onInspectDisks,
+  onDiagnoseHost,
 }) => {
   const privacy = usePrivacy();
   const [copied, setCopied] = useState(false);
@@ -150,6 +153,11 @@ export const ServerCard: React.FC<ServerCardProps> = ({
   );
   const hasLiveHostMetrics = Boolean(telemetry && !probeUnavailable);
   const worstDisk = telemetry?.disks?.find((d) => d.health !== 'healthy') || telemetry?.disks?.[0];
+  const routeBadge = formatConnectionPathLabel(telemetry?.connectionPath, server.sshJumpHost);
+  const lastSeenRel = !online ? formatRelativeTimestamp(telemetry?.lastSeen) : null;
+  const edgeStorage = telemetry?.android?.storage;
+  const healthChecks = telemetry?.healthChecks || [];
+  const unhealthyChecks = healthChecks.filter((c) => c.status === 'degraded' || c.status === 'offline');
   const displayName = privacy.redactHostName(server.id, server.name);
   const displayIp = privacy.redactIp(server.tailscaleIp);
 
@@ -179,10 +187,34 @@ export const ServerCard: React.FC<ServerCardProps> = ({
     },
   ];
   if (telemetry?.temperatureC !== undefined) {
-    metaItems.push({ text: `${telemetry.temperatureC}°C` });
+    metaItems.push({
+      text: `${telemetry.temperatureC}°C`,
+      toneClass:
+        telemetry.temperatureC >= 42 && (server.platform === 'android' || server.platform === 'edge-android' || server.metricsMode === 'ssh-termux')
+          ? 'text-rose-400 font-medium'
+          : telemetry.temperatureC >= 38 && (server.platform === 'android' || server.platform === 'edge-android' || server.metricsMode === 'ssh-termux')
+            ? 'text-amber-400 font-medium'
+            : undefined,
+    });
   }
   if (telemetry?.batteryPercent !== undefined) {
-    metaItems.push({ text: `${telemetry.batteryPercent}% batt` });
+    const statusShort = telemetry.batteryStatus ? ` ${telemetry.batteryStatus}` : '';
+    metaItems.push({ text: `${telemetry.batteryPercent}%${statusShort}` });
+  }
+  if (telemetry?.android?.syncthingRunning !== undefined) {
+    metaItems.push({
+      text: telemetry.android.syncthingRunning ? 'Sync ON' : 'Sync OFF',
+      toneClass: telemetry.android.syncthingRunning ? 'text-emerald-400' : 'text-rose-400',
+    });
+  }
+  if (healthChecks.length > 0) {
+    metaItems.push({
+      text:
+        unhealthyChecks.length === 0
+          ? `${healthChecks.length}/${healthChecks.length} checks`
+          : `${unhealthyChecks.length} check warn`,
+      toneClass: unhealthyChecks.length > 0 ? 'text-amber-400 font-medium' : 'text-emerald-400',
+    });
   }
   if (worstDisk && worstDisk.health !== 'healthy') {
     metaItems.push({
@@ -233,11 +265,23 @@ export const ServerCard: React.FC<ServerCardProps> = ({
                   <h2 className="truncate text-[15px] font-semibold tracking-tight ink-1">
                     {displayName}
                   </h2>
+                  {routeBadge && (
+                    <span
+                      title={`Connection route: ${privacy.redactText(routeBadge.label)}`}
+                      className={`hidden sm:inline-flex rounded-full border px-1.5 py-0 text-[10px] font-medium shrink-0 ${
+                        routeBadge.isFallback ? 'badge-amber' : 'surface-chip ink-3'
+                      }`}
+                    >
+                      {privacy.redactText(routeBadge.label)}
+                    </span>
+                  )}
                 </div>
                 <p className="mt-0.5 truncate text-xs ink-3">
                   {!online && tailnetUp
-                    ? `Tailnet ${telemetry?.tailnetEndpoint ? telemetry.tailnetEndpoint.toLowerCase() : 'active'}`
-                    : `${telemetry?.uptime || server.os} · ${server.role}`}
+                    ? `Tailnet ${telemetry?.tailnetEndpoint ? telemetry.tailnetEndpoint.toLowerCase() : 'active'}${lastSeenRel ? ` · seen ${lastSeenRel}` : ''}`
+                    : !online && lastSeenRel
+                      ? `Offline · last seen ${lastSeenRel}`
+                      : `${telemetry?.uptime || server.os} · ${server.role}`}
                 </p>
               </div>
             </div>
@@ -299,6 +343,19 @@ export const ServerCard: React.FC<ServerCardProps> = ({
               ))}
             </div>
           </div>
+
+          {edgeStorage && (
+            <div className="mt-2.5 flex items-center justify-between gap-2 rounded-xl surface-chip px-2.5 py-1.5 text-[11px] ink-2">
+              <span className="truncate font-mono">
+                {edgeStorage.stagedFilesCount ?? 0} staged · {edgeStorage.stagedSizeMb ?? 0} MB
+              </span>
+              <span className="shrink-0 font-mono ink-3">
+                {edgeStorage.daysUntilCleanup !== undefined
+                  ? `Purge ${edgeStorage.daysUntilCleanup}d`
+                  : edgeStorage.cleanupStatus || 'Archive OK'}
+              </span>
+            </div>
+          )}
 
           {telemetry?.error && (!online || probeUnavailable) && (
             <div
@@ -370,6 +427,7 @@ export const ServerCard: React.FC<ServerCardProps> = ({
         onOpenTerminal={onOpenTerminal}
         onBrowseFiles={onBrowseFiles}
         onInspectDisks={onInspectDisks}
+        onDiagnoseHost={onDiagnoseHost}
       />
     </>
   );

@@ -12,11 +12,14 @@ import {
   Shield,
   SlidersHorizontal,
   Sparkles,
+  Stethoscope,
 } from 'lucide-react';
 import { buildAutoDiscoveredApps } from '../../shared/autoApps';
 import type {
   AuditRunRequest,
   AuditRunResult,
+  DiagnosticCategory,
+  DiagnosticsReport,
   OverviewPayload,
   SanitizedHomelabConfig,
   SanitizedServerConfig,
@@ -26,11 +29,13 @@ import { SecurityAuditView } from './components/audit/SecurityAuditView';
 import { CommandPalette } from './components/CommandPalette';
 import { CozyBackdrop, normalizeBackdropTheme } from './components/CozyBackdrop';
 import { DemoTourGuide, TOUR_STEPS, type TourStep } from './components/DemoTourGuide';
+import { DiagnosticsDrawer } from './components/DiagnosticsDrawer';
 import { FileExplorer } from './components/FileExplorer';
 import { FlowTopology } from './components/FlowTopology';
 import { GoblinDiagramModal } from './components/GoblinDiagramModal';
 import { LeftNavRail, WORKSPACE_NAV_ITEMS } from './components/LeftNavRail';
 import { MobileMoreSheet } from './components/MobileMoreSheet';
+import { NetworkSyncWidgets } from './components/NetworkSyncWidgets';
 import { OverviewClusterStrip, OverviewInsights } from './components/OverviewInsights';
 import { ServerCard } from './components/ServerCard';
 import { ServersAndDisks } from './components/ServersAndDisks';
@@ -189,6 +194,18 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('appearance');
   const [highlightSecretKey, setHighlightSecretKey] = useState<string | null>(null);
   const [goblinOpen, setGoblinOpen] = useState(false);
+  const [doctorOpen, setDoctorOpen] = useState(false);
+  const [doctorCategory, setDoctorCategory] = useState<DiagnosticCategory | 'all'>('all');
+  const [doctorServerId, setDoctorServerId] = useState<string | null>(null);
+  const [doctorReport, setDoctorReport] = useState<DiagnosticsReport | null>(null);
+  const openDoctor = useCallback(
+    (category: DiagnosticCategory | 'all' = 'all', serverId: string | null = null) => {
+      setDoctorCategory(category);
+      setDoctorServerId(serverId);
+      setDoctorOpen(true);
+    },
+    [],
+  );
   const [leftCollapsed, setLeftCollapsed] = useState(() => {
     try {
       const saved = localStorage.getItem(LEFT_COLLAPSED_KEY);
@@ -572,6 +589,25 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             )}
             <button
               type="button"
+              onClick={() => openDoctor('all', null)}
+              title="Run Cluster Doctor diagnostics (DNS, Docker, Syncthing & Edge)"
+              aria-label="Open Cluster Doctor diagnostics"
+              className="surface-chip relative inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-xs font-medium ink-2 hover:ink-1 cursor-pointer transition"
+            >
+              <Stethoscope className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Doctor</span>
+              {doctorReport && (doctorReport.counts.fail > 0 || doctorReport.counts.warn > 0) && (
+                <span
+                  aria-hidden="true"
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    doctorReport.counts.fail > 0 ? 'bg-rose-400' : 'bg-amber-400'
+                  }`}
+                />
+              )}
+            </button>
+
+            <button
+              type="button"
               onClick={privacy.toggle}
               title="Privacy / Screenshot Redaction Mode (⌘⇧P / Ctrl+Shift+P)"
               aria-label="Toggle privacy redaction mode"
@@ -692,10 +728,20 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                           setServersSectionTab('nodes');
                           navigate('servers');
                         }}
+                        onDiagnoseHost={(id) => openDoctor('all', id)}
                       />
                     ))}
                   </div>
                 </section>
+
+                <NetworkSyncWidgets
+                  adguard={overview?.adguard}
+                  syncthing={overview?.syncthing}
+                  onConfigureSecret={(insightType) =>
+                    openSettings('integrations', getSecretKeyForInsightType(insightType) ?? null)
+                  }
+                  onRunDiagnostics={(category) => openDoctor(category, null)}
+                />
 
                 <OverviewInsights
                   apps={combinedApps}
@@ -719,6 +765,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 containers={containers}
                 appHealth={appHealth}
                 appInsights={appInsights}
+                adguard={overview?.adguard}
+                syncthing={overview?.syncthing}
                 selectedHostFilter={appsHostFilter}
                 searchQuery={searchQuery}
                 compact={appearance.compactCards}
@@ -728,6 +776,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 onConfigureSecret={(insightType) =>
                   openSettings('integrations', getSecretKeyForInsightType(insightType) ?? null)
                 }
+                onRunDiagnostics={(category) => openDoctor(category, null)}
               />
             )}
 
@@ -806,6 +855,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 onOpenTerminal={openTerminal}
                 onBrowseFiles={(serverId, path) => openFiles(serverId, path)}
                 onCheckUpdates={onCheckUpdates}
+                onDiagnoseHost={(id) => openDoctor('all', id)}
               />
             )}
 
@@ -1021,6 +1071,18 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         onSelectStep={handleSelectTourStep}
         onTryAction={handleTourTryAction}
         onClose={handleCloseTour}
+      />
+
+      {/* Cluster Doctor Diagnostics Drawer */}
+      <DiagnosticsDrawer
+        open={doctorOpen}
+        config={config}
+        staticDemo={staticDemo}
+        initialCategory={doctorCategory}
+        initialServerId={doctorServerId}
+        report={doctorReport}
+        onReportChange={setDoctorReport}
+        onClose={() => setDoctorOpen(false)}
       />
     </div>
   );

@@ -18,6 +18,8 @@ integrations:
   portainerUrl: https://100.64.0.10:9443
   wudUrl: http://100.64.0.10:3002
   ntfyUrl: http://100.64.0.10:8086
+  adguardUrl: http://100.64.0.20:8083
+  syncthingUrl: http://100.64.0.10:8384
 
 servers:
   - id: cloud-node
@@ -89,9 +91,11 @@ servers:
     role: Mobile Edge & Backup Client
     mascot: pocket-bot
     accent: mint
+    platform: edge-android
     os: Android (Termux)
     arch: aarch64
     tailscaleIp: 100.64.0.30
+    lanIp: 192.168.1.80
     specs:
       cores: 8
       cpuModel: Kryo-4XX
@@ -102,6 +106,7 @@ servers:
       host: 100.64.0.30
       port: 8022
       username: u0_a100
+      jumpHost: home-node
       privateKeyPath: ~/.ssh/id_ed25519
       enabled: true
     metricsMode: ssh-termux
@@ -250,6 +255,20 @@ apps:
     accent: amber
     insightConfig:
       type: dozzle
+
+  - id: adguardhome
+    name: AdGuard Home
+    description: Network-wide DNS sinkhole & query filter
+    category: network
+    serverId: home-node
+    containerName: adguardhome
+    url: http://100.64.0.20:8083
+    altUrl: http://192.168.1.50:8083
+    icon: shield
+    accent: mint
+    featured: true
+    insightConfig:
+      type: adguard
 
 flows:
   - id: media-arr

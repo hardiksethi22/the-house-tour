@@ -1,8 +1,9 @@
 import React from 'react';
-import { ArrowUpRight, FolderOpen, Terminal } from 'lucide-react';
+import { ArrowUpRight, FolderOpen, Stethoscope, Terminal } from 'lucide-react';
 import type { HostTelemetry, SanitizedServerConfig } from '../../../shared/types';
 import { DetailSideCard } from './DetailSideCard';
 import { normalizeDisplayMountPath } from '../utils/format';
+import { formatConnectionPathLabel, formatRelativeTimestamp } from '../utils/health';
 import { usePrivacy } from '../utils/privacy';
 
 export interface HostDetailDrawerProps {
@@ -15,6 +16,7 @@ export interface HostDetailDrawerProps {
   onOpenTerminal: (server: SanitizedServerConfig) => void;
   onBrowseFiles: (server: SanitizedServerConfig) => void;
   onInspectDisks?: (serverId: string) => void;
+  onDiagnoseHost?: (serverId: string) => void;
 }
 
 /**
@@ -30,6 +32,7 @@ export const HostDetailDrawer: React.FC<HostDetailDrawerProps> = ({
   onOpenTerminal,
   onBrowseFiles,
   onInspectDisks,
+  onDiagnoseHost,
 }) => {
   const privacy = usePrivacy();
 
@@ -50,6 +53,10 @@ export const HostDetailDrawer: React.FC<HostDetailDrawerProps> = ({
   const displayName = privacy.redactHostName(server.id, server.name);
   const displayIp = privacy.redactIp(server.tailscaleIp);
   const disks = telemetry?.disks || [];
+  const routeBadge = formatConnectionPathLabel(telemetry?.connectionPath, server.sshJumpHost);
+  const lastSeenRel = formatRelativeTimestamp(telemetry?.lastSeen);
+  const edge = telemetry?.android;
+  const healthChecks = telemetry?.healthChecks || [];
 
   const statusLabel =
     online && !probeUnavailable
@@ -102,9 +109,21 @@ export const HostDetailDrawer: React.FC<HostDetailDrawerProps> = ({
                 onClose();
                 onInspectDisks(server.id);
               }}
-              className="ml-auto surface-chip inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium ink-1 cursor-pointer"
+              className="surface-chip inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium ink-1 cursor-pointer"
             >
               Disks & Stack <ArrowUpRight className="w-3.5 h-3.5" />
+            </button>
+          )}
+          {onDiagnoseHost && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onDiagnoseHost(server.id);
+              }}
+              className="ml-auto surface-chip inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium ink-1 cursor-pointer"
+            >
+              <Stethoscope className="w-3.5 h-3.5" /> Diagnose
             </button>
           )}
         </>
@@ -143,8 +162,18 @@ export const HostDetailDrawer: React.FC<HostDetailDrawerProps> = ({
               : server.metricsMode === 'ssh-termux'
                 ? ' · Battery n/a'
                 : ' · AC'}
+            {edge?.batteryVoltageMv ? ` · ${edge.batteryVoltageMv}mV` : ''}
           </span>
         </div>
+        {routeBadge && (
+          <div className="flex items-center justify-between gap-2 px-4 py-2.5">
+            <span className="ink-3">Transport & Seen</span>
+            <span className="font-mono font-medium ink-1 text-right tabular-nums">
+              {privacy.redactText(routeBadge.label)}
+              {lastSeenRel ? ` · ${lastSeenRel}` : ''}
+            </span>
+          </div>
+        )}
         <div className="flex items-center justify-between gap-2 px-4 py-2.5">
           <span className="ink-3">Tailscale Mesh</span>
           <span className="font-mono font-medium ink-1 text-right tabular-nums">
@@ -176,6 +205,99 @@ export const HostDetailDrawer: React.FC<HostDetailDrawerProps> = ({
         >
           {privacy.redactText(telemetry.error)}
         </div>
+      )}
+
+      {edge && (
+        <section className="space-y-2">
+          <h3 className="text-xs font-medium ink-3 px-0.5">
+            Edge Node Health & Rolling Storage
+          </h3>
+          <div className="liquid-glass-subtle rounded-2xl divide-y divide-white/[0.06] text-xs overflow-hidden">
+            <div className="flex flex-wrap items-center gap-1.5 px-4 py-2.5">
+              {edge.syncthingRunning !== undefined && (
+                <span className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${edge.syncthingRunning ? 'pill-ok' : 'pill-err'}`}>
+                  Syncthing {edge.syncthingRunning ? 'Active' : 'Stopped'}
+                </span>
+              )}
+              {edge.beszelAgentRunning !== undefined && (
+                <span className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${edge.beszelAgentRunning ? 'pill-ok' : 'pill-err'}`}>
+                  Beszel {edge.beszelAgentRunning ? 'Active' : 'Stopped'}
+                </span>
+              )}
+              {edge.wakeLockActive !== undefined && (
+                <span className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${edge.wakeLockActive ? 'pill-ok' : 'pill-warn'}`}>
+                  Wake-Lock {edge.wakeLockActive ? 'Held' : 'Inactive'}
+                </span>
+              )}
+              {edge.rootGranted !== undefined && (
+                <span className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${edge.rootGranted ? 'pill-ok' : 'pill-warn'}`}>
+                  Root {edge.rootGranted ? 'Magisk' : 'Limited'}
+                </span>
+              )}
+            </div>
+            {edge.storage && (
+              <>
+                <div className="flex items-center justify-between gap-2 px-4 py-2.5">
+                  <span className="ink-3">30d Archive Staging</span>
+                  <span className="font-mono font-medium ink-1 tabular-nums">
+                    {edge.storage.stagedFilesCount ?? 0} files · {edge.storage.stagedSizeMb ?? 0} MB
+                  </span>
+                </div>
+                {edge.storage.oldestFile && (
+                  <div className="flex items-center justify-between gap-2 px-4 py-2.5">
+                    <span className="ink-3">Oldest Staged File</span>
+                    <span className="font-mono ink-2 truncate max-w-[230px]">
+                      {privacy.redactText(edge.storage.oldestFile)}
+                    </span>
+                  </div>
+                )}
+                {(edge.storage.daysUntilCleanup !== undefined || edge.storage.nextCleanupIn) && (
+                  <div className="flex items-center justify-between gap-2 px-4 py-2.5">
+                    <span className="ink-3">Retention Schedule</span>
+                    <span className="font-mono ink-1 tabular-nums">
+                      {edge.storage.daysUntilCleanup !== undefined
+                        ? `${edge.storage.daysUntilCleanup}d remaining`
+                        : ''}
+                      {edge.storage.nextCleanupIn ? ` · Next: ${edge.storage.nextCleanupIn}` : ''}
+                    </span>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </section>
+      )}
+
+      {healthChecks.length > 0 && (
+        <section className="space-y-2">
+          <h3 className="text-xs font-medium ink-3 px-0.5">
+            Host Health Checks ({healthChecks.length})
+          </h3>
+          <div className="liquid-glass-subtle rounded-2xl divide-y divide-white/[0.06] overflow-hidden text-xs">
+            {healthChecks.map((hc) => (
+              <div key={hc.id} className="px-4 py-2.5 space-y-0.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold ink-1 truncate">{hc.name}</span>
+                  <span
+                    className={`rounded-full border px-2 py-0.5 text-[10.5px] font-medium shrink-0 ${
+                      hc.status === 'healthy'
+                        ? 'pill-ok'
+                        : hc.status === 'degraded'
+                          ? 'pill-warn'
+                          : hc.status === 'offline'
+                            ? 'pill-err'
+                            : 'surface-chip ink-3'
+                    }`}
+                  >
+                    {hc.status}
+                  </span>
+                </div>
+                <p className="ink-2 font-mono text-[11px]">{privacy.redactText(hc.summary)}</p>
+                {hc.detail && <p className="ink-3 text-[11px]">{privacy.redactText(hc.detail)}</p>}
+              </div>
+            ))}
+          </div>
+        </section>
       )}
 
       {disks.length > 0 && (

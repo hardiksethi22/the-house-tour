@@ -1,13 +1,21 @@
 import type {
+  AdGuardStatsSnapshot,
+  AdGuardTopItem,
   AppConfig,
   AppHealthStatus,
   AppInsight,
   AppInsightMetric,
   ContainerInfo,
+  HomelabConfig,
   HostTelemetry,
+  ServerConfig,
+  SyncthingDeviceStatus,
+  SyncthingFolderStatus,
+  SyncthingStatsSnapshot,
 } from '../shared/types.js';
 import { probeHttpEndpoint } from './httpProbe.js';
 import { getBasicAuthHeader, getSecretCredentials, getSecretValue } from './secrets.js';
+import { execSshRaw } from './sshClient.js';
 
 function formatBytesGb(bytes: number): string {
   if (bytes >= 1024 ** 4) return `${(bytes / 1024 ** 4).toFixed(2)} TB`;
@@ -104,6 +112,469 @@ function resolveAppCredentials(
   return {
     username: base.username,
     password: explicitPass?.trim() || base.password,
+  };
+}
+
+async function fetchJsonViaLoopbackSsh<T>(
+  server: ServerConfig | undefined,
+  port: number,
+  apiPath: string,
+  headers: Record<string, string> = {},
+): Promise<{ ok: boolean; status: number; errorReason?: string; data?: T }> {
+  if (!server?.ssh?.enabled || !Number.isInteger(port) || port < 1 || port > 65535) {
+    return { ok: false, status: 0 };
+  }
+  const safePath = apiPath.startsWith('/') ? apiPath : `/${apiPath}`;
+  // Pass auth/headers via curl stdin config so secrets never appear in remote shell argv or ps
+  const configLines: string[] = [
+    `url = "http://127.0.0.1:${port}${safePath}"`,
+    'silent',
+    'show-error',
+    'insecure',
+    'max-time = 2.5',
+    'write-out = "\\n__HTTP_CODE__%{http_code}"',
+  ];
+  for (const [k, v] of Object.entries(headers)) {
+    const cleanVal = v.replace(/[\r\n"]/g, '');
+    configLines.push(`header = "${k}: ${cleanVal}"`);
+  }
+  try {
+    const res = await execSshRaw(server, 'curl -K - 2>/dev/null || true', {
+      timeoutMs: 3800,
+      stdinData: `${configLines.join('\n')}\n`,
+      allowNonZero: true,
+    });
+    const out = res.stdout.toString('utf8');
+    const codeMatch = out.match(/__HTTP_CODE__(\d+)\s*$/);
+    const status = codeMatch ? Number(codeMatch[1]) : 0;
+    const body = out.replace(/__HTTP_CODE__\d+\s*$/, '').trim();
+    if (status === 0) {
+      return { ok: false, status: 0, errorReason: 'SSH loopback curl failed' };
+    }
+    if (status < 200 || status >= 300) {
+      return { ok: false, status, errorReason: `HTTP ${status}` };
+    }
+    try {
+      return { ok: true, status, data: JSON.parse(body || '{}') as T };
+    } catch {
+      return { ok: false, status, errorReason: 'Invalid JSON response' };
+    }
+  } catch (err) {
+    return { ok: false, status: 0, errorReason: err instanceof Error ? err.message : 'SSH loopback error' };
+  }
+}
+
+function parseAdGuardTopList(raw: unknown): AdGuardTopItem[] {
+  if (!Array.isArray(raw)) return [];
+  const items: AdGuardTopItem[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    for (const [name, count] of Object.entries(entry as Record<string, unknown>)) {
+      if (typeof count === 'number' && !Number.isNaN(count)) {
+        items.push({ name, count });
+      }
+    }
+  }
+  return items.slice(0, 6);
+}
+
+interface AdGuardStatusPayload {
+  version?: string;
+  dns_port?: number;
+  protection_enabled?: boolean;
+  running?: boolean;
+}
+
+interface AdGuardStatsPayload {
+  num_dns_queries?: number;
+  num_blocked_filtering?: number;
+  num_replaced_safebrowsing?: number;
+  num_replaced_parental?: number;
+  avg_processing_time?: number;
+  top_queried_domains?: Array<Record<string, number>>;
+  top_blocked_domains?: Array<Record<string, number>>;
+  top_clients?: Array<Record<string, number>>;
+  dns_queries?: number[];
+  blocked_filtering?: number[];
+}
+
+interface AdGuardDnsInfoPayload {
+  ratelimit?: number;
+  upstream_dns?: string[];
+}
+
+async function fetchAdGuardBundle(
+  baseUrl: string,
+  altUrl: string | undefined,
+  headers: Record<string, string>,
+  server?: ServerConfig,
+): Promise<{
+  statusRes: { ok: boolean; status: number; errorReason?: string; data?: AdGuardStatusPayload };
+  statsRes: { ok: boolean; status: number; errorReason?: string; data?: AdGuardStatsPayload };
+  dnsInfoRes: { ok: boolean; status: number; errorReason?: string; data?: AdGuardDnsInfoPayload };
+}> {
+  const tryBase = async (root: string) =>
+    Promise.all([
+      fetchJsonWithTimeout<AdGuardStatusPayload>(`${root}/control/status`, headers, 2000),
+      fetchJsonWithTimeout<AdGuardStatsPayload>(`${root}/control/stats`, headers, 2000),
+      fetchJsonWithTimeout<AdGuardDnsInfoPayload>(`${root}/control/dns_info`, headers, 2000),
+    ]);
+
+  let [statusRes, statsRes, dnsInfoRes] = await tryBase(baseUrl);
+  if (statusRes.status === 0 && altUrl && altUrl.replace(/\/$/, '') !== baseUrl) {
+    [statusRes, statsRes, dnsInfoRes] = await tryBase(altUrl.replace(/\/$/, ''));
+  }
+  if (statusRes.status === 0 && server?.ssh?.enabled) {
+    try {
+      const parsed = new URL(baseUrl);
+      const port = Number(parsed.port) || (parsed.protocol === 'https:' ? 443 : 80);
+      [statusRes, statsRes, dnsInfoRes] = await Promise.all([
+        fetchJsonViaLoopbackSsh<AdGuardStatusPayload>(server, port, '/control/status', headers),
+        fetchJsonViaLoopbackSsh<AdGuardStatsPayload>(server, port, '/control/stats', headers),
+        fetchJsonViaLoopbackSsh<AdGuardDnsInfoPayload>(server, port, '/control/dns_info', headers),
+      ]);
+    } catch {
+      // Ignore malformed baseUrl
+    }
+  }
+
+  return { statusRes, statsRes, dnsInfoRes };
+}
+
+export async function collectAdGuardSnapshot(
+  config: HomelabConfig,
+  containers: ContainerInfo[],
+  hosts: Record<string, HostTelemetry> = {},
+  discoveredApps: AppConfig[] = [],
+): Promise<AdGuardStatsSnapshot | undefined> {
+  const now = new Date().toISOString();
+  const allApps = [...config.apps, ...discoveredApps];
+  const matchedApp = allApps.find(
+    (a) =>
+      a.insightConfig?.type === 'adguard' ||
+      /adguard/i.test(`${a.id} ${a.containerName || ''} ${a.name}`),
+  );
+  const rawUrl = config.integrations.adguardUrl || matchedApp?.url;
+  if (!rawUrl) return undefined;
+
+  const serverId = matchedApp?.serverId || 'home-ts';
+  const server = config.servers.find((s) => s.id === serverId);
+  const baseUrl = rawUrl.replace(/\/$/, '');
+  const { username, password } = matchedApp
+    ? resolveAppCredentials(matchedApp, 'ADGUARD_USERNAME', 'ADGUARD_PASSWORD')
+    : getSecretCredentials('ADGUARD_USERNAME', 'ADGUARD_PASSWORD');
+  const headers = getBasicAuthHeader(username, password);
+  const hasCreds = Boolean(username && password);
+
+  const { statusRes, statsRes, dnsInfoRes } = await fetchAdGuardBundle(
+    baseUrl,
+    matchedApp?.altUrl,
+    headers,
+    server,
+  );
+
+  if (!statusRes.ok && (statusRes.status === 401 || statusRes.status === 403)) {
+    return {
+      appId: matchedApp?.id || 'adguardhome',
+      serverId,
+      url: matchedApp?.url || baseUrl,
+      status: 'auth-needed',
+      summary: hasCreds
+        ? 'AdGuard credentials rejected (HTTP 401)'
+        : 'Set ADGUARD_USERNAME / ADGUARD_PASSWORD for live DNS stats',
+      updatedAt: now,
+    };
+  }
+
+  if (statusRes.ok || statsRes.ok) {
+    const totalQueries = statsRes.data?.num_dns_queries ?? 0;
+    const blockedFiltering = statsRes.data?.num_blocked_filtering ?? 0;
+    const blockedPercent =
+      totalQueries > 0 ? Number(((blockedFiltering / totalQueries) * 100).toFixed(1)) : 0;
+    const rawAvg = statsRes.data?.avg_processing_time ?? 0;
+    const avgProcessingMs =
+      rawAvg > 0 ? Number((rawAvg < 1 ? rawAvg * 1000 : rawAvg).toFixed(1)) : undefined;
+    const ratelimit = dnsInfoRes.data?.ratelimit;
+    const ratelimitWarning =
+      typeof ratelimit === 'number' && ratelimit > 0
+        ? `Ratelimit is ${ratelimit}/s — set ratelimit: 0 to avoid throttling Docker bridge NAT DNS queries`
+        : undefined;
+
+    return {
+      appId: matchedApp?.id || 'adguardhome',
+      serverId,
+      url: matchedApp?.url || baseUrl,
+      status: statusRes.data?.protection_enabled === false ? 'degraded' : 'ok',
+      summary: `${totalQueries.toLocaleString()} queries · ${blockedPercent}% blocked${avgProcessingMs !== undefined ? ` · ${avgProcessingMs}ms avg` : ''}`,
+      protectionEnabled: statusRes.data?.protection_enabled,
+      running: statusRes.data?.running,
+      version: statusRes.data?.version,
+      dnsPort: statusRes.data?.dns_port,
+      ratelimit,
+      ratelimitWarning,
+      totalQueries,
+      blockedFiltering,
+      blockedPercent,
+      replacedSafebrowsing: statsRes.data?.num_replaced_safebrowsing,
+      replacedParental: statsRes.data?.num_replaced_parental,
+      avgProcessingMs,
+      topQueriedDomains: parseAdGuardTopList(statsRes.data?.top_queried_domains),
+      topBlockedDomains: parseAdGuardTopList(statsRes.data?.top_blocked_domains),
+      topClients: parseAdGuardTopList(statsRes.data?.top_clients),
+      upstreamServers: dnsInfoRes.data?.upstream_dns?.slice(0, 6),
+      dnsQueriesSeries: Array.isArray(statsRes.data?.dns_queries)
+        ? statsRes.data.dns_queries.slice(-24)
+        : undefined,
+      blockedSeries: Array.isArray(statsRes.data?.blocked_filtering)
+        ? statsRes.data.blocked_filtering.slice(-24)
+        : undefined,
+      updatedAt: now,
+    };
+  }
+
+  const hostOnline = hosts[serverId]?.online;
+  const linked = matchedApp?.containerName
+    ? containers.find((c) => c.serverId === serverId && c.name === matchedApp.containerName)
+    : containers.find((c) => c.serverId === serverId && /adguard/i.test(c.name));
+
+  return {
+    appId: matchedApp?.id || 'adguardhome',
+    serverId,
+    url: matchedApp?.url || baseUrl,
+    status: hostOnline === false ? 'offline' : linked?.state === 'running' ? 'degraded' : 'offline',
+    summary: !hasCreds
+      ? 'Set ADGUARD_USERNAME / ADGUARD_PASSWORD for live DNS stats'
+      : statusRes.errorReason || 'AdGuard Home API unreachable',
+    updatedAt: now,
+  };
+}
+
+export async function collectSyncthingSnapshot(
+  config: HomelabConfig,
+  containers: ContainerInfo[],
+  hosts: Record<string, HostTelemetry> = {},
+  discoveredApps: AppConfig[] = [],
+): Promise<SyncthingStatsSnapshot | undefined> {
+  const now = new Date().toISOString();
+  const allApps = [...config.apps, ...discoveredApps];
+  const matchedApp = allApps.find(
+    (a) =>
+      a.insightConfig?.type === 'syncthing' ||
+      /syncthing/i.test(`${a.id} ${a.containerName || ''} ${a.name}`),
+  );
+  const edgeHost = Object.values(hosts).find((h) => h.android?.syncthingRunning !== undefined);
+  const rawUrl = config.integrations.syncthingUrl || matchedApp?.url;
+  const serverId = matchedApp?.serverId || edgeHost?.serverId || config.servers[0]?.id || 'oci-arm-ts';
+  const server = config.servers.find((s) => s.id === serverId);
+  const edgeSyncRunning = edgeHost?.android?.syncthingRunning;
+  const edgeServerName = edgeHost
+    ? config.servers.find((s) => s.id === edgeHost.serverId)?.name || edgeHost.serverId
+    : undefined;
+
+  if (!rawUrl) {
+    if (edgeHost) {
+      return {
+        appId: 'syncthing',
+        serverId: edgeHost.serverId,
+        nodeName: edgeServerName || edgeHost.serverId,
+        status: edgeSyncRunning ? 'ok' : 'offline',
+        summary: edgeSyncRunning ? 'Edge Syncthing active' : 'Edge Syncthing not detected',
+        connectedDevices: edgeSyncRunning ? 1 : 0,
+        totalDevices: 1,
+        outOfSyncItems: 0,
+        folders: [],
+        devices: [],
+        edgeSyncRunning,
+        edgeSyncTarget: edgeServerName,
+        updatedAt: now,
+      };
+    }
+    return undefined;
+  }
+
+  const baseUrl = rawUrl.replace(/\/$/, '');
+  const apiKey =
+    (matchedApp ? resolveApiKey(matchedApp) : undefined) || getSecretValue('SYNCTHING_API_KEY');
+  const headers: Record<string, string> = apiKey ? { 'X-API-Key': apiKey } : {};
+
+  const fetchSt = async <T>(apiPath: string) => {
+    const primary = await fetchJsonWithTimeout<T>(`${baseUrl}${apiPath}`, headers, 2000);
+    if (primary.status !== 0) return primary;
+    if (matchedApp?.altUrl && matchedApp.altUrl.replace(/\/$/, '') !== baseUrl) {
+      const alt = await fetchJsonWithTimeout<T>(`${matchedApp.altUrl.replace(/\/$/, '')}${apiPath}`, headers, 2000);
+      if (alt.status !== 0) return alt;
+    }
+    if (server?.ssh?.enabled) {
+      try {
+        const parsed = new URL(baseUrl);
+        const port = Number(parsed.port) || 8384;
+        return await fetchJsonViaLoopbackSsh<T>(server, port, apiPath, headers);
+      } catch {
+        // ignore
+      }
+    }
+    return primary;
+  };
+
+  const health = await fetchSt<{ status?: string }>('/rest/noauth/health');
+
+  if (!apiKey) {
+    return {
+      appId: matchedApp?.id || 'syncthing',
+      serverId,
+      nodeName: server?.name || serverId,
+      url: baseUrl,
+      status: health.ok ? 'auth-needed' : hosts[serverId]?.online === false ? 'offline' : 'degraded',
+      summary: health.ok
+        ? 'Engine OK · set SYNCTHING_API_KEY for folder & device telemetry'
+        : health.errorReason || 'Syncthing unreachable',
+      connectedDevices: 0,
+      totalDevices: 0,
+      outOfSyncItems: 0,
+      folders: [],
+      devices: [],
+      edgeSyncRunning,
+      edgeSyncTarget: edgeServerName,
+      updatedAt: now,
+    };
+  }
+
+  const [statusRes, versionRes, connRes, foldersRes, devicesRes] = await Promise.all([
+    fetchSt<{ myID?: string; uptime?: number }>('/rest/system/status'),
+    fetchSt<{ version?: string }>('/rest/system/version'),
+    fetchSt<{
+      connections?: Record<
+        string,
+        { connected?: boolean; address?: string; paused?: boolean; clientVersion?: string }
+      >;
+    }>('/rest/system/connections'),
+    fetchSt<Array<{ id: string; label?: string; path?: string; paused?: boolean }>>('/rest/config/folders'),
+    fetchSt<Array<{ deviceID: string; name?: string; paused?: boolean }>>('/rest/config/devices'),
+  ]);
+
+  if (!statusRes.ok && (statusRes.status === 401 || statusRes.status === 403)) {
+    return {
+      appId: matchedApp?.id || 'syncthing',
+      serverId,
+      nodeName: server?.name || serverId,
+      url: baseUrl,
+      status: 'auth-needed',
+      summary: 'Invalid SYNCTHING_API_KEY (HTTP 403)',
+      connectedDevices: 0,
+      totalDevices: 0,
+      outOfSyncItems: 0,
+      folders: [],
+      devices: [],
+      edgeSyncRunning,
+      edgeSyncTarget: edgeServerName,
+      updatedAt: now,
+    };
+  }
+
+  const rawFolders = Array.isArray(foldersRes.data) ? foldersRes.data : [];
+  const rawDevices = Array.isArray(devicesRes.data) ? devicesRes.data : [];
+  const myId = statusRes.data?.myID;
+  const connMap = connRes.data?.connections || {};
+
+  const folderResults = await Promise.all(
+    rawFolders.slice(0, 10).map(async (f): Promise<SyncthingFolderStatus> => {
+      const [compRes, stRes] = await Promise.all([
+        fetchSt<{
+          completion?: number;
+          needItems?: number;
+          needBytes?: number;
+          globalItems?: number;
+          localItems?: number;
+        }>(`/rest/db/completion?folder=${encodeURIComponent(f.id)}`),
+        fetchSt<{
+          state?: string;
+          globalFiles?: number;
+          localFiles?: number;
+          needFiles?: number;
+          needBytes?: number;
+        }>(`/rest/db/status?folder=${encodeURIComponent(f.id)}`),
+      ]);
+      const completion =
+        typeof compRes.data?.completion === 'number'
+          ? Math.round(compRes.data.completion * 10) / 10
+          : 100;
+      const needItems = stRes.data?.needFiles ?? compRes.data?.needItems ?? 0;
+      return {
+        id: f.id,
+        label: f.label || f.id,
+        state: f.paused ? 'paused' : stRes.data?.state || 'idle',
+        completionPercent: completion,
+        needItems,
+        needBytes: stRes.data?.needBytes ?? compRes.data?.needBytes,
+        globalFiles: stRes.data?.globalFiles ?? compRes.data?.globalItems,
+        localFiles: stRes.data?.localFiles ?? compRes.data?.localItems,
+        path: f.path,
+      };
+    }),
+  );
+
+  const devices: SyncthingDeviceStatus[] = rawDevices
+    .filter((d) => d.deviceID && d.deviceID !== myId)
+    .map((d) => {
+      const c = connMap[d.deviceID];
+      return {
+        deviceId: d.deviceID,
+        name: d.name || d.deviceID.slice(0, 7),
+        connected: Boolean(c?.connected),
+        address: c?.address || undefined,
+        paused: Boolean(d.paused || c?.paused),
+        clientVersion: c?.clientVersion,
+      };
+    });
+
+  const connectedDevices = devices.filter((d) => d.connected).length;
+  const totalDevices = devices.length;
+  const outOfSyncItems = folderResults.reduce((acc, f) => acc + (f.needItems ?? 0), 0);
+  const overallCompletionPercent =
+    folderResults.length > 0
+      ? Number(
+          (
+            folderResults.reduce((sum, f) => sum + f.completionPercent, 0) / folderResults.length
+          ).toFixed(1),
+        )
+      : health.ok
+        ? 100
+        : undefined;
+
+  const isUp = statusRes.ok || health.ok;
+  const linked = matchedApp?.containerName
+    ? containers.find((c) => c.serverId === serverId && c.name === matchedApp.containerName)
+    : containers.find((c) => c.serverId === serverId && /syncthing/i.test(c.name));
+
+  return {
+    appId: matchedApp?.id || 'syncthing',
+    serverId,
+    nodeName: server?.name || serverId,
+    url: baseUrl,
+    status: !isUp
+      ? hosts[serverId]?.online === false
+        ? 'offline'
+        : linked?.state === 'running'
+          ? 'degraded'
+          : 'offline'
+      : outOfSyncItems > 0 || (overallCompletionPercent !== undefined && overallCompletionPercent < 100)
+        ? 'degraded'
+        : 'ok',
+    summary: !isUp
+      ? statusRes.errorReason || health.errorReason || 'Syncthing API unreachable'
+      : `${connectedDevices}/${totalDevices} peers connected · ${overallCompletionPercent ?? 100}% synced${outOfSyncItems > 0 ? ` (${outOfSyncItems} pending)` : ''}`,
+    myId,
+    version: versionRes.data?.version,
+    uptimeSec: statusRes.data?.uptime,
+    connectedDevices,
+    totalDevices,
+    overallCompletionPercent,
+    outOfSyncItems,
+    folders: folderResults,
+    devices,
+    edgeSyncRunning,
+    edgeSyncTarget: edgeServerName,
+    updatedAt: now,
   };
 }
 
@@ -579,8 +1050,94 @@ export async function collectSingleAppInsight(
       }
     }
 
+    if (kind === 'adguard') {
+      const { username, password } = resolveAppCredentials(
+        app,
+        'ADGUARD_USERNAME',
+        'ADGUARD_PASSWORD',
+      );
+      const authHeaders = getBasicAuthHeader(username, password);
+      const { statusRes, statsRes, dnsInfoRes } = await fetchAdGuardBundle(
+        baseUrl,
+        app.altUrl,
+        authHeaders,
+      );
+      if (statusRes.ok || statsRes.ok) {
+        const queries = statsRes.data?.num_dns_queries ?? 0;
+        const blocked = statsRes.data?.num_blocked_filtering ?? 0;
+        const pct = queries > 0 ? ((blocked / queries) * 100).toFixed(1) : '0.0';
+        const rawAvg = statsRes.data?.avg_processing_time ?? 0;
+        const avgMs = rawAvg > 0 ? `${(rawAvg < 1 ? rawAvg * 1000 : rawAvg).toFixed(1)}ms` : '—';
+        const rl = dnsInfoRes.data?.ratelimit;
+        return {
+          appId: app.id,
+          status: statusRes.data?.protection_enabled === false ? 'degraded' : 'ok',
+          summary: `${queries.toLocaleString()} queries · ${pct}% blocked · ${avgMs}`,
+          metrics: [
+            { label: 'Queries', value: queries.toLocaleString() },
+            { label: 'Blocked', value: `${pct}%` },
+            { label: 'Latency', value: avgMs },
+            ...(rl !== undefined ? [{ label: 'Ratelimit', value: `${rl}/s` }] : []),
+          ],
+          updatedAt: now,
+        };
+      }
+      if (statusRes.status === 401 || statusRes.status === 403) {
+        return {
+          appId: app.id,
+          status: 'auth-needed',
+          summary:
+            username && password
+              ? 'AdGuard credentials rejected (HTTP 401)'
+              : 'Set ADGUARD_USERNAME/PASSWORD for live DNS stats',
+          metrics: [],
+          updatedAt: now,
+        };
+      }
+      lastApiFailure = statusRes.errorReason || statsRes.errorReason;
+    }
+
     if (kind === 'syncthing') {
+      const stKey = apiKey || getSecretValue('SYNCTHING_API_KEY');
       const health = await fetchJsonWithTimeout<{ status?: string }>(`${baseUrl}/rest/noauth/health`);
+      if (stKey) {
+        const stHeaders = { 'X-API-Key': stKey };
+        const [comp, conn, folders] = await Promise.all([
+          fetchJsonWithTimeout<{ completion?: number; needItems?: number }>(
+            `${baseUrl}/rest/db/completion`,
+            stHeaders,
+          ),
+          fetchJsonWithTimeout<{ connections?: Record<string, { connected?: boolean }> }>(
+            `${baseUrl}/rest/system/connections`,
+            stHeaders,
+          ),
+          fetchJsonWithTimeout<Array<{ id: string }>>(`${baseUrl}/rest/config/folders`, stHeaders),
+        ]);
+        if (comp.ok || conn.ok || health.ok) {
+          const peers = Object.values(conn.data?.connections || {});
+          const connected = peers.filter((p) => p.connected).length;
+          const total = peers.length;
+          const pct =
+            typeof comp.data?.completion === 'number'
+              ? `${Math.round(comp.data.completion * 10) / 10}%`
+              : '100%';
+          const folderCount = Array.isArray(folders.data) ? folders.data.length : undefined;
+          return {
+            appId: app.id,
+            status:
+              typeof comp.data?.needItems === 'number' && comp.data.needItems > 0
+                ? 'degraded'
+                : 'ok',
+            summary: `${connected}/${total} peers · ${pct} synced`,
+            metrics: [
+              { label: 'Peers', value: `${connected}/${total}` },
+              { label: 'Synced', value: pct },
+              ...(folderCount !== undefined ? [{ label: 'Folders', value: String(folderCount) }] : []),
+            ],
+            updatedAt: now,
+          };
+        }
+      }
       if (health.ok) {
         return {
           appId: app.id,
@@ -590,6 +1147,7 @@ export async function collectSingleAppInsight(
           updatedAt: now,
         };
       }
+      lastApiFailure = health.errorReason;
     }
 
     if (kind === 'qbittorrent') {

@@ -307,12 +307,15 @@ export function applyBeszelFallbackToHost(
           ]
         : undefined;
 
+  const now = new Date().toISOString();
   return {
     ...host,
     online: true,
     source: 'live',
     error: undefined,
-    lastUpdated: new Date().toISOString(),
+    connectionPath: host.connectionPath || 'fallback:beszel',
+    lastUpdated: now,
+    lastSeen: now,
     uptime: uptimeText,
     loadAvg,
     cpuPercent: Number(cpuVal.toFixed(1)),

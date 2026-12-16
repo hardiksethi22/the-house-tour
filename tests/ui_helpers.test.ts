@@ -12,9 +12,14 @@ import { resolveAppAttentionBadge } from '../client/src/components/AppsAndInsigh
 import { resolveContainerNetworkMode } from '../client/src/components/ContainerDetailDrawer.js';
 import { WORKSPACE_NAV_GROUPS, WORKSPACE_NAV_ITEMS } from '../client/src/components/LeftNavRail.js';
 import { buildClusterAttentionItems } from '../client/src/components/OverviewInsights.js';
-import { getServiceHealthPresentation, isInsightAuthAttention } from '../client/src/utils/health.js';
+import {
+  formatConnectionPathLabel,
+  getServiceHealthPresentation,
+  isInsightAuthAttention,
+} from '../client/src/utils/health.js';
 import {
   buildStaticDemoAuditLatest,
+  buildStaticDemoDiagnosticsReport,
   buildStaticDemoOverview,
   STATIC_DEMO_CONFIG,
 } from '../client/src/utils/staticDemo.js';
@@ -94,6 +99,8 @@ describe('Integration Secrets Metadata Helpers', () => {
     expect(getSecretKeyForInsightType('uptime-kuma')).toBe('UPTIME_KUMA_SLUG');
     expect(getSecretKeyForInsightType('wud')).toBe('WUD_USERNAME');
     expect(getSecretKeyForInsightType('tailscale')).toBe('TAILSCALE_API_KEY');
+    expect(getSecretKeyForInsightType('adguard')).toBe('ADGUARD_USERNAME');
+    expect(getSecretKeyForInsightType('syncthing')).toBe('SYNCTHING_API_KEY');
 
     const beszelMeta = getIntegrationSecretMeta('beszel');
     expect(beszelMeta?.group.id).toBe('beszel');
@@ -107,7 +114,7 @@ describe('Integration Secrets Metadata Helpers', () => {
     expect(beszelPassMeta?.field.key).toBe('BESZEL_PASSWORD');
     expect(beszelPassMeta?.primaryKey).toBe('BESZEL_EMAIL');
 
-    for (const unmapped of ['nextcloud', 'vaultwarden', 'n8n', 'syncthing', 'dozzle', '', 'unknown']) {
+    for (const unmapped of ['nextcloud', 'vaultwarden', 'n8n', 'dozzle', '', 'unknown']) {
       expect(getIntegrationSecretMeta(unmapped)).toBeNull();
       expect(getSecretKeyForInsightType(unmapped)).toBeUndefined();
     }
@@ -648,5 +655,35 @@ describe('Service Health Presentation & Cluster Attention Triage', () => {
       className: 'pill-warn border',
       title: 'Telemetry timeout',
     });
+  });
+
+  it('formats SSH connection route badges and exposes static demo AdGuard, Syncthing, Edge Archive & Doctor fixtures', () => {
+    expect(formatConnectionPathLabel('direct')).toEqual({ label: 'Direct', isFallback: false });
+    expect(formatConnectionPathLabel('jump:home-ts')).toEqual({
+      label: 'Via home-ts',
+      isFallback: true,
+    });
+    expect(formatConnectionPathLabel('fallback:beszel')).toEqual({
+      label: 'Beszel Fallback',
+      isFallback: true,
+    });
+    expect(formatConnectionPathLabel(undefined, 'home-node')).toEqual({
+      label: 'Jump home-node',
+      isFallback: true,
+    });
+
+    const ov = buildStaticDemoOverview(STATIC_DEMO_CONFIG);
+    expect(ov.adguard?.totalQueries).toBeGreaterThan(0);
+    expect(ov.syncthing?.folders.length).toBeGreaterThan(0);
+    expect(ov.hosts['edge-node']?.android?.storage?.stagedFilesCount).toBeGreaterThan(0);
+    expect(ov.hosts['home-node']?.healthChecks?.some((h) => h.id === 'home-healthcheck')).toBe(
+      true,
+    );
+
+    const doc = buildStaticDemoDiagnosticsReport(STATIC_DEMO_CONFIG, {
+      category: 'syncthing-edge',
+    });
+    expect(doc.checks.length).toBeGreaterThan(0);
+    expect(doc.checks.every((c) => c.category === 'syncthing-edge')).toBe(true);
   });
 });

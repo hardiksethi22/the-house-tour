@@ -15,7 +15,8 @@ import {
 import { clearBeszelMetricsCache } from './beszelMetrics.js';
 import { createDockerClient, TelemetryService } from './collectors.js';
 import { loadHomelabConfig, sanitizeConfig } from './config.js';
-import { buildDemoLogs, buildDemoOverview } from './demoData.js';
+import { buildDemoDiagnosticsReport, buildDemoLogs, buildDemoOverview } from './demoData.js';
+import { getLatestDiagnosticsReport, runHomelabDiagnostics } from './diagnostics.js';
 import { DockerStreamDemuxer } from './dockerDemux.js';
 import {
   downloadServerFile,
@@ -27,7 +28,7 @@ import {
 } from './files.js';
 import { clearWudCache } from './imageUpdates.js';
 import { getConfiguredSecretKeys, getEnvSecretKeys, saveSecrets } from './secrets.js';
-import { execSshCommand } from './sshClient.js';
+import { execSshCommand, setSshClusterServers } from './sshClient.js';
 import { registerAuditRoutes } from './routes/audit.js';
 import { registerTailmeshRoutes } from './routes/tailmesh.js';
 import { attachWebSockets, CONTAINER_NAME_RE, verifyTerminalPin } from './wsHandlers.js';
@@ -40,6 +41,7 @@ export interface AppRuntime {
 
 export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
   const { config } = loaded;
+  setSshClusterServers(config.servers);
   const telemetry = new TelemetryService(config);
   const app = express();
   app.use(express.json());
@@ -222,6 +224,58 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
     try {
       const data = await telemetry.refreshUpdates();
       res.json(data);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.get('/api/adguard', async (req, res) => {
+    try {
+      if (isReqDemo(req)) {
+        res.json(buildDemoOverview(config).adguard ?? null);
+        return;
+      }
+      const ov = await telemetry.getOverview(req.query.force === '1');
+      res.json(ov.adguard ?? null);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.get('/api/syncthing', async (req, res) => {
+    try {
+      if (isReqDemo(req)) {
+        res.json(buildDemoOverview(config).syncthing ?? null);
+        return;
+      }
+      const ov = await telemetry.getOverview(req.query.force === '1');
+      res.json(ov.syncthing ?? null);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+    }
+  });
+
+  app.get('/api/diagnostics', (req, res) => {
+    if (isReqDemo(req)) {
+      res.json(buildDemoDiagnosticsReport(config));
+      return;
+    }
+    res.json(getLatestDiagnosticsReport());
+  });
+
+  app.post('/api/diagnostics/run', async (req, res) => {
+    try {
+      const body = (req.body || {}) as {
+        category?: 'dns-tailscale' | 'docker-network' | 'syncthing-edge' | 'host-health';
+        serverId?: string;
+      };
+      if (isReqDemo(req)) {
+        res.json(buildDemoDiagnosticsReport(config, body));
+        return;
+      }
+      const ov = await telemetry.getOverview();
+      const report = await runHomelabDiagnostics(config, ov, body);
+      res.json(report);
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
     }

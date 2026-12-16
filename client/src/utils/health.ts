@@ -153,3 +153,43 @@ export function getServiceHealthPresentation(
     summary: resolveCardSummary(app, state, resolvedReason, isDockerProbe, insight, linkedContainer),
   };
 }
+
+/**
+ * Formats host transport route (`direct`, `lan`, `jump:<id>`, `fallback:beszel`, `local`) into a crisp badge label.
+ */
+export function formatConnectionPathLabel(
+  connectionPath?: string,
+  fallbackJumpHost?: string,
+): { label: string; isFallback: boolean } | null {
+  if (connectionPath) {
+    if (connectionPath === 'direct') return { label: 'Direct', isFallback: false };
+    if (connectionPath === 'lan') return { label: 'LAN', isFallback: true };
+    if (connectionPath === 'local') return { label: 'Local', isFallback: false };
+    if (connectionPath === 'docker-tcp') return { label: 'Docker TCP', isFallback: true };
+    if (connectionPath === 'fallback:beszel') return { label: 'Beszel Fallback', isFallback: true };
+    if (connectionPath.startsWith('jump:')) {
+      return { label: `Via ${connectionPath.slice(5)}`, isFallback: true };
+    }
+    return { label: connectionPath, isFallback: false };
+  }
+  if (fallbackJumpHost) {
+    return { label: `Jump ${fallbackJumpHost}`, isFallback: true };
+  }
+  return null;
+}
+
+/**
+ * Formats an ISO timestamp into a concise relative age string (e.g. "2m ago", "3h ago").
+ */
+export function formatRelativeTimestamp(iso?: string): string | null {
+  if (!iso) return null;
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return null;
+  const diffSec = Math.max(0, Math.round((Date.now() - ts) / 1000));
+  if (diffSec < 60) return `${diffSec}s ago`;
+  const diffMin = Math.round(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.round(diffMin / 60);
+  if (diffHr < 48) return `${diffHr}h ago`;
+  return `${Math.round(diffHr / 24)}d ago`;
+}

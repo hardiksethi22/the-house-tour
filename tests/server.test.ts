@@ -15,7 +15,11 @@ import type {
   SanitizedHomelabConfig,
   ServerConfig,
 } from '../shared/types.js';
-import { collectSingleAppInsight } from '../server/appInsights.js';
+import {
+  collectAdGuardSnapshot,
+  collectSingleAppInsight,
+  collectSyncthingSnapshot,
+} from '../server/appInsights.js';
 import {
   hashPasswordScrypt,
   SESSION_COOKIE_NAME,
@@ -23,11 +27,14 @@ import {
 } from '../server/auth.js';
 import {
   buildFastProbeScript,
+  parseAndroidEdgeHealth,
+  parseLinuxHostHealth,
   parseProbeOutput,
   parseTailscaleStatusJson,
   probeAppHealth,
   reconcileServiceHealth,
 } from '../server/collectors.js';
+import { evaluateListeners } from '../server/collectors/securityAudit/listenersCheck.js';
 import { loadHomelabConfig, sanitizeConfig } from '../server/config.js';
 import { DockerStreamDemuxer } from '../server/dockerDemux.js';
 import {
@@ -2026,6 +2033,375 @@ describe('POST /api/secrets Metadata, Demo Guard & Cache Invalidation', () => {
       if (prevConfig === undefined) delete process.env.CONFIG_PATH;
       else process.env.CONFIG_PATH = prevConfig;
       fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('Android Edge Telemetry, ProxyJump & AdGuard/Syncthing/Doctor', () => {
+  it('fixes Android battery status: 4 (Not charging) even with AC powered, and parses __SYSFS__ + edge storage/health checks', () => {
+    const server: ServerConfig = {
+      id: 'nord',
+      name: 'nord',
+      hostname: 'oneplus-nord',
+      role: 'Mobile Edge',
+      mascot: 'pocket-bot',
+      accent: 'mint',
+      platform: 'edge-android',
+      os: 'Android (Termux)',
+      arch: 'aarch64',
+      tailscaleIp: '100.101.120.80',
+      lanIp: '192.168.29.147',
+      specs: { cores: 8, cpuModel: 'Kryo-4XX', memoryGb: 7.2 },
+      docker: { mode: 'none' },
+      ssh: {
+        host: '100.101.120.80',
+        port: 8022,
+        username: 'u0_a286',
+        jumpHost: 'home-ts',
+        enabled: true,
+      },
+      metricsMode: 'ssh-termux',
+    };
+
+    const dumpsysProbe = [
+      '__UPTIME__',
+      'cat /proc/uptime: 108000.00',
+      '__MEM__',
+      'MemTotal: 7549747 kB',
+      'MemAvailable: 3774873 kB',
+      '__BATT__',
+      'Current Battery Service state:\n  AC powered: true\n  status: 4\n  level: 69\n  temperature: 293',
+    ].join('\n');
+
+    const dumpsysParsed = parseProbeOutput(server, dumpsysProbe, []);
+    expect(dumpsysParsed.batteryPercent).toBe(69);
+    expect(dumpsysParsed.batteryStatus).toBe('Not charging');
+    expect(dumpsysParsed.temperatureC).toBe(29.3);
+
+    const sysfsProbe = [
+      '__UPTIME__',
+      '108000.00',
+      '__MEM__',
+      'MemTotal: 7549747 kB',
+      'MemAvailable: 3774873 kB',
+      '__BATT__',
+      '__SYSFS__69|Not charging|293|3923000|0|Good',
+    ].join('\n');
+
+    const sysfsParsed = parseProbeOutput(server, sysfsProbe, []);
+    expect(sysfsParsed.batteryPercent).toBe(69);
+    expect(sysfsParsed.batteryStatus).toBe('Not charging');
+    expect(sysfsParsed.temperatureC).toBe(29.3);
+    expect(sysfsParsed.android?.batteryVoltageMv).toBe(3923);
+    expect(sysfsParsed.android?.batteryCurrentMa).toBe(0);
+    expect(sysfsParsed.android?.batteryHealth).toBe('Good');
+
+    const rawEdgeHealth = [
+      '__NORD_STATUS__',
+      '{"staged_files_count":142,"staged_size_mb":486.4,"oldest_file":"IMG_001.jpg","days_until_oldest_file_deleted":2,"next_cleanup_check_in":"3h 40m"}',
+      '__NORD_HEALTH__',
+      '200',
+      '__SYNCTHING_HEALTH__',
+      '{"status":"OK"}',
+      '__EDGE_ROOT__',
+      'UID=0',
+      'WAKELOCK_PROC=1234 termux-wake-lock',
+      'SYNCTHING=2345 com.github.catfriend1.syncthingfork',
+      'BESZEL=3456 beszel-agent',
+      'TAILSCALE=100.101.120.80',
+      'BOOT_SCRIPTS=90-beszel-agent.sh 95-tailscale-watchdog.sh',
+    ].join('\n');
+    const edgeParsed = parseAndroidEdgeHealth(rawEdgeHealth);
+    expect(edgeParsed.android.rootGranted).toBe(true);
+    expect(edgeParsed.android.wakeLockActive).toBe(true);
+    expect(edgeParsed.android.syncthingRunning).toBe(true);
+    expect(edgeParsed.android.beszelAgentRunning).toBe(true);
+    expect(edgeParsed.android.storage?.stagedFilesCount).toBe(142);
+    expect(edgeParsed.android.storage?.daysUntilCleanup).toBe(2);
+    expect(edgeParsed.healthChecks.every((h) => h.status === 'healthy')).toBe(true);
+
+    const rawLinuxHealth = [
+      '__HC_SERVICE__',
+      'TIMER=active',
+      'SVC_ACTIVE=inactive',
+      'SVC_SHOW=success|0|Wed 2026-12-16 01:00:00 UTC',
+      '__HC_TS__',
+      '  "CorpDNS": false,',
+      '__HC_ADGUARD__',
+      'ADGUARD_HTTP=1',
+      'DNS_53=1',
+      '__HC_DOCKER__',
+      '27.4.1|14|14',
+    ].join('\n');
+    const linuxChecks = parseLinuxHostHealth(rawLinuxHealth);
+    expect(linuxChecks).toHaveLength(4);
+    expect(linuxChecks.every((c) => c.status === 'healthy')).toBe(true);
+  });
+
+  it('parses ProxyJump without letting wildcard Host * override explicit stanza fields, and normalizes platform/jumpHost in YAML', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'homelab-jump-'));
+    const cfgFile = path.join(tmpDir, 'config');
+    fs.writeFileSync(
+      cfgFile,
+      [
+        'Host *',
+        '  User wrong-global-user',
+        '  IdentityFile ~/.ssh/id_wildcard',
+        '',
+        'Host nord',
+        '  HostName 100.101.120.80',
+        '  User u0_a286',
+        '  Port 8022',
+        '  ProxyJump home-ts',
+        '  IdentityFile ~/.ssh/id_nord',
+      ].join('\n'),
+    );
+
+    try {
+      const nord = parseSshConfig(['nord'], [cfgFile]);
+      expect(nord.user).toBe('u0_a286');
+      expect(nord.port).toBe(8022);
+      expect(nord.proxyJump).toBe('home-ts');
+      expect(nord.identityFiles[0]).toContain('id_nord');
+      expect(nord.identityFiles[1]).toContain('id_wildcard');
+
+      const normalized = validateAndNormalizeConfig(
+        {
+          brand: { name: 'Lab' },
+          integrations: {
+            adguardUrl: 'http://100.64.0.20:8083',
+            syncthingUrl: 'http://100.64.0.10:8384',
+          },
+          servers: [
+            {
+              id: 'home-node',
+              name: 'Home',
+              tailscaleIp: '100.64.0.20',
+              ssh: { host: '100.64.0.20', username: 'admin', enabled: true },
+            },
+            {
+              id: 'nord',
+              name: 'Nord',
+              platform: 'edge-android',
+              tailscaleIp: '100.64.0.30',
+              lanIp: '192.168.1.80',
+              sshUser: 'u0_a286',
+              sshPort: 8022,
+              jumpHost: 'home-node',
+            },
+          ],
+          apps: [
+            {
+              id: 'adguardhome',
+              name: 'AdGuard Home',
+              serverId: 'home-node',
+              url: 'http://100.64.0.20:8083',
+              insightConfig: { type: 'adguard' },
+            },
+          ],
+        },
+        'test.yaml',
+        false,
+      );
+      expect(normalized.servers[1].platform).toBe('edge-android');
+      expect(normalized.servers[1].metricsMode).toBe('ssh-termux');
+      expect(normalized.servers[1].ssh?.jumpHost).toBe('home-node');
+      expect(normalized.integrations.adguardUrl).toBe('http://100.64.0.20:8083');
+      expect(normalized.integrations.syncthingUrl).toBe('http://100.64.0.10:8384');
+      expect(normalized.apps[0].insightConfig?.type).toBe('adguard');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('collects live AdGuard stats (with ratelimit warning) & Syncthing folder/peer completion, and exposes /api/adguard, /api/syncthing, /api/diagnostics/run', async () => {
+    const prevAdgUser = process.env.ADGUARD_USERNAME;
+    const prevAdgPass = process.env.ADGUARD_PASSWORD;
+    const prevStKey = process.env.SYNCTHING_API_KEY;
+    const prevDemo = process.env.DEMO_MODE;
+    const prevReadOnly = process.env.READ_ONLY;
+    const prevConfig = process.env.CONFIG_PATH;
+
+    process.env.ADGUARD_USERNAME = 'admin';
+    process.env.ADGUARD_PASSWORD = 'secret';
+    process.env.SYNCTHING_API_KEY = 'st-key-xyz';
+
+    const mockServer = http.createServer((req, res) => {
+      res.setHeader('Content-Type', 'application/json');
+      if (req.url === '/control/status') {
+        const expected = `Basic ${Buffer.from('admin:secret').toString('base64')}`;
+        if (req.headers.authorization !== expected) {
+          res.statusCode = 401;
+          res.end('{}');
+          return;
+        }
+        res.end(JSON.stringify({ version: 'v0.107.56', dns_port: 53, protection_enabled: true, running: true }));
+        return;
+      }
+      if (req.url === '/control/stats') {
+        res.end(
+          JSON.stringify({
+            num_dns_queries: 50000,
+            num_blocked_filtering: 12500,
+            avg_processing_time: 0.0124,
+            top_queried_domains: [{ 'github.com': 420 }],
+            top_blocked_domains: [{ 'doubleclick.net': 310 }],
+            top_clients: [{ '100.64.0.20': 1200 }],
+            dns_queries: [100, 120],
+            blocked_filtering: [25, 30],
+          }),
+        );
+        return;
+      }
+      if (req.url === '/control/dns_info') {
+        res.end(JSON.stringify({ ratelimit: 20, upstream_dns: ['https://dns.quad9.net/dns-query'] }));
+        return;
+      }
+      if (req.url === '/rest/noauth/health') {
+        res.end(JSON.stringify({ status: 'OK' }));
+        return;
+      }
+      if (req.headers['x-api-key'] === 'st-key-xyz') {
+        if (req.url === '/rest/system/status') {
+          res.end(JSON.stringify({ myID: 'SELF-ID', uptime: 3600 }));
+          return;
+        }
+        if (req.url === '/rest/system/version') {
+          res.end(JSON.stringify({ version: 'v1.29.2' }));
+          return;
+        }
+        if (req.url === '/rest/system/connections') {
+          res.end(
+            JSON.stringify({
+              connections: { 'PEER-1': { connected: true, address: '100.64.0.30:22000', paused: false } },
+            }),
+          );
+          return;
+        }
+        if (req.url === '/rest/config/folders') {
+          res.end(JSON.stringify([{ id: 'cam', label: 'Camera', path: '/data/cam' }]));
+          return;
+        }
+        if (req.url === '/rest/config/devices') {
+          res.end(JSON.stringify([{ deviceID: 'SELF-ID', name: 'Cloud' }, { deviceID: 'PEER-1', name: 'Nord' }]));
+          return;
+        }
+        if (req.url?.startsWith('/rest/db/completion')) {
+          res.end(JSON.stringify({ completion: 99.5, needItems: 2 }));
+          return;
+        }
+        if (req.url?.startsWith('/rest/db/status')) {
+          res.end(JSON.stringify({ state: 'syncing', globalFiles: 400, localFiles: 398, needFiles: 2 }));
+          return;
+        }
+      }
+      res.statusCode = 404;
+      res.end('{}');
+    });
+    await new Promise<void>((resolve) => mockServer.listen(0, '127.0.0.1', resolve));
+    const addr = mockServer.address();
+    if (!addr || typeof addr === 'string') throw new Error('Mock bind error');
+    const mockUrl = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      const cfg = validateAndNormalizeConfig(
+        {
+          brand: { name: 'Lab' },
+          integrations: { adguardUrl: mockUrl, syncthingUrl: mockUrl },
+          servers: [{ id: 'home-node', name: 'Home', tailscaleIp: '100.64.0.20' }],
+          apps: [
+            { id: 'adguardhome', name: 'AdGuard', serverId: 'home-node', url: mockUrl, insightConfig: { type: 'adguard' } },
+            { id: 'syncthing', name: 'Syncthing', serverId: 'home-node', url: mockUrl, insightConfig: { type: 'syncthing' } },
+          ],
+        },
+        'mock.yaml',
+        false,
+      );
+      const hosts: OverviewPayload['hosts'] = {
+        'home-node': {
+          serverId: 'home-node',
+          online: true,
+          source: 'live',
+          lastUpdated: new Date().toISOString(),
+          uptime: 'up 1d',
+          cpuPercent: 10,
+          memoryUsedGb: 2,
+          memoryTotalGb: 8,
+          memoryPercent: 25,
+          containersRunning: 2,
+          containersTotal: 2,
+        },
+      };
+
+      const adg = await collectAdGuardSnapshot(cfg, [], hosts);
+      expect(adg?.status).toBe('ok');
+      expect(adg?.totalQueries).toBe(50000);
+      expect(adg?.blockedPercent).toBe(25);
+      expect(adg?.avgProcessingMs).toBe(12.4);
+      expect(adg?.ratelimit).toBe(20);
+      expect(adg?.ratelimitWarning).toContain('ratelimit: 0');
+
+      const st = await collectSyncthingSnapshot(cfg, [], hosts);
+      expect(st?.status).toBe('degraded');
+      expect(st?.connectedDevices).toBe(1);
+      expect(st?.totalDevices).toBe(1);
+      expect(st?.outOfSyncItems).toBe(2);
+      expect(st?.folders[0].completionPercent).toBe(99.5);
+
+      // Verify firewall-confirmed listener downgrade keeps crit at 0
+      const evalListeners = evaluateListeners({
+        serverId: 'home-node',
+        nodeLabel: 'Home',
+        layer: 'home-lan',
+        ssRaw: 'tcp LISTEN 0 64 0.0.0.0:2049 0.0.0.0:*\ntcp LISTEN 0 64 0.0.0.0:445 0.0.0.0:*',
+        isFirewallConfirmedActive: true,
+        checkedAt: new Date().toISOString(),
+      });
+      expect(evalListeners.findings.some((f) => f.severity === 'crit')).toBe(false);
+      expect(evalListeners.findings.some((f) => f.severity === 'warn')).toBe(true);
+
+      // Demo runtime HTTP endpoints (AdGuard, Syncthing, Read-Only Doctor)
+      process.env.DEMO_MODE = 'true';
+      process.env.READ_ONLY = 'true';
+      process.env.CONFIG_PATH = path.resolve(process.cwd(), 'config/homelab.example.yaml');
+      const runtime = createAppRuntime(loadHomelabConfig(process.cwd()));
+      const appHttp = http.createServer(runtime.app);
+      await new Promise<void>((resolve) => appHttp.listen(0, '127.0.0.1', resolve));
+      const appAddr = appHttp.address();
+      if (!appAddr || typeof appAddr === 'string') throw new Error('Bind fail');
+      const base = `http://127.0.0.1:${appAddr.port}`;
+      try {
+        const [rAdg, rSt, rDoc] = await Promise.all([
+          fetch(`${base}/api/adguard`).then((r) => r.json() as Promise<{ totalQueries: number }>),
+          fetch(`${base}/api/syncthing`).then((r) => r.json() as Promise<{ connectedDevices: number }>),
+          fetch(`${base}/api/diagnostics/run`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ category: 'dns-tailscale' }),
+          }).then((r) => r.json() as Promise<{ mode: string; checks: Array<{ category: string }> }>),
+        ]);
+        expect(rAdg.totalQueries).toBeGreaterThan(0);
+        expect(rSt.connectedDevices).toBeGreaterThan(0);
+        expect(rDoc.mode).toBe('demo');
+        expect(rDoc.checks.every((c) => c.category === 'dns-tailscale')).toBe(true);
+      } finally {
+        runtime.telemetry.stop();
+        await new Promise<void>((resolve) => appHttp.close(() => resolve()));
+      }
+    } finally {
+      await new Promise<void>((resolve) => mockServer.close(() => resolve()));
+      if (prevAdgUser === undefined) delete process.env.ADGUARD_USERNAME;
+      else process.env.ADGUARD_USERNAME = prevAdgUser;
+      if (prevAdgPass === undefined) delete process.env.ADGUARD_PASSWORD;
+      else process.env.ADGUARD_PASSWORD = prevAdgPass;
+      if (prevStKey === undefined) delete process.env.SYNCTHING_API_KEY;
+      else process.env.SYNCTHING_API_KEY = prevStKey;
+      if (prevDemo === undefined) delete process.env.DEMO_MODE;
+      else process.env.DEMO_MODE = prevDemo;
+      if (prevReadOnly === undefined) delete process.env.READ_ONLY;
+      else process.env.READ_ONLY = prevReadOnly;
+      if (prevConfig === undefined) delete process.env.CONFIG_PATH;
+      else process.env.CONFIG_PATH = prevConfig;
     }
   });
 });

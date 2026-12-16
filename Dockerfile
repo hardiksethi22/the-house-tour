@@ -18,7 +18,8 @@ ENV NODE_ENV=production
 ENV PORT=3000
 
 # GNU coreutils provides full `df -kP -T -x ...` support for Linux host/NFS volume probes
-RUN apk add --no-cache coreutils
+# iproute2 provides `ss` for live local listening socket security audits
+RUN apk add --no-cache coreutils iproute2
 
 COPY package.json package-lock.json* ./
 RUN npm ci --omit=dev --no-audit --no-fund || npm install --omit=dev --no-audit --no-fund

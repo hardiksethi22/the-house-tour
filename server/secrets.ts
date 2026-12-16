@@ -16,6 +16,9 @@ export interface HomelabSecrets {
   WUD_USERNAME?: string;
   WUD_PASSWORD?: string;
   TAILSCALE_API_KEY?: string;
+  ADGUARD_USERNAME?: string;
+  ADGUARD_PASSWORD?: string;
+  SYNCTHING_API_KEY?: string;
 }
 
 export const ALLOWED_SECRET_KEYS: ReadonlyArray<keyof HomelabSecrets> = [
@@ -33,6 +36,9 @@ export const ALLOWED_SECRET_KEYS: ReadonlyArray<keyof HomelabSecrets> = [
   'WUD_USERNAME',
   'WUD_PASSWORD',
   'TAILSCALE_API_KEY',
+  'ADGUARD_USERNAME',
+  'ADGUARD_PASSWORD',
+  'SYNCTHING_API_KEY',
 ];
 
 export function resolveSecretsPath(cwd = process.cwd()): string {

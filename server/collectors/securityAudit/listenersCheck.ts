@@ -98,6 +98,8 @@ export interface ListenersEvalResult {
   listeners: ParsedListener[];
   hasWildcardIpv6Listeners: boolean;
   findings: AuditFinding[];
+  ssRaw?: string;
+  checkedAt?: string;
 }
 
 export function evaluateListeners(input: {
@@ -309,12 +311,15 @@ export function evaluateListeners(input: {
     listeners,
     hasWildcardIpv6Listeners,
     findings,
+    ssRaw,
+    checkedAt,
   };
 }
 
 export async function runListenersCheck(
   server: ServerConfig,
   override?: SecurityAuditNodeOverride,
+  isFirewallConfirmedActive = false,
 ): Promise<ListenersEvalResult> {
   const checkedAt = new Date().toISOString();
   const layer = getAuditLayerForNode(server);
@@ -334,6 +339,7 @@ export async function runListenersCheck(
     layer,
     ssRaw,
     override,
+    isFirewallConfirmedActive,
     checkedAt,
   });
 }

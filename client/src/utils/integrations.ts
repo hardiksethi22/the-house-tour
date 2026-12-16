@@ -19,7 +19,10 @@ export type IntegrationSecretKey =
   | 'UPTIME_KUMA_SLUG'
   | 'WUD_USERNAME'
   | 'WUD_PASSWORD'
-  | 'TAILSCALE_API_KEY';
+  | 'TAILSCALE_API_KEY'
+  | 'ADGUARD_USERNAME'
+  | 'ADGUARD_PASSWORD'
+  | 'SYNCTHING_API_KEY';
 
 export type IntegrationGroupId =
   | 'immich'
@@ -32,7 +35,9 @@ export type IntegrationGroupId =
   | 'qbittorrent'
   | 'uptime-kuma'
   | 'wud'
-  | 'tailscale';
+  | 'tailscale'
+  | 'adguard'
+  | 'syncthing';
 
 export interface IntegrationSecretField {
   key: IntegrationSecretKey;
@@ -262,6 +267,45 @@ export const INTEGRATION_SECRET_GROUPS: ReadonlyArray<IntegrationSecretGroup> = 
       },
     ],
   },
+  {
+    id: 'adguard',
+    name: 'AdGuard Home',
+    description: 'DNS queries, adblock ratio, latency & rate-limit safety via /control/stats.',
+    icon: 'shield',
+    accent: 'mint',
+    primaryKey: 'ADGUARD_USERNAME',
+    fields: [
+      {
+        key: 'ADGUARD_USERNAME',
+        label: 'AdGuard Username',
+        placeholder: 'admin',
+        secret: false,
+      },
+      {
+        key: 'ADGUARD_PASSWORD',
+        label: 'AdGuard Password',
+        placeholder: 'Enter AdGuard WebUI password...',
+        secret: true,
+      },
+    ],
+  },
+  {
+    id: 'syncthing',
+    name: 'Syncthing',
+    description: 'Folder completion %, out-of-sync queue & peer connectivity via X-API-Key.',
+    icon: 'refresh-cw',
+    accent: 'sky',
+    primaryKey: 'SYNCTHING_API_KEY',
+    fields: [
+      {
+        key: 'SYNCTHING_API_KEY',
+        label: 'Syncthing API Key',
+        placeholder: 'Paste Syncthing REST API key...',
+        secret: true,
+        hint: 'Sent in X-API-Key header to :8384/rest/* endpoints.',
+      },
+    ],
+  },
 ];
 
 const GROUP_BY_ID = new Map<string, IntegrationSecretGroup>(
@@ -343,6 +387,8 @@ export function orderIntegrationGroupsForConfig(
   if (config.integrations?.beszelUrl) activeIds.add('beszel');
   if (config.integrations?.uptimeKumaUrl) activeIds.add('uptime-kuma');
   if (config.integrations?.wudUrl) activeIds.add('wud');
+  if (config.integrations?.adguardUrl) activeIds.add('adguard');
+  if (config.integrations?.syncthingUrl) activeIds.add('syncthing');
   if (config.tailscale) activeIds.add('tailscale');
 
   const active: OrderedIntegrationGroup[] = [];

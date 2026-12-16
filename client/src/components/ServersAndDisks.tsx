@@ -17,6 +17,7 @@ import {
   ScrollText,
   Search,
   Server,
+  Stethoscope,
   Terminal,
   Thermometer,
 } from 'lucide-react';
@@ -24,7 +25,9 @@ import { isContainerMappedToApp } from '../../../shared/autoApps';
 import type { AppConfig, ContainerInfo, HostTelemetry, SanitizedServerConfig } from '../../../shared/types';
 import { AppIcon } from './AppIcon';
 import { DetailSideCard } from './DetailSideCard';
+import { HostDetailDrawer } from './HostDetailDrawer';
 import { formatImageUpdateLabel, formatMemoryMb, normalizeDisplayMountPath } from '../utils/format';
+import { formatConnectionPathLabel, formatRelativeTimestamp } from '../utils/health';
 import { copyToClipboard } from '../utils/clipboard';
 import { usePrivacy } from '../utils/privacy';
 
@@ -45,6 +48,7 @@ interface ServersAndDisksProps {
   onOpenTerminal: (server: SanitizedServerConfig) => void;
   onBrowseFiles: (serverId: string, path?: string) => void;
   onCheckUpdates: () => Promise<void>;
+  onDiagnoseHost?: (serverId: string) => void;
 }
 
 export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
@@ -64,6 +68,7 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
   onOpenTerminal,
   onBrowseFiles,
   onCheckUpdates,
+  onDiagnoseHost,
 }) => {
   const privacy = usePrivacy();
   const [query, setQuery] = useState('');
@@ -214,6 +219,8 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                   ? 'bg-amber-400'
                   : 'bg-emerald-400';
 
+            const routeBadge = formatConnectionPathLabel(telemetry?.connectionPath, srv.sshJumpHost);
+            const lastSeenRel = !telemetry?.online ? formatRelativeTimestamp(telemetry?.lastSeen) : null;
             const tempTone =
               telemetry?.temperatureC === undefined
                 ? 'ink-2'
@@ -265,6 +272,20 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                     <span className="hidden sm:inline text-[11px] ink-3 truncate">
                       {srv.os} · {srv.arch}
                     </span>
+                    {routeBadge && (
+                      <span
+                        className={`rounded-full border px-2 py-0.5 text-[10.5px] font-medium ${
+                          routeBadge.isFallback ? 'badge-amber' : 'surface-chip ink-3'
+                        }`}
+                      >
+                        {privacy.redactText(routeBadge.label)}
+                      </span>
+                    )}
+                    {lastSeenRel && (
+                      <span className="font-mono text-[10.5px] ink-3">
+                        seen {lastSeenRel}
+                      </span>
+                    )}
                     {telemetry?.batteryPercent !== undefined && (
                       <span
                         title={`Battery: ${telemetry.batteryPercent}% (${telemetry.batteryStatus || 'Status'})`}
@@ -296,6 +317,19 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                         {srv.externalLinks.consoleLabel || (srv.externalLinks.casaosUrl ? 'CasaOS' : 'Console')}
                         <ExternalLink className="w-2.5 h-2.5 opacity-75" />
                       </a>
+                    )}
+                    {onDiagnoseHost && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onDiagnoseHost(srv.id);
+                        }}
+                        className="surface-chip inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium ink-1 cursor-pointer"
+                        title={`Run diagnostics on ${privacy.redactHostName(srv.id, srv.name)}`}
+                      >
+                        <Stethoscope className="w-3 h-3 ink-2" /> Doctor
+                      </button>
                     )}
                     <button
                       type="button"
@@ -434,6 +468,38 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                     {tailnetUp ? 'Tailnet active · ' : ''}
                     {privacy.redactText(telemetry.error)}
                   </p>
+                )}
+
+                {/* Edge Archive Storage & Host Health Checks Strip */}
+                {(telemetry?.android?.storage || (telemetry?.healthChecks && telemetry.healthChecks.length > 0)) && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                    {telemetry?.android?.storage && (
+                      <span className="surface-chip rounded-full px-2.5 py-0.5 text-[11px] font-mono ink-2">
+                        Archive: {telemetry.android.storage.stagedFilesCount ?? 0} files (
+                        {telemetry.android.storage.stagedSizeMb ?? 0} MB)
+                        {telemetry.android.storage.daysUntilCleanup !== undefined
+                          ? ` · Purge ${telemetry.android.storage.daysUntilCleanup}d`
+                          : ''}
+                      </span>
+                    )}
+                    {(telemetry?.healthChecks || []).map((hc) => (
+                      <span
+                        key={hc.id}
+                        title={privacy.redactText(hc.summary)}
+                        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-medium ${
+                          hc.status === 'healthy'
+                            ? 'pill-ok'
+                            : hc.status === 'degraded'
+                              ? 'pill-warn'
+                              : hc.status === 'offline'
+                                ? 'pill-err'
+                                : 'surface-chip ink-3'
+                        }`}
+                      >
+                        {hc.name}
+                      </span>
+                    ))}
+                  </div>
                 )}
 
                 {/* Disks & Network Mounts Grid */}
@@ -794,94 +860,18 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
       {/* Host Health Side Card */}
       {(() => {
         const srv = inspectServerId ? servers.find((s) => s.id === inspectServerId) : undefined;
-        const telemetry = srv ? hosts[srv.id] : undefined;
         return (
-          <DetailSideCard
+          <HostDetailDrawer
             open={Boolean(srv)}
+            server={srv}
+            telemetry={srv ? hosts[srv.id] : undefined}
+            readOnly={readOnly}
+            hostFsPrefix={hostFsPrefix}
             onClose={() => setInspectServerId(null)}
-            title={srv ? privacy.redactHostName(srv.id, srv.name) : ''}
-            subtitle={srv ? `${srv.role} · ${srv.os} (${srv.arch})` : ''}
-            footer={
-              srv && (
-                <>
-                  {!readOnly && srv.sshEnabled && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setInspectServerId(null);
-                        onOpenTerminal(srv);
-                      }}
-                      className="liquid-pill inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium cursor-pointer"
-                    >
-                      <Terminal className="w-3.5 h-3.5" /> Open SSH
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setInspectServerId(null);
-                      onBrowseFiles(srv.id);
-                    }}
-                    className="surface-chip inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium ink-1 cursor-pointer"
-                  >
-                    <FolderOpen className="w-3.5 h-3.5" /> Files
-                  </button>
-                </>
-              )
-            }
-          >
-            {srv && (
-              <>
-                <div className="grid grid-cols-2 gap-2.5 text-xs">
-                  <div className="surface-chip rounded-xl p-3 space-y-1">
-                    <span className="text-[11px] uppercase tracking-wider ink-3">Uptime & Load</span>
-                    <p className="font-mono font-semibold ink-1">{telemetry?.uptime || 'Offline'}</p>
-                    <p className="font-mono ink-2">
-                      {telemetry?.loadAvg ? telemetry.loadAvg.map((v) => v.toFixed(2)).join(' ') : '—'}
-                    </p>
-                  </div>
-                  <div className="surface-chip rounded-xl p-3 space-y-1">
-                    <span className="text-[11px] uppercase tracking-wider ink-3">Memory & Swap</span>
-                    <p className="font-mono font-semibold ink-1">
-                      {telemetry ? `${telemetry.memoryUsedGb}/${telemetry.memoryTotalGb} GiB` : '—'}
-                    </p>
-                    <p className="font-mono ink-2">
-                      {telemetry?.swapTotalGb ? `Swap ${telemetry.swapUsedGb ?? 0}/${telemetry.swapTotalGb} GiB` : 'No swap'}
-                    </p>
-                  </div>
-                  <div className="surface-chip rounded-xl p-3 space-y-1">
-                    <span className="text-[11px] uppercase tracking-wider ink-3">Power & Thermal</span>
-                    <p className="font-mono font-semibold ink-1">
-                      {telemetry?.temperatureC !== undefined ? `${telemetry.temperatureC}°C` : 'Temp n/a'}
-                    </p>
-                    <p className="font-mono ink-2">
-                      {telemetry?.batteryPercent !== undefined
-                        ? `${telemetry.batteryPercent}% (${telemetry.batteryStatus || 'Batt'})`
-                        : srv.metricsMode === 'ssh-termux'
-                          ? 'Android battery n/a'
-                          : 'Mains'}
-                    </p>
-                  </div>
-                  <div className="surface-chip rounded-xl p-3 space-y-1">
-                    <span className="text-[11px] uppercase tracking-wider ink-3">Mesh & CPU</span>
-                    <p className="font-mono font-semibold ink-1">
-                      {telemetry?.tailnetEndpoint
-                        ? privacy.redactText(telemetry.tailnetEndpoint)
-                        : telemetry?.tailnetOnline
-                          ? 'Tailnet active'
-                          : 'Host'}
-                    </p>
-                    <p className="truncate font-mono ink-2">{srv.specs.cpuModel}</p>
-                  </div>
-                </div>
-                {telemetry?.error && !telemetry.online && (
-                  <div className="pill-err rounded-xl border p-3 text-xs font-mono">
-                    {privacy.redactText(telemetry.error)}
-                  </div>
-                )}
-              </>
-            )}
-          </DetailSideCard>
+            onOpenTerminal={onOpenTerminal}
+            onBrowseFiles={(s) => onBrowseFiles(s.id)}
+            onDiagnoseHost={onDiagnoseHost}
+          />
         );
       })()}
 
