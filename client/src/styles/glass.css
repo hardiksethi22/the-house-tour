@@ -678,3 +678,123 @@ input[type="range"].glass-slider::-webkit-slider-thumb:hover {
   background: #ffffff;
   color: #0f172a;
 }
+
+/* ---------------------------------------------------------------
+   Mobile optimizations — touch targets, safe areas, compact layout
+   --------------------------------------------------------------- */
+
+/* Prevent iOS double-tap zoom on buttons/links/tappable areas */
+button,
+a,
+[role="button"],
+input[type="button"],
+input[type="submit"],
+input[type="checkbox"],
+input[type="radio"] {
+  touch-action: manipulation;
+}
+
+/* Minimum tap target (44px Apple HIG) for all interactive chrome */
+.touch-target {
+  min-height: 44px;
+  min-width: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Larger tap targets for bottom nav and header controls */
+.touch-target-lg {
+  min-height: 48px;
+  min-width: 48px;
+}
+
+/* Safe-area-aware bottom padding helper for pages without fixed nav */
+.pb-safe-bottom {
+  padding-bottom: calc(1rem + env(safe-area-inset-bottom));
+}
+
+/* Compact mobile typography scale */
+@media (max-width: 639px) {
+  html {
+    /* Slightly tighter line height on small screens */
+    line-height: 1.5;
+  }
+
+  body {
+    overflow-x: hidden;
+  }
+
+  /* Prevent horizontal scroll bleed on fixed chrome */
+  .glass-chrome,
+  .glass-rail {
+    max-width: 100vw;
+  }
+
+  /* Drawer takes more width on mobile */
+  [role="dialog"] > aside {
+    max-w: none;
+    width: 88vw;
+    max-width: 360px;
+  }
+
+  /* Slightly smaller badge icons on mobile */
+  .badge-sky,
+  .badge-peach,
+  .badge-mint,
+  .badge-lavender,
+  .badge-rose,
+  .badge-amber {
+    height: 8px;
+    width: 8px;
+  }
+
+  /* Status pills stay legible but compact */
+  .pill-ok,
+  .pill-warn,
+  .pill-err {
+    min-height: 24px;
+  }
+
+  /* Reduce card padding on narrow screens */
+  .liquid-glass > * {
+    /* no-op hook for future per-component mobile tweaks */
+  }
+}
+
+/* Landscape mobile — avoid cramped vertical stacks */
+@media (max-height: 560px) and (max-width: 899px) and (orientation: landscape) {
+  .pb-safe-bottom {
+    padding-bottom: calc(0.5rem + env(safe-area-inset-bottom));
+  }
+}
+
+/* Focus visibility for keyboard/tab navigation on mobile */
+*:focus-visible:not(.xterm-helper-textarea) {
+  outline: 2px solid var(--focus-ring, rgba(141, 199, 255, 0.72));
+  outline-offset: 2px;
+}
+
+/* Reduce motion for accessibility */
+@media (prefers-reduced-motion: reduce) {
+  .liquid-glass,
+  .liquid-pill,
+  .surface-chip,
+  .touch-target,
+  .touch-target-lg {
+    transition: none !important;
+    transform: none !important;
+  }
+  .liquid-pill:active {
+    transform: none !important;
+  }
+}
+
+/* High contrast forced-colors mode */
+@media (forced-colors: active) {
+  .liquid-glass,
+  .liquid-pill,
+  .surface-chip {
+    border: 1px solid CanvasText;
+  }
+}

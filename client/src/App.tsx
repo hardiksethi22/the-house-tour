@@ -34,9 +34,10 @@ import { FileExplorer } from './components/FileExplorer';
 import { FlowTopology } from './components/FlowTopology';
 import { GoblinDiagramModal } from './components/GoblinDiagramModal';
 import { LeftNavRail, WORKSPACE_NAV_ITEMS } from './components/LeftNavRail';
+import { MediaServiceWidgets } from './components/MediaServiceWidgets';
 import { MobileMoreSheet } from './components/MobileMoreSheet';
 import { NetworkSyncWidgets } from './components/NetworkSyncWidgets';
-import { OverviewClusterStrip, OverviewInsights } from './components/OverviewInsights';
+import { OverviewClusterStrip } from './components/OverviewInsights';
 import { ServerCard } from './components/ServerCard';
 import { ServersAndDisks } from './components/ServersAndDisks';
 import {
@@ -743,14 +744,17 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                   onRunDiagnostics={(category) => openDoctor(category, null)}
                 />
 
-                <OverviewInsights
-                  apps={combinedApps}
-                  servers={config.servers}
-                  hosts={hosts}
-                  appHealth={appHealth}
-                  appInsights={appInsights}
-                  integrations={config.integrations}
-                  onNavigateApps={() => navigate('apps')}
+                <MediaServiceWidgets
+                  immich={appInsights.immich}
+                  jellyfin={appInsights.jellyfin}
+                  immichHealth={appHealth.immich}
+                  jellyfinHealth={appHealth.jellyfin}
+                  immichApp={combinedApps.find((a) => a.id === 'immich')}
+                  jellyfinApp={combinedApps.find((a) => a.id === 'jellyfin')}
+                  onConfigureSecret={(insightType) =>
+                    openSettings('integrations', getSecretKeyForInsightType(insightType) ?? null)
+                  }
+                  onRunDiagnostics={(category) => openDoctor(category, null)}
                 />
               </>
             )}
