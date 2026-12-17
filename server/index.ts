@@ -10,6 +10,8 @@ import {
   getAdminPasswordHash,
   getAuthMode,
   getBindHost,
+  isAllowedHost,
+  isAllowedOrigin,
   isReadOnlyMode,
   SESSION_COOKIE_NAME,
   validateStartupSecurity,
@@ -47,6 +49,21 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
   setSshClusterServers(config.servers);
   const telemetry = new TelemetryService(config);
   const app = express();
+
+  app.use((req, res, next) => {
+    if (!isAllowedHost(req)) {
+      res.status(403).json({ error: 'Forbidden Host header' });
+      return;
+    }
+    if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') {
+      if (!isAllowedOrigin(req, { requireOriginEnv: 'REQUIRE_ORIGIN' })) {
+        res.status(403).json({ error: 'Forbidden Origin header' });
+        return;
+      }
+    }
+    next();
+  });
+
   app.use(express.json());
 
   const isReqDemo = (req: express.Request): boolean =>

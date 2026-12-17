@@ -242,3 +242,229 @@ describe('Phase 1 Security Hardening — Finding 2: Insecure Defaults & /api/mod
     );
   });
 });
+
+function rawHttpRequest(
+  baseUrl: string,
+  method: string,
+  reqPath: string,
+  headers: Record<string, string>,
+  body?: string,
+): Promise<{ status: number; body: string }> {
+  const url = new URL(baseUrl);
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        hostname: url.hostname,
+        port: Number(url.port),
+        path: reqPath,
+        method,
+        headers,
+      },
+      (res) => {
+        let data = '';
+        res.on('data', (chunk: Buffer) => {
+          data += chunk.toString('utf8');
+        });
+        res.on('end', () => resolve({ status: res.statusCode ?? 0, body: data }));
+      },
+    );
+    req.on('error', reject);
+    if (body) req.write(body);
+    req.end();
+  });
+}
+
+function probeWsStatus(wsUrl: string, headers: Record<string, string>): Promise<number | null> {
+  return new Promise((resolve) => {
+    const ws = new WebSocket(wsUrl, { headers });
+    ws.on('unexpected-response', (_req, res) => resolve(res.statusCode ?? null));
+    ws.on('open', () => {
+      ws.close();
+      resolve(200);
+    });
+    ws.on('error', () => resolve(null));
+  });
+}
+
+describe('Phase 1 Security Hardening — Finding 3: Origin, Host & DNS Rebinding Protection', () => {
+  it('rejects WebSocket upgrade when Origin hostname matches Host but Origin port differs', async () => {
+    await startTestServer(
+      { TRUST_PROXY_AUTH: undefined, ADMIN_PASSWORD_HASH: undefined, DEMO_MODE: 'true' },
+      async (baseUrl, wsBaseUrl) => {
+        const port = new URL(baseUrl).port;
+        const wrongPortStatus = await probeWsStatus(
+          `${wsBaseUrl}/ws/logs?serverId=cloud-node&container=immich-server`,
+          { Origin: 'http://127.0.0.1:9999' },
+        );
+        expect(wrongPortStatus).toBe(403);
+
+        const exactPortStatus = await probeWsStatus(
+          `${wsBaseUrl}/ws/logs?serverId=cloud-node&container=immich-server`,
+          { Origin: `http://127.0.0.1:${port}` },
+        );
+        expect(exactPortStatus).toBe(200);
+      },
+    );
+  });
+
+  it('blocks foreign Host + matching Origin (DNS rebinding) when auth is off unless in ALLOWED_HOSTS', async () => {
+    await startTestServer(
+      {
+        TRUST_PROXY_AUTH: undefined,
+        ADMIN_PASSWORD_HASH: undefined,
+        ALLOWED_HOSTS: undefined,
+        DEMO_MODE: 'true',
+      },
+      async (baseUrl, wsBaseUrl) => {
+        const port = new URL(baseUrl).port;
+        const rebindHost = `evil.attacker.example:${port}`;
+        const rebindOrigin = `http://${rebindHost}`;
+
+        const httpGetRes = await rawHttpRequest(baseUrl, 'GET', '/api/config', {
+          Host: rebindHost,
+          Origin: rebindOrigin,
+        });
+        expect(httpGetRes.status).toBe(403);
+
+        const httpPostRes = await rawHttpRequest(
+          baseUrl,
+          'POST',
+          '/api/mode',
+          { Host: rebindHost, Origin: rebindOrigin, 'Content-Type': 'application/json' },
+          JSON.stringify({ demoMode: true }),
+        );
+        expect(httpPostRes.status).toBe(403);
+
+        const wsRes = await probeWsStatus(
+          `${wsBaseUrl}/ws/logs?serverId=cloud-node&container=immich-server`,
+          { Host: rebindHost, Origin: rebindOrigin },
+        );
+        expect(wsRes).toBe(403);
+      },
+    );
+
+    await startTestServer(
+      {
+        TRUST_PROXY_AUTH: undefined,
+        ADMIN_PASSWORD_HASH: undefined,
+        ALLOWED_HOSTS: 'my-homelab.local',
+        DEMO_MODE: 'true',
+      },
+      async (baseUrl, wsBaseUrl) => {
+        const port = new URL(baseUrl).port;
+        const allowedHost = `my-homelab.local:${port}`;
+        const allowedOrigin = `http://${allowedHost}`;
+
+        const httpRes = await rawHttpRequest(baseUrl, 'GET', '/api/config', {
+          Host: allowedHost,
+        });
+        expect(httpRes.status).toBe(200);
+
+        const wsRes = await probeWsStatus(
+          `${wsBaseUrl}/ws/logs?serverId=cloud-node&container=immich-server`,
+          { Host: allowedHost, Origin: allowedOrigin },
+        );
+        expect(wsRes).toBe(200);
+
+        const localhostRes = await rawHttpRequest(baseUrl, 'GET', '/api/config', {
+          Host: `localhost:${port}`,
+        });
+        expect(localhostRes.status).toBe(200);
+      },
+    );
+  });
+
+  it('enforces Origin check on non-GET HTTP requests including /api/files/upload and /api/auth/login', async () => {
+    const hash = hashPasswordScrypt('test-secret');
+    await startTestServer(
+      { ADMIN_PASSWORD_HASH: hash, DEMO_MODE: 'true' },
+      async (baseUrl) => {
+        const badLogin = await rawHttpRequest(
+          baseUrl,
+          'POST',
+          '/api/auth/login',
+          { Origin: 'https://evil.example', 'Content-Type': 'application/json' },
+          JSON.stringify({ password: 'test-secret' }),
+        );
+        expect(badLogin.status).toBe(403);
+
+        const wrongPortLogin = await rawHttpRequest(
+          baseUrl,
+          'POST',
+          '/api/auth/login',
+          { Origin: 'http://127.0.0.1:9999', 'Content-Type': 'application/json' },
+          JSON.stringify({ password: 'test-secret' }),
+        );
+        expect(wrongPortLogin.status).toBe(403);
+
+        // Even before auth/pin checks, non-GET upload with foreign Origin must be rejected
+        const badUpload = await rawHttpRequest(
+          baseUrl,
+          'POST',
+          '/api/files/upload?serverId=cloud-node&path=/tmp&filename=x.txt',
+          { Origin: 'http://127.0.0.1:9999', 'Content-Type': 'text/plain' },
+          'hello',
+        );
+        expect(badUpload.status).toBe(403);
+      },
+    );
+  });
+
+  it('requires exact origin entries in ALLOWED_ORIGINS and supports Vite dev proxy Host forwarding', async () => {
+    await startTestServer(
+      {
+        ADMIN_PASSWORD_HASH: undefined,
+        TRUST_PROXY_AUTH: undefined,
+        ALLOWED_ORIGINS: 'https://dash.example.com:8443,dash.example.com',
+        DEMO_MODE: 'true',
+      },
+      async (baseUrl, wsBaseUrl) => {
+        const exactOk = await probeWsStatus(
+          `${wsBaseUrl}/ws/logs?serverId=cloud-node&container=immich-server`,
+          { Origin: 'https://dash.example.com:8443' },
+        );
+        expect(exactOk).toBe(200);
+
+        const hostnameOnlyMustNotMatch = await probeWsStatus(
+          `${wsBaseUrl}/ws/logs?serverId=cloud-node&container=immich-server`,
+          { Origin: 'http://dash.example.com:9000' },
+        );
+        expect(hostnameOnlyMustNotMatch).toBe(403);
+
+        const wrongScheme = await probeWsStatus(
+          `${wsBaseUrl}/ws/logs?serverId=cloud-node&container=immich-server`,
+          { Origin: 'http://dash.example.com:8443' },
+        );
+        expect(wrongScheme).toBe(403);
+
+        const wrongPort = await probeWsStatus(
+          `${wsBaseUrl}/ws/logs?serverId=cloud-node&container=immich-server`,
+          { Origin: 'https://dash.example.com:9000' },
+        );
+        expect(wrongPort).toBe(403);
+
+        const missingPort = await probeWsStatus(
+          `${wsBaseUrl}/ws/logs?serverId=cloud-node&container=immich-server`,
+          { Origin: 'https://dash.example.com' },
+        );
+        expect(missingPort).toBe(403);
+
+        // Simulated Vite dev proxy (changeOrigin: false preserves Host: localhost:5173 + Origin: http://localhost:5173)
+        const vitePost = await rawHttpRequest(
+          baseUrl,
+          'POST',
+          '/api/mode',
+          { Host: 'localhost:5173', Origin: 'http://localhost:5173', 'Content-Type': 'application/json' },
+          JSON.stringify({ demoMode: true }),
+        );
+        expect(vitePost.status).toBe(200);
+
+        const viteWs = await probeWsStatus(
+          `${wsBaseUrl}/ws/logs?serverId=cloud-node&container=immich-server`,
+          { Host: 'localhost:5173', Origin: 'http://localhost:5173' },
+        );
+        expect(viteWs).toBe(200);
+      },
+    );
+  });
+});
