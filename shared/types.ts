@@ -401,6 +401,9 @@ export interface FileListResponse {
   homePath?: string;
   entries: FileEntry[];
   source: FileTransportSource;
+  /** True when the directory had more entries than the server returns in one listing. */
+  truncated?: boolean;
+  totalEntries?: number;
 }
 
 export interface FileReadResponse {

@@ -14,6 +14,7 @@ import { collectAdGuardSnapshot, collectSyncthingSnapshot } from './appInsights.
 import { isReadOnlyMode } from './auth.js';
 import { createDockerClient, isAndroidServer } from './collectors.js';
 import { execReadOnlyOnNode } from './collectors/securityAudit/nodeExec.js';
+import { HOSTNAME_RE, isValidIpAddress } from './validation.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -79,9 +80,15 @@ async function resolveWithResolver(serverIp: string, domain: string): Promise<{
 async function runRemoteDnsProbe(
   server: ServerConfig,
   dnsServerIp: string,
-  domain: string,
+  rawDomain: string,
 ): Promise<{ ok: boolean; latencyMs: number; output: string }> {
   const started = Date.now();
+  const domain = rawDomain.replace(/\.$/, '');
+  // The domain comes from Tailscale peer metadata and the resolver IP from config/AdGuard
+  // discovery; both are interpolated into a remote shell, so validate before use.
+  if (!isValidIpAddress(dnsServerIp) || !HOSTNAME_RE.test(domain)) {
+    return { ok: false, latencyMs: 0, output: 'Skipped: invalid DNS server address or domain' };
+  }
   const cmd = [
     `if command -v dig >/dev/null 2>&1; then dig +time=2 +tries=1 +short "${domain}" "@${dnsServerIp}" 2>&1;`,
     `elif command -v nslookup >/dev/null 2>&1; then nslookup "${domain}" "${dnsServerIp}" 2>&1;`,

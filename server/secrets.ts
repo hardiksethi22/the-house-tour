@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { writeFileAtomicSync } from './atomicWrite.js';
 
 export interface HomelabSecrets {
   IMMICH_API_KEY?: string;
@@ -121,8 +122,7 @@ export function saveSecrets(updates: Record<string, string>, cwd = process.cwd()
   }
 
   try {
-    fs.mkdirSync(path.dirname(primaryPath), { recursive: true });
-    fs.writeFileSync(primaryPath, JSON.stringify(next, null, 2), { mode: 0o600 });
+    writeFileAtomicSync(primaryPath, JSON.stringify(next, null, 2));
     return next;
   } catch (err) {
     if (!isReadOnlyFsError(err) || overridePath === primaryPath) {
@@ -143,8 +143,7 @@ export function saveSecrets(updates: Record<string, string>, cwd = process.cwd()
         delete overNext[k];
       }
     }
-    fs.mkdirSync(path.dirname(overridePath), { recursive: true });
-    fs.writeFileSync(overridePath, JSON.stringify(overNext, null, 2), { mode: 0o600 });
+    writeFileAtomicSync(overridePath, JSON.stringify(overNext, null, 2));
     return loadSecrets(cwd);
   }
 }

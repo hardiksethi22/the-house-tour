@@ -390,7 +390,11 @@ export function isAllowedHost(req: IncomingMessage): boolean {
   const parsedHost = parseHostHeader(req.headers.host);
   if (!parsedHost) return false;
 
-  if (getAuthMode() !== 'none') {
+  const allowedEnv = process.env.ALLOWED_HOSTS?.trim();
+
+  // With authentication enabled, Host validation is opt-in: once ALLOWED_HOSTS is
+  // set it is enforced in every auth mode (defence against DNS rebinding).
+  if (getAuthMode() !== 'none' && !allowedEnv) {
     return true;
   }
 
@@ -398,7 +402,6 @@ export function isAllowedHost(req: IncomingMessage): boolean {
     return true;
   }
 
-  const allowedEnv = process.env.ALLOWED_HOSTS?.trim();
   if (!allowedEnv) return false;
 
   const allowedEntries = allowedEnv

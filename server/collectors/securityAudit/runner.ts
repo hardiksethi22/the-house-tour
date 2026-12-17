@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { writeFileAtomicSync } from '../../atomicWrite.js';
 import type {
   AuditAcceptedRiskInfo,
   AuditAckRequest,
@@ -72,8 +73,7 @@ function readJsonSafe<T>(filePath: string, fallback: T): T {
 }
 
 function writeJsonSafe(filePath: string, data: unknown): void {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(filePath, JSON.stringify(data, null, 2), { mode: 0o600 });
+  writeFileAtomicSync(filePath, JSON.stringify(data, null, 2));
 }
 
 export function loadUiAcks(dataDir = resolveAuditDataDir()): StoredUiAck[] {
