@@ -102,6 +102,12 @@ releases may contain behaviour changes; they are always listed under **Changed**
   backdrop blur in Chromium-based browsers: the CSS minifier had dropped the
   unprefixed `backdrop-filter` and shipped only the `-webkit-` form.
 - Tailmesh link chips are drawn above the lines they label and stay legible.
+- Hover and responsive text colours (`hover:ink-1`, `lg:ink-3`, …) took no
+  effect on about 130 controls: the `ink-*` classes were component classes,
+  which Tailwind 4 does not combine with variants. They are now utilities.
+- In the White theme, hover-only and press-only backgrounds and borders were
+  painted permanently, so every inactive navigation item and card action
+  looked like a filled button. They now appear only on hover, press or focus.
 - The OCI security-list audit treats `::/0` like `0.0.0.0/0`. SSH or
   all-protocol ingress open to the whole IPv6 internet was previously reported
   as "blocks public SSH".
