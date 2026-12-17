@@ -9,6 +9,7 @@ import {
   Position,
   ReactFlow,
   useReactFlow,
+  useStore,
   type Edge,
   type EdgeProps,
   type Node,
@@ -40,6 +41,20 @@ import {
 import type { TailmeshPeer, TailmeshSnapshot } from '../../../../shared/types';
 import { usePrivacy } from '../../utils/privacy';
 import { DetailSideCard } from '../DetailSideCard';
+import { canvasAspectRatio } from './graphLayout';
+import {
+  POLICY_CARD_W,
+  POLICY_COL_X,
+  POLICY_FIRST_ROW_Y,
+  POLICY_MAX_BADGES,
+  orderByBarycenter,
+  placeEdgeLabels,
+  pointOnCurve,
+  policyCardHeight,
+  policyEdgeCurve,
+  stackColumn,
+  type Rect,
+} from './policyLayout';
 
 type PolicyLayerFilter = 'all' | 'acl' | 'grant' | 'ssh' | 'blocked';
 
@@ -54,26 +69,6 @@ interface PolicyDiagramNodeData extends Record<string, unknown> {
   isSelected: boolean;
   tone: 'sky' | 'peach' | 'mint' | 'lavender' | 'rose' | 'amber';
   onSelect: () => void;
-}
-
-function cubicBezierPoint(
-  t: number,
-  p0x: number,
-  p0y: number,
-  p1x: number,
-  p1y: number,
-  p2x: number,
-  p2y: number,
-  p3x: number,
-  p3y: number,
-): { x: number; y: number } {
-  const mt = 1 - t;
-  const mt2 = mt * mt;
-  const t2 = t * t;
-  return {
-    x: mt2 * mt * p0x + 3 * mt2 * t * p1x + 3 * mt * t2 * p2x + t2 * t * p3x,
-    y: mt2 * mt * p0y + 3 * mt2 * t * p1y + 3 * mt * t2 * p2y + t2 * t * p3y,
-  };
 }
 
 interface PolicyDiagramEdgeData extends Record<string, unknown> {
@@ -152,10 +147,16 @@ function resolveMatchingPeers(
   );
 }
 
+const POLICY_HEADER_H = 40;
+const POLICY_HEADER_SIZE = { width: POLICY_CARD_W, height: POLICY_HEADER_H };
+
 const PolicyColumnHeaderNode: React.FC<NodeProps<Node<{ title: string; subtitle: string }>>> = ({ data }) => (
-  <div className="pointer-events-none w-[238px] border-b border-[var(--surface-border)] pb-1.5 px-1">
-    <div className="text-[10.5px] font-semibold uppercase tracking-widest ink-3">{data.title}</div>
-    <div className="text-[11px] ink-2 truncate">{data.subtitle}</div>
+  <div
+    className="pointer-events-none flex flex-col justify-end border-b border-[var(--surface-border)] pb-1.5 px-1"
+    style={{ width: POLICY_CARD_W, height: POLICY_HEADER_H }}
+  >
+    <div className="text-[10.5px] leading-4 font-semibold uppercase tracking-widest ink-3">{data.title}</div>
+    <div className="text-[11px] leading-4 ink-2 truncate">{data.subtitle}</div>
   </div>
 );
 
@@ -189,7 +190,15 @@ const PolicyBlueprintNode: React.FC<NodeProps<Node<PolicyDiagramNodeData>>> = ({
         e.stopPropagation();
         data.onSelect();
       }}
-      className={`liquid-glass w-[238px] rounded-2xl p-3 text-left transition cursor-pointer ${
+      style={{
+        width: POLICY_CARD_W,
+        height: policyCardHeight({
+          badges: data.badges.length,
+          attrs: Boolean(data.attrs?.length),
+          matched: data.matchedPeers.length > 0,
+        }),
+      }}
+      className={`liquid-glass overflow-hidden rounded-2xl p-3 text-left transition cursor-pointer ${
         data.isSelected
           ? 'ring-2 ring-[#4f8ee8]/70 border-[var(--surface-border-strong)] shadow-xl'
           : 'hover:border-[var(--surface-border-strong)]'
@@ -206,28 +215,26 @@ const PolicyBlueprintNode: React.FC<NodeProps<Node<PolicyDiagramNodeData>>> = ({
         className="!h-2 !w-2 !border-0 !bg-white/35"
       />
 
-      <div className="flex items-start justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
-          <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-xl border ${TONE_CLASSES[data.tone]}`}>
-            <Icon className="w-3.5 h-3.5" />
-          </span>
-          <div className="min-w-0">
-            <div className="truncate font-mono text-xs font-semibold ink-1">
-              {privacy.redactText(data.title)}
-            </div>
-            {data.subtitle && (
-              <div className="truncate text-[10.5px] ink-3">{privacy.redactText(data.subtitle)}</div>
-            )}
+      <div className="flex h-8 items-center gap-2 min-w-0">
+        <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-xl border ${TONE_CLASSES[data.tone]}`}>
+          <Icon className="w-3.5 h-3.5" />
+        </span>
+        <div className="min-w-0">
+          <div className="truncate font-mono text-xs leading-4 font-semibold ink-1">
+            {privacy.redactText(data.title)}
           </div>
+          {data.subtitle && (
+            <div className="truncate text-[10.5px] leading-4 ink-3">{privacy.redactText(data.subtitle)}</div>
+          )}
         </div>
       </div>
 
       {data.badges.length > 0 && (
-        <div className="mt-2 flex flex-wrap gap-1">
-          {data.badges.slice(0, 3).map((b, i) => (
+        <div className="mt-2 flex flex-col items-start gap-1">
+          {data.badges.slice(0, POLICY_MAX_BADGES).map((b, i) => (
             <span
               key={i}
-              className="surface-chip rounded-md px-1.5 py-0.5 font-mono text-[9.5px] ink-2 max-w-[205px] truncate"
+              className="surface-chip h-5 max-w-full truncate rounded-md px-1.5 font-mono text-[9.5px] leading-[18px] ink-2"
             >
               {privacy.redactText(b)}
             </span>
@@ -236,11 +243,11 @@ const PolicyBlueprintNode: React.FC<NodeProps<Node<PolicyDiagramNodeData>>> = ({
       )}
 
       {data.attrs && data.attrs.length > 0 && (
-        <div className="mt-1.5 flex flex-wrap gap-1">
+        <div className="mt-1.5 flex h-5 gap-1 overflow-hidden">
           {data.attrs.map((attr) => (
             <span
               key={attr}
-              className="badge-peach rounded-md border px-1.5 py-0.5 font-mono text-[9.5px]"
+              className="badge-peach h-5 shrink-0 rounded-md border px-1.5 font-mono text-[9.5px] leading-[18px]"
             >
               attr:{attr}
             </span>
@@ -249,7 +256,7 @@ const PolicyBlueprintNode: React.FC<NodeProps<Node<PolicyDiagramNodeData>>> = ({
       )}
 
       {data.matchedPeers.length > 0 && (
-        <div className="mt-2 border-t border-[var(--surface-border)] pt-1.5 text-[10px] ink-3 truncate">
+        <div className="mt-2 h-6 border-t border-[var(--surface-border)] pt-1.5 text-[10px] leading-4 ink-3 truncate">
           {data.matchedPeers.length} node{data.matchedPeers.length === 1 ? '' : 's'}:{' '}
           <span className="font-mono ink-2">{data.matchedPeers.join(', ')}</span>
         </div>
@@ -268,26 +275,10 @@ const PolicyFlowEdge: React.FC<EdgeProps<Edge<PolicyDiagramEdgeData>>> = ({
 }) => {
   if (!data) return null;
 
-  const dx = Math.max(55, (targetX - sourceX) * 0.42);
-  const c1x = sourceX + dx;
-  const c2x = targetX - dx;
-  const offset = data.laneOffset || 0;
-  const c1y = sourceY + offset;
-  const c2y = targetY + offset;
-  const path = `M ${sourceX},${sourceY} C ${c1x},${c1y} ${c2x},${c2y} ${targetX},${targetY}`;
-  const labelPos = cubicBezierPoint(
-    data.labelT ?? 0.5,
-    sourceX,
-    sourceY,
-    c1x,
-    c1y,
-    c2x,
-    c2y,
-    targetX,
-    targetY,
-  );
-  const midX = labelPos.x;
-  const midY = labelPos.y;
+  const curve = policyEdgeCurve(sourceX, sourceY, targetX, targetY, data.laneOffset || 0);
+  const { c1, c2 } = curve;
+  const path = `M ${sourceX},${sourceY} C ${c1.x},${c1.y} ${c2.x},${c2.y} ${targetX},${targetY}`;
+  const { x: midX, y: midY } = pointOnCurve(curve, data.labelT ?? 0.5);
 
   const styleMap: Record<
     PolicyDiagramEdgeData['edgeKind'],
@@ -379,14 +370,19 @@ const policyEdgeTypes = {
   policyEdge: PolicyFlowEdge,
 };
 
+const POLICY_FIT = { padding: 0.06, maxZoom: 1 };
+
 const AutoFitPolicyGraph: React.FC<{ fitKey: string }> = ({ fitKey }) => {
   const { fitView } = useReactFlow();
+  const width = useStore((s) => s.width);
+  const height = useStore((s) => s.height);
   useEffect(() => {
     const t = window.setTimeout(() => {
-      void fitView({ padding: 0.14, duration: 180 });
+      const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      void fitView({ ...POLICY_FIT, duration: reduceMotion ? 0 : 180 });
     }, 40);
     return () => window.clearTimeout(t);
-  }, [fitView, fitKey]);
+  }, [fitView, fitKey, width, height]);
   return null;
 };
 
@@ -438,7 +434,7 @@ export const TailmeshPolicyDiagrams: React.FC<TailmeshPolicyDiagramsProps> = ({ 
   const isoPass = snapshot.isolationChecks.filter((c) => c.status === 'pass').length;
 
   // Build unified interactive Architecture Diagram nodes + edges
-  const { rfNodes, rfEdges, pipelineItems } = useMemo(() => {
+  const { rfNodes, rfEdges, pipelineItems, extent } = useMemo(() => {
     const nodes: Node[] = [];
     const edges: Edge<PolicyDiagramEdgeData>[] = [];
     const pipeline: Array<{
@@ -506,7 +502,8 @@ export const TailmeshPolicyDiagrams: React.FC<TailmeshPolicyDiagramsProps> = ({ 
       {
         id: 'hdr:auth',
         type: 'policyHeader',
-        position: { x: 20, y: 0 },
+        position: { x: POLICY_COL_X[0], y: 0 },
+        measured: POLICY_HEADER_SIZE,
         draggable: false,
         selectable: false,
         data: { title: 'Identity & Authority', subtitle: 'Groups · Tag Owners · Postures' },
@@ -514,7 +511,8 @@ export const TailmeshPolicyDiagrams: React.FC<TailmeshPolicyDiagramsProps> = ({ 
       {
         id: 'hdr:src',
         type: 'policyHeader',
-        position: { x: 375, y: 0 },
+        position: { x: POLICY_COL_X[1], y: 0 },
+        measured: POLICY_HEADER_SIZE,
         draggable: false,
         selectable: false,
         data: { title: 'Source Principals', subtitle: 'Members · Tags · Workloads' },
@@ -522,7 +520,8 @@ export const TailmeshPolicyDiagrams: React.FC<TailmeshPolicyDiagramsProps> = ({ 
       {
         id: 'hdr:dst',
         type: 'policyHeader',
-        position: { x: 810, y: 0 },
+        position: { x: POLICY_COL_X[2], y: 0 },
+        measured: POLICY_HEADER_SIZE,
         draggable: false,
         selectable: false,
         data: { title: 'Targets & Boundaries', subtitle: 'Services · Hosts · Subnets' },
@@ -534,7 +533,7 @@ export const TailmeshPolicyDiagrams: React.FC<TailmeshPolicyDiagramsProps> = ({ 
         privacy.redactHostName(p.nodeId || p.id, p.hostName),
       );
 
-    authorityList.forEach((auth, idx) => {
+    authorityList.forEach((auth) => {
       const id = `auth:${auth}`;
       const isGroup = auth.startsWith('group:');
       const isPosture = auth.startsWith('posture:');
@@ -545,7 +544,7 @@ export const TailmeshPolicyDiagrams: React.FC<TailmeshPolicyDiagramsProps> = ({ 
       nodes.push({
         id,
         type: 'policyNode',
-        position: { x: 20, y: 62 + idx * 136 },
+        position: { x: POLICY_COL_X[0], y: 0 },
         data: {
           column: 'authority',
           kind: isGroup ? 'group' : isPosture ? 'posture' : 'owner',
@@ -576,14 +575,14 @@ export const TailmeshPolicyDiagrams: React.FC<TailmeshPolicyDiagramsProps> = ({ 
       });
     });
 
-    sourceList.forEach((src, idx) => {
+    sourceList.forEach((src) => {
       const id = `src:${src}`;
       const owners = policy.tagOwners?.[src];
       const matched = makePeerNames(src);
       nodes.push({
         id,
         type: 'policyNode',
-        position: { x: 375, y: 62 + idx * 136 },
+        position: { x: POLICY_COL_X[1], y: 0 },
         data: {
           column: 'source',
           kind: 'principal',
@@ -643,7 +642,7 @@ export const TailmeshPolicyDiagrams: React.FC<TailmeshPolicyDiagramsProps> = ({ 
       }
     });
 
-    targetList.forEach((dst, idx) => {
+    targetList.forEach((dst) => {
       const id = `dst:${dst}`;
       const matched = makePeerNames(dst);
       const isWildcard = dst === '*' || dst === '*:*';
@@ -662,7 +661,7 @@ export const TailmeshPolicyDiagrams: React.FC<TailmeshPolicyDiagramsProps> = ({ 
       nodes.push({
         id,
         type: 'policyNode',
-        position: { x: 810, y: 62 + idx * 136 },
+        position: { x: POLICY_COL_X[2], y: 0 },
         data: {
           column: 'target',
           kind: isCidrOrHost ? 'subnet' : 'target',
@@ -887,14 +886,10 @@ export const TailmeshPolicyDiagrams: React.FC<TailmeshPolicyDiagramsProps> = ({ 
       pairBuckets.set(k, list);
     }
 
-    const tSlots = [0.28, 0.72, 0.40, 0.60, 0.50];
-    let globalEdgeIdx = 0;
     for (const bucket of pairBuckets.values()) {
       bucket.forEach((conn, idx) => {
         const centered = idx - (bucket.length - 1) / 2;
         const laneOffset = centered * 62;
-        const labelT = bucket.length > 1 ? (idx % 2 === 0 ? 0.34 : 0.66) : tSlots[globalEdgeIdx % tSlots.length];
-        globalEdgeIdx += 1;
         edges.push({
           id: conn.id,
           source: conn.srcNode,
@@ -904,7 +899,6 @@ export const TailmeshPolicyDiagrams: React.FC<TailmeshPolicyDiagramsProps> = ({ 
             edgeKind: conn.kind,
             label: privacy.redactText(conn.label),
             laneOffset,
-            labelT,
             isSelected: selectedId === conn.id,
             onSelect: () => {
               setSelectedId(conn.id);
@@ -915,7 +909,55 @@ export const TailmeshPolicyDiagrams: React.FC<TailmeshPolicyDiagramsProps> = ({ 
       });
     }
 
-    return { rfNodes: nodes, rfEdges: edges, pipelineItems: pipeline };
+    // Layout: targets follow the mean row of the sources that reach them (fewer crossings),
+    // every column stacks its content-sized cards with an even gap, then labels are placed.
+    const sourceRow = new Map(sourceList.map((src, i) => [`src:${src}`, i]));
+    const reachedFrom = new Map<string, number[]>();
+    for (const c of rawConnections) {
+      const row = sourceRow.get(c.srcNode);
+      if (row === undefined) continue;
+      reachedFrom.set(c.dstNode, [...(reachedFrom.get(c.dstNode) || []), row]);
+    }
+    const cardsIn = (prefix: string) => nodes.filter((n) => n.id.startsWith(prefix));
+    const columns = [
+      cardsIn('auth:'),
+      cardsIn('src:'),
+      orderByBarycenter(cardsIn('dst:'), (n) => reachedFrom.get(n.id) || []),
+    ];
+    const rects = new Map<string, Rect>();
+    columns.forEach((column, col) => {
+      const heights = column.map((n) => {
+        const d = n.data as PolicyDiagramNodeData;
+        return policyCardHeight({ badges: d.badges.length, attrs: Boolean(d.attrs?.length), matched: d.matchedPeers.length > 0 });
+      });
+      const ys = stackColumn(heights, POLICY_FIRST_ROW_Y);
+      column.forEach((n, i) => {
+        n.position = { x: POLICY_COL_X[col], y: ys[i] };
+        n.measured = { width: POLICY_CARD_W, height: heights[i] };
+        rects.set(n.id, { x: n.position.x, y: ys[i], w: POLICY_CARD_W, h: heights[i] });
+      });
+    });
+
+    // Handles sit centred on the card's side edges (8px wide).
+    const labelRequests = edges.flatMap((e) => {
+      const s = rects.get(e.source);
+      const t = rects.get(e.target);
+      if (!s || !t || !e.data) return [];
+      const curve = policyEdgeCurve(s.x + s.w + 4, s.y + s.h / 2, t.x - 4, t.y + t.h / 2, e.data.laneOffset);
+      return [{ id: e.id, curve, text: e.data.label }];
+    });
+    labelRequests.sort((a, b) => b.text.length - a.text.length);
+    const obstacles: Rect[] = [
+      ...rects.values(),
+      ...POLICY_COL_X.map((x) => ({ x, y: 0, w: POLICY_CARD_W, h: POLICY_HEADER_H })),
+    ];
+    const labelTs = placeEdgeLabels(labelRequests, obstacles);
+    for (const e of edges) if (e.data) e.data.labelT = labelTs.get(e.id);
+
+    const bottom = Math.max(POLICY_HEADER_H, ...[...rects.values()].map((r) => r.y + r.h));
+    const extent = { minX: 0, minY: 0, maxX: POLICY_COL_X[2] + POLICY_CARD_W, maxY: bottom };
+
+    return { rfNodes: nodes, rfEdges: edges, pipelineItems: pipeline, extent };
   }, [
     policy.tagOwners,
     policy.rules,
@@ -953,7 +995,7 @@ export const TailmeshPolicyDiagrams: React.FC<TailmeshPolicyDiagramsProps> = ({ 
       className={
         isFullscreen
           ? 'fixed inset-0 z-[75] flex flex-col h-dvh w-screen bg-[var(--bg-canvas)] overflow-hidden'
-          : 'flow-canvas relative flex flex-col h-[460px] sm:h-[560px] lg:h-[600px] overflow-hidden rounded-2xl'
+          : 'flow-canvas relative flex flex-col overflow-hidden rounded-2xl'
       }
     >
       {/* Top Frosted Diagram Legend & Fullscreen Bar */}
@@ -1004,7 +1046,13 @@ export const TailmeshPolicyDiagrams: React.FC<TailmeshPolicyDiagramsProps> = ({ 
         </button>
       </div>
 
-      <div className="relative flex-1 min-h-0">
+      {/* Sized to the diagram's shape so it opens readable, within the viewport */}
+      <div
+        className={
+          isFullscreen ? 'relative flex-1 min-h-0' : 'relative w-full min-h-[420px] max-h-[calc(100dvh-180px)]'
+        }
+        style={isFullscreen ? undefined : { aspectRatio: canvasAspectRatio(extent, 640) }}
+      >
         <svg className="absolute h-0 w-0 pointer-events-none" aria-hidden="true">
           <defs>
             {[
@@ -1038,7 +1086,7 @@ export const TailmeshPolicyDiagrams: React.FC<TailmeshPolicyDiagramsProps> = ({ 
           nodesConnectable={false}
           preventScrolling={isFullscreen}
           fitView
-          fitViewOptions={{ padding: 0.14 }}
+          fitViewOptions={POLICY_FIT}
           minZoom={0.22}
           maxZoom={1.5}
           proOptions={{ hideAttribution: true }}

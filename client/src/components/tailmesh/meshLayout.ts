@@ -20,9 +20,9 @@ import { compactEdgeLabel, edgeLabelHalfWidth, emptyBounds, includeRect, type Gr
 export const CARD_W = 224;
 export const CARD_H = 112;
 export const HEADER_H = 24;
-export const COL_GAP = 176;
-export const ROW_GAP = 56;
-export const V_ROW_GAP = 40;
+export const COL_GAP = 224;
+export const ROW_GAP = 88;
+export const V_ROW_GAP = 48;
 export const V_BAND_GAP = 48;
 const HEADER_GAP = 16;
 const LABEL_HALF_H = 12;
@@ -138,6 +138,8 @@ interface Work {
   labelSpots: Point[];
   /** Loops only: the gutter's outward direction, so a chip can sit beside its line. */
   labelShift: number;
+  /** Channels only: the straight run, along which a blocked chip may slide sideways. */
+  labelRun: [number, number] | null;
 }
 
 /** `*:*` style edges: everything is allowed, so a chip adds no information. */
@@ -338,6 +340,7 @@ export function layoutMesh(input: MeshLayoutInput): MeshLayout {
       segments: [],
       labelSpots: [],
       labelShift: 0,
+      labelRun: null,
     };
   });
 
@@ -378,7 +381,7 @@ export function layoutMesh(input: MeshLayoutInput): MeshLayout {
   const maxRows = cards.reduce((m, c) => Math.max(m, c.row + 1), 0);
   const gridBottom = cards.reduce((m, c) => Math.max(m, c.y + CARD_H), 0);
   const topBase = -(HEADER_GAP + HEADER_H) - 20;
-  const gapOffsets = [0, -LANE, LANE];
+  const gapOffsets = [0, -LANE, LANE, -2 * LANE, 2 * LANE];
   const channelLanes = new Map<string, Array<Array<[number, number]>>>();
   const channels = work
     .filter((w) => w.route === 'channel')
@@ -511,6 +514,7 @@ export function layoutMesh(input: MeshLayoutInput): MeshLayout {
       }
       spots.sort((p, q) => Math.abs(p.x - midX) - Math.abs(q.x - midX));
       w.labelSpots = [...spots, pointOnSegment(s1, 0.5), pointOnSegment(s3, 0.5)];
+      w.labelRun = [lo, hi];
     } else {
       const sign = w.loopSide === 'right' ? 1 : -1;
       const gx = (w.loopSide === 'right' ? w.s.x + CARD_W : w.s.x) + sign * (GUTTER_BASE + w.lane * LANE);
@@ -557,6 +561,18 @@ export function layoutMesh(input: MeshLayoutInput): MeshLayout {
     ...cards.map((c) => cardRect(c, CARD_MARGIN)),
     ...headers.map((h) => ({ x0: h.x, y0: h.y, x1: h.x + CARD_W, y1: h.y + HEADER_H })),
   ];
+  // Vertical links between stacked cards cross the row gaps where channel chips sit.
+  const stackLines = work
+    .filter((w) => w.route === 'stack')
+    .map((w) => ({
+      idx: w.idx,
+      rect: {
+        x0: Math.min(w.sPort.x, w.tPort.x) - 3,
+        y0: Math.min(w.sPort.y, w.tPort.y),
+        x1: Math.max(w.sPort.x, w.tPort.x) + 3,
+        y1: Math.max(w.sPort.y, w.tPort.y),
+      },
+    }));
   const placeLabels = (withFocus: boolean): Map<number, MeshEdgeLabel> => {
     const placed: Rect[] = [];
     const out = new Map<number, MeshEdgeLabel>();
@@ -581,12 +597,22 @@ export function layoutMesh(input: MeshLayoutInput): MeshLayout {
       const halfW = edgeLabelHalfWidth(text, Boolean(w.edge.conditional));
       let chosen: { p: Point; rect: Rect } | null = null;
       let fallback: { p: Point; rect: Rect; cost: number } | null = null;
+      const run = w.labelRun;
       const spots = w.labelShift
         ? [...w.labelSpots, ...w.labelSpots.map((p) => ({ x: p.x + w.labelShift * (halfW - 4), y: p.y }))]
-        : w.labelSpots;
+        : run
+          ? w.labelSpots.flatMap((p) => [
+              p,
+              ...[p.x + halfW + 8, p.x - halfW - 8]
+                .filter((x) => p.y === w.channelY && x - halfW >= run[0] && x + halfW <= run[1])
+                .map((x) => ({ x, y: p.y })),
+            ])
+          : w.labelSpots;
       for (const p of spots) {
         const rect = { x0: p.x - halfW, y0: p.y - LABEL_HALF_H, x1: p.x + halfW, y1: p.y + LABEL_HALF_H };
-        const hitCards = blockers.reduce((sum, b) => sum + overlapArea(rect, b), 0);
+        const hitCards =
+          blockers.reduce((sum, b) => sum + overlapArea(rect, b), 0) +
+          stackLines.reduce((sum, l) => sum + (l.idx === w.idx ? 0 : overlapArea(rect, l.rect)), 0);
         const hitLabels = placed.reduce(
           (sum, b) =>
             sum +

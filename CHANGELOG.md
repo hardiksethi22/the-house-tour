@@ -132,6 +132,12 @@ releases may contain behaviour changes; they are always listed under **Changed**
   On tablet and desktop that panel no longer blurs the page, so the graph
   stays interactive; click empty canvas or press Esc to clear. Device cards
   are keyboard-operable.
+- The Tailmesh graph and policy diagrams are spread out. Columns and rows of
+  the graph are wider apart, link chips slide along a link's straight run
+  instead of sitting on stacked-card links, and the fit keeps clear of the zoom
+  controls. Policy diagrams lay out deterministically: cards have fixed heights,
+  targets are ordered to reduce crossings, rule labels never overlap cards or
+  each other, and the canvas grows with the diagram instead of a fixed 600 px.
 
 - Views and the terminal are code-split: entry JavaScript dropped from 1,218 kB
   to 491 kB (119 kB brotli). Hashed assets are served precompressed with

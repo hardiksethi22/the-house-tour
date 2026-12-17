@@ -13,6 +13,7 @@ import {
   type Edge,
   type EdgeMouseHandler,
   type EdgeProps,
+  type FitViewOptions,
   type Node,
   type NodeProps,
 } from '@xyflow/react';
@@ -378,7 +379,7 @@ const FOCUS_PAD_Y = 40;
 // or, when they would only fit at an unreadable zoom, centres the selection.
 const AutoFitView: React.FC<{
   layoutKey: string;
-  padding: number;
+  padding: FitViewOptions['padding'];
   /** Comma-separated ids of the lit devices; empty when nothing is selected. */
   focusKey: string;
   /** Device to centre when the lit devices don't fit legibly. */
@@ -606,7 +607,11 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
   const nodeIdsSig = nodes.map((n) => n.id).join(',');
   const boundsSig = `${Math.round(bounds.maxX - bounds.minX)}x${Math.round(bounds.maxY - bounds.minY)}`;
   const layoutKey = `${verticalLayout ? 'v' : 'h'}-${isFullscreen ? 'fs' : 'inline'}-${boundsSig}-${nodeIdsSig}`;
-  const fitPadding = verticalLayout ? 0.04 : 0.06;
+  // Side padding keeps the drawing clear of the zoom controls in the bottom-left corner.
+  const fitPadding = useMemo<FitViewOptions['padding']>(
+    () => (verticalLayout ? 0.04 : { x: '56px', y: 0.06 }),
+    [verticalLayout],
+  );
   // On phones the inline graph is a tall, static diagram so the page scrolls
   // normally; fullscreen keeps pan and zoom.
   const staticCanvas = verticalLayout && !isFullscreen;
