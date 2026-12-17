@@ -1,2 +1,4 @@
 # False positive: a since-removed audit note quoted minified xterm code (`r.FourKeyMap=r.TwoKeyMap=void`).
-fe53b6101810d9c95a96feadc19166e4fe9004cf:docs/audit/2026-12-17-final-assessment.md:generic-api-key:27
+fd2fa8765da584fbe9f8fb53770a41b95f54cb65:docs/audit/2026-12-17-final-assessment.md:generic-api-key:27
+# The explanatory comment on line 1 of this file in 2660562 quoted the same minified identifier.
+2660562da175181ae020e557ed45b7a2128c794f:.gitleaksignore:generic-api-key:1
