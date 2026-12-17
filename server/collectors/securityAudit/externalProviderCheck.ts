@@ -65,6 +65,9 @@ interface OciSecurityList {
   'ingress-security-rules'?: OciSecurityRule[];
 }
 
+/** Any-source CIDRs: the whole IPv4 or IPv6 internet. */
+const PUBLIC_SOURCES = new Set(['0.0.0.0/0', '::/0']);
+
 export function evaluateOciSecurityLists(rawJson: string, checkedAt: string): AuditFinding[] {
   const parsed = JSON.parse(rawJson) as { data?: OciSecurityList[] };
   const lists = Array.isArray(parsed.data) ? parsed.data : [];
@@ -73,9 +76,17 @@ export function evaluateOciSecurityLists(rawJson: string, checkedAt: string): Au
   for (const sl of lists) {
     const slName = sl['display-name'] || sl.id || 'security-list';
     const rules = sl['ingress-security-rules'] || [];
-    const publicZeroRules = rules.filter((r) => r.source === '0.0.0.0/0');
+    const publicRules = rules.filter((r) => PUBLIC_SOURCES.has(String(r.source ?? '').trim()));
+    // A list open on both IPv4 and IPv6 yields one finding per issue.
+    const seen = new Set<string>();
+    const push = (finding: AuditFinding) => {
+      if (seen.has(finding.id)) return;
+      seen.add(finding.id);
+      findings.push(finding);
+    };
 
-    for (const rule of publicZeroRules) {
+    for (const rule of publicRules) {
+      const source = String(rule.source).trim();
       const proto = String(rule.protocol || '').toLowerCase();
       const tcpMin = rule['tcp-options']?.['destination-port-range']?.min;
       const tcpMax = rule['tcp-options']?.['destination-port-range']?.max;
@@ -83,18 +94,18 @@ export function evaluateOciSecurityLists(rawJson: string, checkedAt: string): Au
       const icmpCode = rule['icmp-options']?.code;
 
       if (proto === 'all') {
-        findings.push({
+        push({
           id: `oci:seclist:${sl.id || slName}:all-open`,
           nodeId: 'cloud-control-plane',
           nodeLabel: 'Cloud Control Plane',
           category: 'cloud',
           layer: 'cloud-edge',
           severity: 'crit',
-          title: `OCI Security List "${slName}" allows all protocols from 0.0.0.0/0`,
-          summary: 'Ingress rule permits 0.0.0.0/0 on all protocols into VCN.',
+          title: `OCI Security List "${slName}" allows all protocols from ${source}`,
+          summary: `Ingress rule permits ${source} on all protocols into VCN.`,
           evidence: JSON.stringify({ securityListId: sl.id, rule }, null, 2),
           remediation: {
-            explanation: 'Remove the 0.0.0.0/0 all-protocol ingress rule in OCI Console / Terraform and allow only 80/443.',
+            explanation: `Remove the ${source} all-protocol ingress rule in OCI Console / Terraform and allow only 80/443.`,
           },
           checkedAt,
         });
@@ -103,23 +114,23 @@ export function evaluateOciSecurityLists(rawJson: string, checkedAt: string): Au
         ((tcpMin !== undefined && tcpMax !== undefined && tcpMin <= 22 && tcpMax >= 22) ||
           (tcpMin === undefined && tcpMax === undefined))
       ) {
-        findings.push({
+        push({
           id: `oci:seclist:${sl.id || slName}:ssh-open`,
           nodeId: 'cloud-control-plane',
           nodeLabel: 'Cloud Control Plane',
           category: 'cloud',
           layer: 'cloud-edge',
           severity: 'crit',
-          title: `OCI Security List "${slName}" exposes TCP/22 to 0.0.0.0/0`,
+          title: `OCI Security List "${slName}" exposes TCP/22 to ${source}`,
           summary: 'Public internet ingress to SSH port 22 is open in VCN Security List.',
           evidence: JSON.stringify({ securityListId: sl.id, rule }, null, 2),
           remediation: {
-            explanation: 'Remove 0.0.0.0/0 TCP/22 ingress from the VCN Security List and connect exclusively over Tailscale.',
+            explanation: `Remove ${source} TCP/22 ingress from the VCN Security List and connect exclusively over Tailscale.`,
           },
           checkedAt,
         });
       } else if (proto === '1' && icmpType === 3 && icmpCode === 4) {
-        findings.push({
+        push({
           id: `oci:seclist:${sl.id || slName}:icmp-pmtud`,
           nodeId: 'cloud-control-plane',
           nodeLabel: 'Cloud Control Plane',
@@ -147,7 +158,7 @@ export function evaluateOciSecurityLists(rawJson: string, checkedAt: string): Au
         layer: 'cloud-edge',
         severity: 'pass',
         title: `OCI Security List "${slName}" blocks public SSH & unrestricted ingress`,
-        summary: `Inspected ${rules.length} ingress rule(s); no 0.0.0.0/0 TCP/22 or all-protocol exposure.`,
+        summary: `Inspected ${rules.length} ingress rule(s); no internet-wide (0.0.0.0/0 or ::/0) TCP/22 or all-protocol exposure.`,
         checkedAt,
       });
     }
