@@ -1,5 +1,5 @@
 /**
- * Regression tests for the 2026-12 hardening pass (see docs/audit/2026-12-17-baseline-audit.md).
+ * Regression tests for the 2026-12 hardening pass (see SECURITY.md and docs/threat-model.md).
  * Every test here pins a defect that was reproduced before the fix.
  */
 import { spawnSync } from 'node:child_process';
