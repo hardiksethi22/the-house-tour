@@ -478,13 +478,16 @@ export async function runSecurityAudit(
 
       let hasWildcardIpv6Listeners = false;
       let listenersResult: Awaited<ReturnType<typeof runListenersCheck>> | null = null;
+      let hostUnreachable = false;
 
       if (enableCat('listeners')) {
         try {
           listenersResult = await runListenersCheck(server, override);
           hasWildcardIpv6Listeners = listenersResult.hasWildcardIpv6Listeners;
         } catch (err) {
+          hostUnreachable = true;
           unreachableNodes.add(server.id);
+          const reason = err instanceof Error ? err.message : String(err);
           freshFindings.push({
             id: `${server.id}:listeners:error`,
             nodeId: server.id,
@@ -492,18 +495,21 @@ export async function runSecurityAudit(
             category: 'listeners',
             layer,
             severity: 'warn',
-            title: 'Listener probe failed',
-            summary: err instanceof Error ? err.message : String(err),
+            title: `Audit could not reach ${server.name}`,
+            summary: `${reason}. Listener, firewall and SSH checks were skipped, so no posture is inferred for this host.`,
+            evidence: reason,
             checkedAt: new Date().toISOString(),
           });
         }
       }
 
+      // Host-command checks share the listener probe's transport; once it has failed, retrying
+      // would only add further timeouts and duplicate errors.
       const [fwRes, sshRes, dockerRes] = await Promise.allSettled([
-        enableCat('firewall')
+        enableCat('firewall') && !hostUnreachable
           ? runFirewallCheck(server, hasWildcardIpv6Listeners, override)
           : Promise.resolve([]),
-        enableCat('ssh') ? runSshHardeningCheck(server, override) : Promise.resolve([]),
+        enableCat('ssh') && !hostUnreachable ? runSshHardeningCheck(server, override) : Promise.resolve([]),
         enableCat('docker')
           ? runDockerSecurityCheck(server, options.containers || [], override)
           : Promise.resolve([]),

@@ -272,8 +272,10 @@ export async function runFirewallCheck(
   try {
     const res = await execReadOnlyOnNode(server, cmd, 5500);
     raw = res.stdout;
-  } catch {
-    // If local-linux failed without SSH, check /hostfs below
+  } catch (err) {
+    // Only local-linux nodes have a /hostfs fallback; elsewhere an unreachable host must not be
+    // reported as an inactive firewall.
+    if (!(server.metricsMode === 'local-linux' && process.platform === 'linux')) throw err;
   }
 
   const sections: Record<string, string> = {};

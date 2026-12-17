@@ -615,9 +615,20 @@ export async function uploadLocalFile(
       throw new Error(`A directory with that name already exists (${vTarget})`);
     }
 
-    await withFsTimeout(fs.promises.writeFile(resolvedDest, data), 20000, `Uploading ${vTarget}`);
+    // O_NOFOLLOW closes the race where a symlink is swapped in after the lstat check above.
+    const flags =
+      fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | (fs.constants.O_NOFOLLOW ?? 0);
+    const handle = await withFsTimeout(fs.promises.open(resolvedDest, flags), FS_OP_TIMEOUT_MS, `Opening ${vTarget}`);
+    try {
+      await withFsTimeout(handle.writeFile(data), 20000, `Uploading ${vTarget}`);
+    } finally {
+      await handle.close().catch(() => {});
+    }
     return { path: vTarget, name: filename, size: data.length, source: 'local-fs' };
   } catch (err) {
+    if (err && typeof err === 'object' && (err as { code?: string }).code === 'ELOOP') {
+      throw new Error(`Refusing to overwrite symlink (${vTarget})`, { cause: err });
+    }
     throw formatFsError(err, server.id, vTarget);
   }
 }

@@ -325,13 +325,11 @@ export async function runListenersCheck(
   const layer = getAuditLayerForNode(server);
 
   const cmd = 'sudo -n ss -tulnp 2>/dev/null || ss -tulnp 2>/dev/null || ss -tuln 2>/dev/null || true';
-  let ssRaw = '';
-  try {
-    const res = await execReadOnlyOnNode(server, cmd, 5000);
-    ssRaw = res.stdout;
-  } catch {
-    // Keep empty ssRaw so evaluateListeners reports socket listener inspection unavailable
-  }
+  // Transport failures (SSH refused, timeout, no route) propagate so the runner reports the host as
+  // unreachable instead of inferring posture from missing output. Empty output from a successful
+  // command still yields the "inspection unavailable" finding.
+  const res = await execReadOnlyOnNode(server, cmd, 5000);
+  const ssRaw = res.stdout;
 
   return evaluateListeners({
     serverId: server.id,
