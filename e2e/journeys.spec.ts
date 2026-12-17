@@ -280,6 +280,16 @@ test.describe('desktop journeys', () => {
     expect(res.status()).toBe(404);
     expect(res.headers()['content-type']).toContain('application/json');
   });
+
+  test('the Star on GitHub link opens the repository in a new tab without an opener', async ({ page }) => {
+    await page.goto('/');
+    await expect(page.locator('main')).toContainText(VISIBLE_HOST);
+    const star = page.getByRole('complementary').getByRole('link', { name: /Star on GitHub/ });
+    await expect(star).toHaveAttribute('href', 'https://github.com/hardiksethi22/the-house-tour');
+    await expect(star).toHaveAttribute('target', '_blank');
+    await expect(star).toHaveAttribute('rel', /noopener/);
+    await expect(star).toHaveAttribute('rel', /noreferrer/);
+  });
 });
 
 test.describe('mobile journeys', () => {
@@ -297,6 +307,7 @@ test.describe('mobile journeys', () => {
     await bottomNav.getByRole('button', { name: 'More', exact: true }).click();
     const sheet = page.getByRole('dialog', { name: 'More views and controls' });
     await expect(sheet).toBeVisible();
+    await expect(sheet.getByRole('link', { name: /Star on GitHub/ })).toHaveAttribute('rel', /noopener/);
     await sheet.getByRole('button', { name: /Security Audit/ }).first().click();
     await expect(page).toHaveURL(/#\/?audit$/);
     await expectViewSettled(page);

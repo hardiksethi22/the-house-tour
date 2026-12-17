@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import type { LeftNavPage } from './LeftNavRail';
 import { usePrivacy } from '../utils/privacy';
+import { GitHubStarLink } from './GitHubStarLink';
 
 export interface MobileMoreSheetProps {
   open: boolean;
@@ -352,6 +353,8 @@ export const MobileMoreSheet: React.FC<MobileMoreSheetProps> = ({
                   <span>Sign Out</span>
                 </button>
               )}
+
+              <GitHubStarLink className="min-h-[44px] w-full" />
             </div>
           </div>
         </div>

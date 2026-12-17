@@ -9,6 +9,9 @@ releases may contain behaviour changes; they are always listed under **Changed**
 
 ### Added
 
+- A **Star on GitHub** link in the navigation rail (icon-only when collapsed)
+  and the mobile More sheet. It is a plain link; the dashboard makes no
+  request to GitHub.
 - The host details panel has a **Security Findings** action that opens the
   Security Audit filtered to that host (also used by Tailmesh peer details).
 - Documentation: rewritten README, `ARCHITECTURE.md`, `SECURITY.md`,
