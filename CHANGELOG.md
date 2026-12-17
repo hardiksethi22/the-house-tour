@@ -34,6 +34,12 @@ releases may contain behaviour changes; they are always listed under **Changed**
   patterns were extended.
 - Local uploads open the destination with `O_NOFOLLOW`, closing a race where a
   symlink swapped in after validation could redirect the write.
+- Uploads no longer silently replace an existing file on any transport (local,
+  SFTP or SSH exec). `POST /api/files/upload` returns `409` with
+  `code: "ERR_FILE_EXISTS"` unless `overwrite=1` is passed; creation is
+  exclusive (`O_EXCL`, SFTP `wx`, shell `noclobber`), so a file that appears
+  between the check and the write is not clobbered either. The Files view lists
+  the conflicts and offers **Keep existing** or **Replace**.
 - SSH exec output is capped and SFTP channels are released after use.
 - HTTP probes: bounded bodies, timeouts that stay armed, DNS pinned for the TLS
   fallback, `http(s)` only. Config URLs reject `javascript:`, `data:`, `file:`
@@ -80,6 +86,9 @@ releases may contain behaviour changes; they are always listed under **Changed**
 
 ### Changed
 
+- `POST /api/files/upload` refuses to replace an existing file unless
+  `overwrite=1` is passed (`409 ERR_FILE_EXISTS`). Scripts that relied on the
+  old replace-by-default behaviour must add the flag.
 - The Tailmesh graph was redesigned for readability. Devices sit on an even
   grid with uniform gaps, and subnets hang under their router. Lines are
   routed through the gaps and never cross a device. Allow-everything (`*:*`)

@@ -59,6 +59,21 @@ export function isSensitiveFilename(filePath: string): boolean {
   return base.toLowerCase().includes('secret') || base.toLowerCase().includes('token');
 }
 
+export class FileExistsError extends Error {
+  readonly statusCode = 409;
+  readonly code = 'ERR_FILE_EXISTS';
+
+  constructor(filePath: string) {
+    super(`A file named ${path.posix.basename(filePath)} already exists (${filePath})`);
+    this.name = 'FileExistsError';
+  }
+}
+
+export interface UploadOptions {
+  /** Replace an existing regular file. Symlinks and directories are always refused. */
+  overwrite?: boolean;
+}
+
 export class NotRegularFileError extends Error {
   readonly statusCode = 400;
   readonly code = 'ERR_NOT_REGULAR_FILE';
@@ -86,7 +101,9 @@ function assertRegularFileMode(mode: number | undefined, filePath: string, dirMe
  * repeat a partially applied upload).
  */
 export function isSftpUnavailableError(err: unknown): boolean {
-  if (err instanceof SensitiveFileAccessError || err instanceof NotRegularFileError) return false;
+  if (err instanceof SensitiveFileAccessError || err instanceof NotRegularFileError || err instanceof FileExistsError) {
+    return false;
+  }
   const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
   if (msg.includes('timed out') || msg.includes('timeout')) return false;
   return msg.includes('subsystem') || msg.includes('sftp');
@@ -183,7 +200,7 @@ export function withFsTimeout<T>(promise: Promise<T>, timeoutMs = FS_OP_TIMEOUT_
 }
 
 function formatFsError(err: unknown, serverId: string, targetPath?: string): Error {
-  if (err instanceof SensitiveFileAccessError || err instanceof NotRegularFileError) {
+  if (err instanceof SensitiveFileAccessError || err instanceof NotRegularFileError || err instanceof FileExistsError) {
     return err;
   }
   const code =
@@ -581,7 +598,9 @@ export async function uploadLocalFile(
   rawFilename: string,
   data: Buffer,
   hostRoot = getLocalHostRoot(),
+  options: UploadOptions = {},
 ): Promise<{ path: string; name: string; size: number; source: 'local-fs' }> {
+  const overwrite = options.overwrite === true;
   const filename = validateUploadFilename(rawFilename);
   if (data.length > MAX_UPLOAD_BYTES) {
     throw new Error(`File exceeds ${Math.round(MAX_UPLOAD_BYTES / (1024 * 1024))} MB upload limit`);
@@ -614,10 +633,17 @@ export async function uploadLocalFile(
     if (existingLstat?.isDirectory()) {
       throw new Error(`A directory with that name already exists (${vTarget})`);
     }
+    if (existingLstat && !overwrite) {
+      throw new FileExistsError(vTarget);
+    }
 
-    // O_NOFOLLOW closes the race where a symlink is swapped in after the lstat check above.
+    // O_NOFOLLOW closes the race where a symlink is swapped in after the lstat check above;
+    // O_EXCL does the same for a file created in between when the caller did not ask to replace.
     const flags =
-      fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | (fs.constants.O_NOFOLLOW ?? 0);
+      fs.constants.O_WRONLY |
+      fs.constants.O_CREAT |
+      (overwrite ? fs.constants.O_TRUNC : fs.constants.O_EXCL) |
+      (fs.constants.O_NOFOLLOW ?? 0);
     const handle = await withFsTimeout(fs.promises.open(resolvedDest, flags), FS_OP_TIMEOUT_MS, `Opening ${vTarget}`);
     try {
       await withFsTimeout(handle.writeFile(data), 20000, `Uploading ${vTarget}`);
@@ -626,8 +652,12 @@ export async function uploadLocalFile(
     }
     return { path: vTarget, name: filename, size: data.length, source: 'local-fs' };
   } catch (err) {
-    if (err && typeof err === 'object' && (err as { code?: string }).code === 'ELOOP') {
+    const code = err && typeof err === 'object' ? (err as { code?: string }).code : undefined;
+    if (code === 'ELOOP') {
       throw new Error(`Refusing to overwrite symlink (${vTarget})`, { cause: err });
+    }
+    if (code === 'EEXIST') {
+      throw new FileExistsError(vTarget);
     }
     throw formatFsError(err, server.id, vTarget);
   }
@@ -669,11 +699,17 @@ function sftpLstat(sftp: SFTPWrapper, target: string): Promise<Stats | null> {
   });
 }
 
-function sftpWriteBuffer(sftp: SFTPWrapper, target: string, data: Buffer): Promise<void> {
+function sftpWriteBuffer(sftp: SFTPWrapper, target: string, data: Buffer, overwrite: boolean): Promise<void> {
   return new Promise((resolve, reject) => {
-    sftp.open(target, 'w', 0o644, (openErr, handle) => {
+    // 'wx' maps to SSH_FXF_CREAT|SSH_FXF_EXCL so a file created after the lstat check is never clobbered.
+    sftp.open(target, overwrite ? 'w' : 'wx', 0o644, (openErr, handle) => {
       if (openErr) {
-        reject(openErr);
+        if (overwrite) {
+          reject(openErr);
+          return;
+        }
+        // OpenSSH speaks SFTP v3, which reports an EXCL collision as a generic failure.
+        sftp.lstat(target, (statErr) => reject(statErr ? openErr : new FileExistsError(target)));
         return;
       }
       let offset = 0;
@@ -976,6 +1012,7 @@ async function uploadViaSshExec(
   rawDirPath: string,
   filename: string,
   data: Buffer,
+  overwrite: boolean,
 ): Promise<{ path: string; name: string; size: number; source: 'ssh' }> {
   const requestedDir = !rawDirPath || rawDirPath.trim() === '' || rawDirPath.trim() === '~'
     ? '~'
@@ -983,11 +1020,13 @@ async function uploadViaSshExec(
   const b64Dir = Buffer.from(requestedDir, 'utf8').toString('base64');
   const b64Name = Buffer.from(filename, 'utf8').toString('base64');
   const inner = [
-    'D="$1"; N="$2"',
+    'D="$1"; N="$2"; O="$3"',
     '[ -d "$D" ] || { echo "Directory not found: $D" >&2; exit 2; }',
     'DEST="$D/$N"',
     '[ -L "$DEST" ] && { echo "Refusing to overwrite symlink" >&2; exit 22; }',
     '[ -d "$DEST" ] && { echo "Target is a directory" >&2; exit 21; }',
+    // noclobber makes the redirect itself refuse an existing file, closing the check/write race.
+    '[ "$O" = 1 ] || { [ -e "$DEST" ] && { echo "__EXISTS__$DEST" >&2; exit 17; }; set -C; }',
     'cat > "$DEST"',
     'printf "__DEST__%s\\n" "$DEST"',
   ].join('; ');
@@ -996,13 +1035,21 @@ async function uploadViaSshExec(
     `D=$(printf '%s' '${b64Dir}' | base64 -d)`,
     `N=$(printf '%s' '${b64Name}' | base64 -d)`,
     '[ -z "$D" ] || [ "$D" = "~" ] && D="$SSH_HOME"',
-    `sh -c '${inner}' _ "$D" "$N"`,
+    `sh -c '${inner}' _ "$D" "$N" ${overwrite ? '1' : '0'}`,
   ].join('; ');
 
   const res = await execSshRaw(server, cmd, { timeoutMs: 25000, stdinData: data, allowNonZero: true });
   const stdout = res.stdout.toString('utf8');
   if (res.exitCode && res.exitCode !== 0) {
-    throw new Error(res.stderr.trim() || `Upload failed (exit ${res.exitCode})`);
+    const stderr = res.stderr.trim();
+    const existing = stderr.match(/^__EXISTS__(.+)$/m);
+    // dash/ash report a noclobber refusal as "File exists"; bash as "cannot overwrite existing file".
+    if (existing || (!overwrite && /file exists|cannot overwrite existing file/i.test(stderr))) {
+      throw new FileExistsError(
+        existing ? normalizeVirtualPath(existing[1].trim()) : path.posix.join(requestedDir === '~' ? '/' : requestedDir, filename),
+      );
+    }
+    throw new Error(stderr || `Upload failed (exit ${res.exitCode})`);
   }
   const destLine = stdout.split(/\r?\n/).find((l) => l.startsWith('__DEST__'));
   const resolvedDest = destLine ? normalizeVirtualPath(destLine.slice('__DEST__'.length).trim()) : path.posix.join(requestedDir === '~' ? '/' : requestedDir, filename);
@@ -1232,10 +1279,12 @@ export async function uploadServerFile(
   rawFilename: string,
   data: Buffer,
   demoMode = false,
+  options: UploadOptions = {},
 ): Promise<{ path: string; name: string; size: number; source: 'local-fs' | 'sftp' | 'ssh' }> {
   if (demoMode) {
     throw new Error('File uploads are disabled in Demo Mode');
   }
+  const overwrite = options.overwrite === true;
   const filename = validateUploadFilename(rawFilename);
   if (data.length > MAX_UPLOAD_BYTES) {
     throw new Error(`File exceeds ${Math.round(MAX_UPLOAD_BYTES / (1024 * 1024))} MB upload limit`);
@@ -1243,7 +1292,7 @@ export async function uploadServerFile(
 
   if (canUseLocalHostFs(server)) {
     try {
-      return await uploadLocalFile(server, rawDirPath, filename, data);
+      return await uploadLocalFile(server, rawDirPath, filename, data, undefined, { overwrite });
     } catch (err) {
       const msg = err instanceof Error ? err.message.toLowerCase() : '';
       // If Docker mounted /hostfs:ro cleanly fall back to SSH/SFTP when available
@@ -1280,8 +1329,11 @@ export async function uploadServerFile(
           if (fileType === 0o040000) {
             throw new Error(`A directory with that name already exists (${targetPath})`);
           }
+          if (!overwrite) {
+            throw new FileExistsError(targetPath);
+          }
         }
-        await sftpWriteBuffer(sftp, targetPath, data);
+        await sftpWriteBuffer(sftp, targetPath, data, overwrite);
         return { path: targetPath, name: filename, size: data.length, source: 'sftp' as const };
       },
       20000,
@@ -1290,7 +1342,7 @@ export async function uploadServerFile(
     if (!isSftpUnavailableError(err)) {
       throw formatFsError(err, server.id, rawDirPath);
     }
-    return uploadViaSshExec(server, rawDirPath, filename, data).catch((sshErr) => {
+    return uploadViaSshExec(server, rawDirPath, filename, data, overwrite).catch((sshErr) => {
       throw formatFsError(sshErr, server.id, rawDirPath);
     });
   }

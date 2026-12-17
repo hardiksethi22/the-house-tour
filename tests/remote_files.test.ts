@@ -1,3 +1,6 @@
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { SFTPWrapper } from 'ssh2';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -21,6 +24,7 @@ vi.mock('../server/sshClient.js', async (importOriginal) => ({
 
 const {
   downloadServerFile,
+  FileExistsError,
   listServerFiles,
   MAX_DIR_ENTRIES,
   NotRegularFileError,
@@ -60,6 +64,7 @@ class FakeSftp {
   readonly denied = new Set<string>();
   readError?: Error;
   writeError?: Error;
+  onOpen?: (p: string) => void;
   home = '/home/ops';
   private handles = new Map<string, string>();
 
@@ -136,9 +141,12 @@ class FakeSftp {
   open(p: string, flags: string, modeOrCb: number | Cb<Buffer>, maybeCb?: Cb<Buffer>): void {
     const cb = typeof modeOrCb === 'function' ? modeOrCb : (maybeCb as Cb<Buffer>);
     this.opened.push({ path: p, flags, mode: typeof modeOrCb === 'number' ? modeOrCb : undefined });
+    this.onOpen?.(p);
+    // SFTP v3 servers report an EXCL collision as a generic SSH_FX_FAILURE.
+    if (flags.includes('x') && this.nodes.has(p)) return cb(sftpError('Failure', 4));
     const handle = Buffer.from(`h${this.opened.length}`);
     this.handles.set(handle.toString(), p);
-    if (flags === 'w') this.written.set(p, []);
+    if (flags.startsWith('w')) this.written.set(p, []);
     cb(undefined, handle);
   }
 
@@ -558,27 +566,59 @@ describe('uploadServerFile', () => {
     const res = await uploadServerFile(cfg, nas, '~', 'backup.bin', data);
 
     expect(res).toEqual({ path: '/home/ops/backup.bin', name: 'backup.bin', size: 150_000, source: 'sftp' });
-    expect(sftp.opened).toEqual([{ path: '/home/ops/backup.bin', flags: 'w', mode: 0o644 }]);
+    expect(sftp.opened).toEqual([{ path: '/home/ops/backup.bin', flags: 'wx', mode: 0o644 }]);
     const chunks = sftp.written.get('/home/ops/backup.bin') ?? [];
     expect(chunks.map((c) => c.length)).toEqual([65_536, 65_536, 18_928]);
     expect(Buffer.concat(chunks).equals(data)).toBe(true);
     expect(sftp.closed).toHaveLength(1);
   });
 
-  it('overwrites existing regular files but refuses symlinks and directories', async () => {
-    sftp
-      .file('/srv/up/existing.txt', 'old')
-      .add('/srv/up/link.txt', { mode: LINK, target: '/etc/passwd' })
-      .add('/srv/up/folder', { mode: DIR });
+  it('refuses to replace an existing file unless overwrite is explicitly requested', async () => {
+    sftp.file('/srv/up/existing.txt', 'old');
 
-    expect((await uploadServerFile(cfg, nas, '/srv/up', 'existing.txt', Buffer.from('new'))).path).toBe('/srv/up/existing.txt');
-    await expect(uploadServerFile(cfg, nas, '/srv/up', 'link.txt', Buffer.from('x'))).rejects.toThrow(
-      'Refusing to overwrite symlink (/srv/up/link.txt)',
-    );
-    await expect(uploadServerFile(cfg, nas, '/srv/up', 'folder', Buffer.from('x'))).rejects.toThrow(
-      'A directory with that name already exists (/srv/up/folder)',
-    );
-    expect(sftp.opened.map((o) => o.path)).toEqual(['/srv/up/existing.txt']);
+    const refused = await uploadServerFile(cfg, nas, '/srv/up', 'existing.txt', Buffer.from('new')).catch((e: unknown) => e);
+    expect(refused).toBeInstanceOf(FileExistsError);
+    expect(refused).toMatchObject({
+      statusCode: 409,
+      code: 'ERR_FILE_EXISTS',
+      message: 'A file named existing.txt already exists (/srv/up/existing.txt)',
+    });
+    expect(sftp.opened).toEqual([]);
+
+    const replaced = await uploadServerFile(cfg, nas, '/srv/up', 'existing.txt', Buffer.from('new'), false, { overwrite: true });
+    expect(replaced.path).toBe('/srv/up/existing.txt');
+    expect(sftp.opened).toEqual([{ path: '/srv/up/existing.txt', flags: 'w', mode: 0o644 }]);
+    expect(Buffer.concat(sftp.written.get('/srv/up/existing.txt') ?? []).toString()).toBe('new');
+  });
+
+  it('never replaces symlinks or directories, even with overwrite', async () => {
+    sftp.add('/srv/up/link.txt', { mode: LINK, target: '/etc/passwd' }).add('/srv/up/folder', { mode: DIR });
+
+    for (const overwrite of [false, true]) {
+      await expect(uploadServerFile(cfg, nas, '/srv/up', 'link.txt', Buffer.from('x'), false, { overwrite })).rejects.toThrow(
+        'Refusing to overwrite symlink (/srv/up/link.txt)',
+      );
+      await expect(uploadServerFile(cfg, nas, '/srv/up', 'folder', Buffer.from('x'), false, { overwrite })).rejects.toThrow(
+        'A directory with that name already exists (/srv/up/folder)',
+      );
+    }
+    expect(sftp.opened).toEqual([]);
+  });
+
+  it('opens with EXCL so a file created after the existence check is not clobbered', async () => {
+    sftp.add('/srv/up', { mode: DIR });
+    sftp.onOpen = (p) => sftp.file(p, 'raced in');
+
+    await expect(uploadServerFile(cfg, nas, '/srv/up', 'late.txt', Buffer.from('mine'))).rejects.toBeInstanceOf(FileExistsError);
+    expect(sftp.opened).toEqual([{ path: '/srv/up/late.txt', flags: 'wx', mode: 0o644 }]);
+    expect(sftp.nodes.get('/srv/up/late.txt')?.data?.toString()).toBe('raced in');
+    expect(mocks.execSshRaw).not.toHaveBeenCalled();
+  });
+
+  it('does not mistake an existing file under an sftp-named path for a missing SFTP subsystem', async () => {
+    sftp.file('/srv/sftp/drop.txt', 'old');
+    await expect(uploadServerFile(cfg, nas, '/srv/sftp', 'drop.txt', Buffer.from('x'))).rejects.toBeInstanceOf(FileExistsError);
+    expect(mocks.execSshRaw).not.toHaveBeenCalled();
   });
 
   it('writes into the canonical directory and rejects non-directory destinations', async () => {
@@ -634,5 +674,52 @@ describe('uploadServerFile', () => {
     await expect(uploadServerFile(cfg, nas, '/srv/ro', 'a', data)).rejects.toThrow('Permission denied (/srv/ro) on nas');
     mocks.execSshRaw.mockResolvedValueOnce(sshResult('', 0));
     expect((await uploadServerFile(cfg, nas, '/srv/up', 'quiet.txt', data)).path).toBe('/srv/up/quiet.txt');
+  });
+
+  it('passes the overwrite decision to the exec fallback and maps collisions to FileExistsError', async () => {
+    mocks.withSshSftp.mockRejectedValue(SFTP_MISSING);
+    const data = Buffer.from('payload');
+
+    mocks.execSshRaw.mockResolvedValueOnce(sshResult('', 17, '__EXISTS__/srv/up/a.txt'));
+    await expect(uploadServerFile(cfg, nas, '/srv/up', 'a.txt', data)).rejects.toMatchObject({
+      name: 'FileExistsError',
+      message: 'A file named a.txt already exists (/srv/up/a.txt)',
+    });
+    expect(mocks.execSshRaw.mock.calls[0][1]).toMatch(/ _ "\$D" "\$N" 0$/);
+
+    // noclobber losing the race surfaces as the shell's own "File exists" diagnostic.
+    mocks.execSshRaw.mockResolvedValueOnce(sshResult('', 2, 'sh: 1: cannot create /srv/up/b.txt: File exists'));
+    await expect(uploadServerFile(cfg, nas, '/srv/up', 'b.txt', data)).rejects.toMatchObject({
+      name: 'FileExistsError',
+      message: 'A file named b.txt already exists (/srv/up/b.txt)',
+    });
+
+    mocks.execSshRaw.mockResolvedValueOnce(sshResult('__DEST__/srv/up/a.txt\n'));
+    expect((await uploadServerFile(cfg, nas, '/srv/up', 'a.txt', data, false, { overwrite: true })).path).toBe('/srv/up/a.txt');
+    expect(mocks.execSshRaw.mock.calls[2][1]).toMatch(/ _ "\$D" "\$N" 1$/);
+  });
+
+  it.skipIf(process.platform === 'win32')('exec fallback script keeps existing files under a real POSIX shell', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'house-tour-upload-'));
+    try {
+      fs.writeFileSync(path.join(dir, 'keep.txt'), 'original');
+      mocks.withSshSftp.mockRejectedValue(SFTP_MISSING);
+      mocks.execSshRaw.mockImplementation(async (_server: unknown, cmd: string, opts?: { stdinData?: Buffer }) => {
+        const run = spawnSync('sh', ['-c', cmd], { input: opts?.stdinData, env: { ...process.env, HOME: dir } });
+        return { stdout: run.stdout, stderr: run.stderr.toString('utf8'), exitCode: run.status };
+      });
+
+      await expect(uploadServerFile(cfg, nas, dir, 'keep.txt', Buffer.from('clobbered'))).rejects.toBeInstanceOf(FileExistsError);
+      expect(fs.readFileSync(path.join(dir, 'keep.txt'), 'utf8')).toBe('original');
+
+      const created = await uploadServerFile(cfg, nas, dir, 'new $(id).txt', Buffer.from('fresh'));
+      expect(created.source).toBe('ssh');
+      expect(fs.readFileSync(path.join(dir, 'new $(id).txt'), 'utf8')).toBe('fresh');
+
+      await uploadServerFile(cfg, nas, dir, 'keep.txt', Buffer.from('replaced'), false, { overwrite: true });
+      expect(fs.readFileSync(path.join(dir, 'keep.txt'), 'utf8')).toBe('replaced');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

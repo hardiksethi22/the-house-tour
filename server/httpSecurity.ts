@@ -1,5 +1,5 @@
 import type { NextFunction, Request, Response } from 'express';
-import { NotRegularFileError, SensitiveFileAccessError } from './files.js';
+import { FileExistsError, NotRegularFileError, SensitiveFileAccessError } from './files.js';
 
 const SAFE_HOST_RE = /^[a-z0-9.\-[\]:]+$/i;
 
@@ -66,6 +66,7 @@ export function buildFileDownloadHeaders(
 export function fileErrorStatus(err: unknown): number {
   if (err instanceof SensitiveFileAccessError) return err.statusCode;
   if (err instanceof NotRegularFileError) return err.statusCode;
+  if (err instanceof FileExistsError) return err.statusCode;
   const msg = err instanceof Error ? err.message : '';
   if (/^(?:Cannot (?:preview|download) a directory|Invalid filesystem path|Access denied)/.test(msg)) return 400;
   if (/^Path not found/.test(msg)) return 404;

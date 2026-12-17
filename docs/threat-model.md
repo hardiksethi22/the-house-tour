@@ -116,7 +116,7 @@ Every operation that can change a monitored system, or reveal more than telemetr
 | Interactive SSH terminal | `WS /ws/ssh` | Auth, allowed Origin, PIN if set (rate-limited) | `READ_ONLY=true`; simulated in demo mode |
 | Container logs | `WS /ws/logs`, `GET /api/logs/:serverId/:container` | Auth, allowed Origin; container name validated | Simulated in demo mode |
 | List, read and download files | `GET /api/files/*` | Auth, PIN if set (rate-limited); sensitive-file denylist | Simulated in demo mode |
-| Upload a file | `POST /api/files/upload` | Auth, allowed Origin, PIN if set; 25 MB limit | `READ_ONLY=true`, demo mode |
+| Upload a file | `POST /api/files/upload` | Auth, allowed Origin, PIN if set; 25 MB limit; an existing file is replaced only with `overwrite=1` (symlinks and directories never) | `READ_ONLY=true`, demo mode |
 | Store integration credentials | `POST /api/secrets` | Auth, allowed Origin; key allowlist | `READ_ONLY=true` |
 | Switch demo ⇄ live | `POST /api/mode` | Auth, allowed Origin; live requires auth or loopback | `READ_ONLY=true` |
 | Change poll interval | `POST /api/poll-interval` | Auth, allowed Origin; clamped to 3–60 s | `READ_ONLY=true` |
@@ -238,7 +238,6 @@ These are accepted or still open.
 | --- | --- | --- |
 | A single admin role; no per-user authorization | Every authenticated user can open terminals | `READ_ONLY=true`, `HOMELAB_TERMINAL_PIN`, a least-privilege SSH account |
 | Remote SFTP reads check the path before opening it (time-of-check/time-of-use) | Someone with write access to the browsed directory on the monitored host could swap in a symlink between the check and the read, bypassing the sensitive-file denylist. They cannot exceed the SSH account's permissions. | The SSH account's permissions are the real boundary; keep that account least-privileged |
-| Uploads overwrite existing regular files | Accidental overwrite | `READ_ONLY=true` |
 | `X-Forwarded-Proto: https` sets the cookie `Secure` flag | A client can only weaken its own cookie | Terminate TLS in front of the app |
 | Plain-HTTP `tcp://` Docker endpoints | Traffic readable on the path | Use the tailnet (WireGuard-encrypted) |
 | Host-reported audit evidence can be forged by a compromised host | False reassurance | Treat the audit as one signal; verify critical controls independently |
@@ -254,7 +253,7 @@ Security boundaries are covered by automated tests that run in CI (`npm test`):
 | Host/Origin checks, auth middleware, proxy header trust, rate limiting, startup refusal | [tests/security_hardening.test.ts](../tests/security_hardening.test.ts), [tests/hardening_regressions.test.ts](../tests/hardening_regressions.test.ts), [tests/server.test.ts](../tests/server.test.ts), [tests/startup_errors.test.ts](../tests/startup_errors.test.ts) |
 | WebSocket auth, Origin, PIN, malformed frames, payload limits | [tests/security_hardening.test.ts](../tests/security_hardening.test.ts), [tests/hardening_regressions.test.ts](../tests/hardening_regressions.test.ts) |
 | SSH and log transports: failure isolation, container-name validation, cleanup | [tests/ws_transports.test.ts](../tests/ws_transports.test.ts) |
-| Path traversal, symlink escapes, FIFOs, sensitive files, upload names | [tests/local_files.test.ts](../tests/local_files.test.ts), [tests/hardening_regressions.test.ts](../tests/hardening_regressions.test.ts) |
+| Path traversal, symlink escapes, FIFOs, sensitive files, upload names and no-clobber uploads (local, SFTP and SSH exec) | [tests/local_files.test.ts](../tests/local_files.test.ts), [tests/remote_files.test.ts](../tests/remote_files.test.ts), [tests/hardening_regressions.test.ts](../tests/hardening_regressions.test.ts) |
 | SSH host-key verification (unknown, changed, revoked, ProxyJump) | [tests/security_hardening.test.ts](../tests/security_hardening.test.ts) |
 | Privacy redaction | [tests/privacy_and_status.test.ts](../tests/privacy_and_status.test.ts) |
 | Policy parsing never over-claims | [tests/tailmesh_audit.test.ts](../tests/tailmesh_audit.test.ts), [tests/policy_and_links.test.ts](../tests/policy_and_links.test.ts) |
