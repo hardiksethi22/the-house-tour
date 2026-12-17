@@ -11,9 +11,13 @@ interface ConsoleGuard {
  */
 export const test = base.extend<{ consoleGuard: ConsoleGuard }>({
   consoleGuard: [
-    async ({ page }, use) => {
+    async ({ page, browserName }, use) => {
       const errors: string[] = [];
       const allowed: RegExp[] = [];
+      if (browserName === 'webkit') {
+        // WebKit ignores the Chromium/Android `interactive-widget` viewport hint and logs it as a console error.
+        allowed.push(/^Viewport argument key "interactive-widget" not recognized and ignored\.$/);
+      }
       page.on('console', (msg) => {
         if (msg.type() === 'error') errors.push(msg.text());
       });

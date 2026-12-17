@@ -76,7 +76,7 @@ Container, supply-chain and workflow checks (need Docker):
 docker build -t the-house-tour:local . && scripts/ci/container-smoke.sh the-house-tour:local
 npm audit --omit=dev --audit-level=high
 docker run --rm -v "$PWD":/repo:ro --workdir /repo rhysd/actionlint:1.7.12 -color
-docker run --rm -v "$PWD":/repo:ro ghcr.io/gitleaks/gitleaks:v8.30.1 git /repo --redact --no-banner
+docker run --rm -v "$PWD":/repo:ro --workdir /repo ghcr.io/gitleaks/gitleaks:v8.30.1 git /repo --redact --no-banner
 ```
 
 README screenshots in `docs/screenshots/` come from demo mode. After a visible UI change,
