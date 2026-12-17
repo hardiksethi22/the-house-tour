@@ -1,0 +1,30 @@
+name: Feature request
+description: Suggest an improvement that fits the project's scope.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The House Tour focuses on observing and securely administering a self-hosted, Tailscale-connected homelab. Please read [PRODUCT.md](https://github.com/hardiksethi22/the-house-tour/blob/main/PRODUCT.md) first. Requests that need a paid or mandatory cloud service, or that weaken a security default, are unlikely to be accepted.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What are you trying to do, and what makes it hard today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: How you imagine it working. Mockups are welcome; please use demo data.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Workarounds you use today, or how other tools handle it.
+  - type: textarea
+    id: security
+    attributes:
+      label: Security and privacy impact
+      description: Does this need new privileges, credentials or outbound connections, or show new identifiers that Privacy Mode should mask?

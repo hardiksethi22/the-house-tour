@@ -1,204 +1,259 @@
 # The House Tour
 
-An open-source, config-driven homelab observability, mesh topology, and security posture command center built with React, TypeScript, Express, Tailwind CSS, React Flow, and xterm.js.
+**Your entire homelab, one command center.**
 
-**[Explore the Live Interactive Demo & Guided Tour →](https://hardiksethi22.github.io/the-house-tour/)** *(no backend required — includes simulated cluster metrics, Tailmesh topology, read-only security audit, SSH shell, and `⌘⇧P` Privacy Mode)*
+A self-hosted operations dashboard for distributed infrastructure. It combines host and container
+observability, Tailscale network topology, a read-only security audit and secure remote
+administration in one config-driven app.
 
-It unifies multi-host telemetry, SMART & NFS disk health, Docker container monitoring and image upgrade tracking, live container log streaming, interactive architecture & Tailscale mesh topology flows, read-only multi-node security posture checks, five-state service health probes, safe remote filesystem browsing, one-click Privacy Mode, and in-browser SSH terminals inside a responsive Liquid Glass command-center workspace.
+[![Docker image](https://github.com/hardiksethi22/the-house-tour/actions/workflows/docker.yml/badge.svg)](https://github.com/hardiksethi22/the-house-tour/actions/workflows/docker.yml)
+[![Static demo](https://github.com/hardiksethi22/the-house-tour/actions/workflows/pages.yml/badge.svg)](https://github.com/hardiksethi22/the-house-tour/actions/workflows/pages.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
----
+**[Try the live demo →](https://hardiksethi22.github.io/the-house-tour/)** It runs entirely in
+your browser with simulated data: no backend, no sign-up, and nothing it shows is real
+infrastructure. Press `⌘⇧P` / `Ctrl+Shift+P` there to see Privacy Mode.
 
-## Screenshots
+![Cluster overview](docs/screenshots/overview.png)
 
-> `Overview`, `Apps`, `Flows`, `Tailmesh`, and `Servers` are captured directly from a live 3-node Tailscale cluster with built-in **Privacy Mode (`⌘⇧P`)** enabled (automatically masking IPs, hostnames, paths, and brand text). `Security Audit` is captured from the sanitized **Demo Sandbox** with **Privacy Mode (`⌘⇧P`)** enabled.
+- [What it does](#what-it-does)
+- [Why The House Tour](#why-the-house-tour)
+- [Quick start](#quick-start)
+- [Supported infrastructure](#supported-infrastructure)
+- [Configuration](#configuration)
+- [Security model](#security-model)
+- [Documentation](#documentation)
+- [Project status](#project-status)
+- [Contributing](#contributing)
+- [License](#license)
 
-| Cluster Overview & Node Health | Apps & Zero-Trust Telemetry |
-| :---: | :---: |
-| ![Cluster Overview](docs/screenshots/overview.png) | ![Apps & Zero-Trust Telemetry](docs/screenshots/apps.png) |
+## What it does
 
-| Interactive Stack & Data Flows | Tailmesh WireGuard Topology & ACLs |
-| :---: | :---: |
-| ![Topology Flows](docs/screenshots/flows.png) | ![Tailmesh Topology](docs/screenshots/tailmesh.png) |
-
-| Read-Only Security Posture & Audit | Servers, Disks & NFS Health |
-| :---: | :---: |
-| ![Security Audit](docs/screenshots/audit.png) | ![Servers & Disks](docs/screenshots/servers.png) |
-
----
-
-## Features
-
-- **Liquid Glass Adaptive Workspace**:
-  - **Collapsible Left Navigation Rail**: Compact icon rail (`70px`) or labeled rail (`220px`), Live/Demo indicator, Quick Jump (`⌘K`), theme switcher (**Graphite**, **Obsidian**, **Warm Carbon**, **Frost White**), and Hardware Rack Blueprint shortcut.
-  - **Center Fluid Canvas & Contextual Detail Cards**: Container-query responsive grids (`@container`) paired with slide-over detail cards for inspecting hosts, services, Tailmesh peers, and audit findings across desktop and mobile.
-- **Five-State Service Health Model**:
-  - `healthy` (green): endpoint reachable AND inner telemetry/API payload verified.
-  - `basic` (green + subtle `No API` pill): endpoint HTTP/TCP reachable & healthy, optional inner API key not configured.
-  - `degraded` (amber pulse): endpoint reachable but returning an API/auth error (e.g. HTTP 401/403) or telemetry timeout.
-  - `unreachable` (red): connection refused, timeout, or HTTP `5xx` (with exact reason surfaced in tooltips & slide-over Detail Cards).
-  - `offline` (muted gray): parent host offline.
-- **Apps & Auto-Discovered Unmapped Containers**:
-  - Category-grouped service launchpad (`Media`, `Photos & Cloud`, `Observability`, `Productivity`, `Network`) plus an **Unmapped Containers** drawer that detects running containers not yet declared in `services[]` and generates copy-ready YAML snippets.
-- **Interactive Flows & Container Bindings**:
-  - Declarative `@xyflow/react` stack topologies where flow nodes can bind directly to live containers (`boundContainerId`) for real-time CPU/RAM badges and one-click log tailing, plus a rack blueprint diagram (`⌘K` -> Hardware Rack Blueprint).
-- **Tailmesh Overlay & Policy Matrix (`Tailmesh`)**:
-  - Interactive WireGuard mesh topology (`Self`, `Direct`, `DERP` relay, `Offline`), subnet router zones, declarative zero-trust isolation assertions, HuJSON `acls` + `grants` Reachability Matrix, and on-demand peer RTT latency probing (`tailscale ping`).
-- **Strictly Read-Only Security Audit (`Security Audit`)**:
-  - Non-mutating multi-node posture engine inspecting UFW/IPv6 firewall exposure, OpenSSH `sshd_config.d` first-match-wins precedence, wildcard listeners (`ss -tulnp`), Docker socket exposure, public port probes, cross-node isolation assertions, drift history diffing, and expiring risk acceptance with copyable remediation commands.
-- **Safe Filesystem Explorer (`Files`)**:
-  - Explicit `7s` backend / `8.5s`–`9s` frontend SFTP/SSH timeouts for hung NFS mounts, actionable root-cause error cards with **Retry**, backend `realpath` traversal guardrails, **2 MB text / 10 MB image preview caps**, and server-side denial of reading or downloading sensitive files (`.env`, private keys, tokens, `*secret*`, or symlinks resolving to them) unless `ALLOW_SENSITIVE_FILE_READ=true`.
-- **One-Click Privacy / Screenshot Mode (`⌘⇧P` / `Ctrl+Shift+P`)**:
-  - Persists in `localStorage` and deterministically redacts IPv4/IPv6 addresses (to RFC 5737 / RFC 6598 / RFC 3849 synthetic ranges), workspace brand strings, browser `<a href>` hover targets, private `ghcr.io/<owner>` registries, `DERP` region codes, sequential non-server peers (`peer-01..`), hostnames, SSH usernames inside ANSI terminal prompts, paths, and logs across every view—plus a live-shell warning banner when MOTD output may contain unredacted host text.
-- **Built-In Demo Mode (`DEMO_MODE=true` or `?demo=1`)**:
-  - Zero-dependency mock telemetry, sample logs, simulated shell, and read-only sample filesystem (Works both via Node backend `DEMO_MODE=true` and `?demo=1` static fallback).
-- **Security Hardening**:
-  - Defaults `HOST=127.0.0.1` and refuses live non-loopback startup without authentication (`TRUST_PROXY_AUTH` or `ADMIN_PASSWORD_HASH`) unless `ALLOW_INSECURE_NO_AUTH=true`. `READ_ONLY=true` is not a substitute for authentication; it disables SSH WebSocket sessions, secret writes, file uploads, and `/api/mode` switching.
-  - Proxy header auth (`TRUST_PROXY_AUTH=true`) checks `Tailscale-User-Login` / `Remote-User` / `X-Forwarded-User` strictly from connecting socket IPs in `TRUSTED_PROXY_IPS` (default `127.0.0.1,::1`, never `X-Forwarded-For`), with optional password session auth (`ADMIN_PASSWORD_HASH` via bcrypt/scrypt + signed `HttpOnly` cookie) and per-IP rate limiting (5 failures / 15 min -> HTTP `429` / closed socket) on logins and `HOMELAB_TERMINAL_PIN` checks.
-  - Strict WebSocket & non-GET HTTP `Origin` verification matching `Host` including port (or exact `ALLOWED_ORIGINS` URLs), DNS rebinding `Host` restrictions when unauthenticated (`ALLOWED_HOSTS`), strict OpenSSH `known_hosts` host-key verification across direct and `ProxyJump` connections (`HOMELAB_KNOWN_HOSTS` / `SSH_STRICT_HOST_KEY=false`), SSH idle timeouts (`SSH_IDLE_TIMEOUT_MS`), and server-side sensitive-file read blocks (`ALLOW_SENSITIVE_FILE_READ=true`).
-
----
-
-## Quick Start (Local Development)
-
-Requires Node.js `20+` (tested on Node `22`).
-
-```bash
-git clone https://github.com/hardiksethi22/the-house-tour.git
-cd the-house-tour
-npm install
-cp config/config.example.yaml config/config.yaml
-DEMO_MODE=true npm run dev
-```
-
-Open `http://localhost:5173` (or explore the hosted **[Live Interactive Feature Tour](https://hardiksethi22.github.io/the-house-tour/)** / run `http://localhost:5173/?demo=1&tour=1`).
-
----
-
-## Production Docker Deployment (Non-Root + Socket Proxy)
-
-Prebuilt multi-arch images (`linux/amd64` & `linux/arm64`) run as non-root user `node` and are published to GitHub Container Registry:
-
-```text
-ghcr.io/hardiksethi22/the-house-tour:latest
-```
-
-### 1. Prepare your host directory
-
-```bash
-mkdir -p the-house-tour/config the-house-tour/data
-cd the-house-tour
-curl -fsSL https://raw.githubusercontent.com/hardiksethi22/the-house-tour/main/docker-compose.yml -o docker-compose.yml
-curl -fsSL https://raw.githubusercontent.com/hardiksethi22/the-house-tour/main/config/config.example.yaml -o config/config.yaml
-curl -fsSL https://raw.githubusercontent.com/hardiksethi22/the-house-tour/main/.env.example -o .env
-```
-
-### 2. Configure `.env`
-
-```env
-HOST=127.0.0.1
-PORT=3000
-CONFIG_PATH=/app/config/config.yaml
-DEMO_MODE=false
-READ_ONLY=false
-
-# Bind to a specific Tailscale IP (e.g. HOST=100.x.y.z) or keep HOST=127.0.0.1 behind a reverse proxy.
-# Non-loopback live startups require auth:
-# ADMIN_PASSWORD_HASH='$2b$10$...' # generate via: npm run hash-password -- "your-password"
-# or reverse-proxy ForwardAuth:
-# TRUST_PROXY_AUTH=true
-# TRUSTED_PROXY_IPS=127.0.0.1,::1
-
-# Host ~/.ssh folder mounted read-only into /app/keys (keys, config, known_hosts)
-HOMELAB_SSH_DIR=~/.ssh
-
-# When using the hardened docker-socket-proxy profile:
-DOCKER_HOST=tcp://127.0.0.1:2375
-```
-
-> **Note on `network_mode: host`**: `docker-compose.yml` uses host networking so the container can directly reach Tailscale (`100.64.0.0/10`) and LAN (`192.168.x.x`) services, SSH hosts, and `127.0.0.1:2375` (`docker-socket-proxy`). Adjust `HOST` and `PORT` in `.env` (for example, `HOST=<tailscale-ip>` with `ADMIN_PASSWORD_HASH`, or `HOST=127.0.0.1` behind Tailscale Serve / Caddy). Ensure remote server fingerprints are present in `~/.ssh/known_hosts` (mounted to `/app/keys/known_hosts`).
-
-### 3. Pull & start
-
-```bash
-# With hardened read-only docker-socket-proxy (recommended):
-docker compose --profile docker-proxy up -d
-
-# Or standalone (remote SSH/TCP Docker nodes or DEMO_MODE=true):
-docker compose up -d
-```
-
-Verify health:
-
-```bash
-curl http://127.0.0.1:${PORT:-3000}/api/health
-```
-
-### 4. Optional: Keep App API Keys Out of `.env` (`HOMELAB_SECRETS` + `sops`/`age`)
-
-Instead of placing API keys in `.env` (which exposes them in `docker inspect` environment variables), set `HOMELAB_SECRETS=/run/the-house-tour/secrets.json` and mount a RAM-backed `tmpfs` directory read-only (`- /run/the-house-tour:/run/the-house-tour:ro`). Encrypt `secrets.enc.json` on disk with `sops` + `age` (root-only key) and decrypt to `/run/the-house-tour/secrets.json` (`0400`) in a `systemd` `Before=docker.service` unit so no plaintext keys rest on disk or in container env vars.
-
----
-
-## Configuration (`config/config.yaml`)
-
-Never commit your real `config/config.yaml` or `.env` (both are listed in `.gitignore`). Start from [`config/config.example.yaml`](config/config.example.yaml) (backwards-compatible `config/homelab.yaml` / `HOMELAB_CONFIG` configs remain supported).
-
-### Canonical Top-Level Keys
-
-| Key | Purpose |
+| View | What you get |
 | --- | --- |
-| `demoMode` | `true` for simulated telemetry; overridden by `DEMO_MODE=true/false`. |
-| `pollIntervalMs` | Active polling interval in ms (min `3000`, default `8000`). Pauses when zero browsers connect. |
-| `app` | `{ title, subtitle, defaultTheme ('graphite' \| 'obsidian' \| 'warm-charcoal' \| 'white'), showMascots }`. |
-| `integrations` | Global UI URLs (`dozzleUrl`, `beszelUrl`, `uptimeKumaUrl`, `portainerUrl`, `wudUrl`, `ntfyUrl`). |
-| `nodes[]` | Host definitions (`id`, `name`, `host`, `sshUser`, `sshPort`, `os`, `icon`, `mounts[]`, `dockerEndpoint`). |
-| `services[]` | App catalog (`id`, `name`, `category`, `nodeId`, `containerName`, `url`, `lanUrl`, `widgetType`, `healthcheck`, `insightConfig`). |
-| `flows[]` | Declarative architecture tabs, nodes (`boundContainerId` optional), and edges. |
-| `tailscale` | Optional static peer metadata & route descriptions merged with `tailscale status --json`. |
+| **Overview** | Cluster health at a glance: hosts online, services needing attention, CPU, memory and disk per host, data freshness and a triage bar of the issues to look at first. |
+| **Apps** | Your services by category, each with a five-state health check, optional app-specific insights (Immich, Jellyfin, the *arr apps, Uptime Kuma and others), and image-update tracking. Running containers that are not in your config appear under **Unmapped Containers** with a ready-to-paste YAML snippet. |
+| **Flows** | Interactive diagrams of how your stacks fit together. Nodes bound to containers show live CPU and memory and open their logs in one click. |
+| **Tailmesh** | Your tailnet as a live graph: direct and relayed (DERP) connections, subnet routers, offline peers, on-demand `tailscale ping`, and a reachability matrix derived from your ACL policy. |
+| **Security Audit** | Read-only checks across hosts: firewall exposure, effective `sshd` settings, wildcard listeners, Docker socket exposure and your own isolation assertions. Each finding has evidence, history and copyable remediation commands. Findings can be acknowledged with an expiry. |
+| **Servers & Disks** | Per-host hardware, disk and NFS mount health, and SMART status where it is available. |
+| **Files** | A file browser for configured hosts with previews, downloads and uploads, guarded against path traversal and symlink escapes. Sensitive files (`.env`, private keys and tokens) are refused by default. |
+| **Terminals** | In-browser SSH sessions to configured hosts, with strict host-key verification, idle timeouts and an optional PIN. |
 
-Supported `widgetType` / `insightConfig.type` adapters: `immich`, `uptime-kuma`, `jellyfin`, `qbittorrent`, `radarr`, `sonarr`, `prowlarr`, `seerr`, `wud`, `beszel`, `nextcloud`, `vaultwarden`, `n8n`, `syncthing`, `dozzle`.
+Across all views:
 
----
+- **Service health has five states:**
+  - `healthy`: reachable, and the app's API answered.
+  - `basic`: reachable, with no API key configured.
+  - `degraded`: reachable, but the API returned an error or timed out.
+  - `unreachable`: connection refused, timed out, or HTTP 5xx; the reason is shown.
+  - `offline`: the parent host is down.
 
-## Environment Variables
+  Metrics that could not be collected are shown as unavailable, never as `0`.
+- **Privacy Mode** (`⌘⇧P` / `Ctrl+Shift+P`) masks IP addresses, hostnames, tailnet names, users,
+  paths and registry owners in every view, in logs and in terminal prompts, so you can share
+  screenshots safely.
+- **Failures stay local.** An unreachable host, a stopped Docker daemon or an expired API key
+  degrades only the cards that depend on it.
+- Four themes (Graphite, Obsidian, Warm Carbon, Frost White), a command palette (`⌘K`), a guided
+  tour (`?demo=1&tour=1`), and layouts that work from 320 px phones to wide desktops.
 
-| Variable | Default | Purpose |
-| --- | --- | --- |
-| `HOST` | `127.0.0.1` | Bind address for HTTP & WebSocket server |
-| `PORT` | `3000` | HTTP & WebSocket server port |
-| `CONFIG_PATH` | `config/config.yaml` | Declarative YAML config path (falls back to `HOMELAB_CONFIG` / `config/homelab.yaml`) |
-| `DEMO_MODE` | `false` | Serves simulated cluster telemetry (`HOMELAB_DEMO` also supported) |
-| `READ_ONLY` | `false` | Disables SSH WS endpoints, `/api/secrets` writes, `/api/mode`, and mutation UI controls (not a substitute for auth) |
-| `TRUST_PROXY_AUTH` | `false` | Fail-closed proxy header auth (`Tailscale-User-Login`, `Remote-User`, `X-Forwarded-User`) |
-| `TRUSTED_PROXY_IPS` | `127.0.0.1,::1` | Comma-separated proxy IPs/CIDRs permitted to set proxy auth headers (`none` disables all proxy headers) |
-| `ADMIN_PASSWORD_HASH` | unset | Enables login form & signed session cookies (bcrypt `$2b$` or `$scrypt$`, rate limited 5 / 15 min) |
-| `ALLOW_INSECURE_NO_AUTH` | `false` | Explicitly opt in to live non-loopback startup without auth (logs a loud warning) |
-| `SESSION_SECRET` | derived | Explicit HMAC secret for session cookie signing |
-| `ALLOWED_ORIGINS` | unset | Extra allowed exact `Origin` header URLs (`scheme://host[:port]`, comma-separated) for non-GET HTTP & WebSockets |
-| `ALLOWED_HOSTS` | unset | Extra allowed `Host` header hostnames when auth is disabled (beyond IP literals and `localhost`) |
-| `SSH_STRICT_HOST_KEY` | `true` | Verifies SSH host keys against `known_hosts` on direct and `ProxyJump` connections (`false` disables) |
-| `HOMELAB_KNOWN_HOSTS` | unset | Overrides `known_hosts` path (defaults to `/app/keys/known_hosts` or `~/.ssh/known_hosts`) |
-| `SSH_IDLE_TIMEOUT_MS` | `900000` | Auto-closes idle interactive SSH WebSocket sessions (15 min default) |
-| `HOMELAB_TERMINAL_PIN` | unset | Optional secondary PIN required for SSH & Files endpoints (rate limited 5 / 15 min per IP) |
-| `ALLOW_SENSITIVE_FILE_READ` | `false` | Allow `/api/files/read` & `/api/files/download` on sensitive files & symlinks to them (`true` enables) |
-| `DOCKER_HOST` | unset | Optional Docker endpoint override (`tcp://127.0.0.1:2375`) for `local-linux` node |
-| Inner-app keys (`.env`) | unset | `IMMICH_API_KEY`, `JELLYFIN_API_KEY`, `RADARR_API_KEY`, `SONARR_API_KEY`, `PROWLARR_API_KEY`, `SEERR_API_KEY`, `BESZEL_EMAIL`, `BESZEL_PASSWORD`, `QBIT_USERNAME`, `QBIT_PASSWORD`, `UPTIME_KUMA_SLUG`, `WUD_USERNAME`, `WUD_PASSWORD` |
+<details>
+<summary>More screenshots</summary>
 
----
+Captured from a live three-node Tailscale cluster with Privacy Mode enabled, except Security
+Audit, which was captured in demo mode with Privacy Mode enabled.
 
-## Development Scripts
+| Apps | Flows |
+| :---: | :---: |
+| ![Apps](docs/screenshots/apps.png) | ![Flows](docs/screenshots/flows.png) |
+
+| Tailmesh | Security Audit |
+| :---: | :---: |
+| ![Tailmesh](docs/screenshots/tailmesh.png) | ![Security Audit](docs/screenshots/audit.png) |
+
+| Servers & Disks | |
+| :---: | :---: |
+| ![Servers and disks](docs/screenshots/servers.png) | |
+
+</details>
+
+## Why The House Tour
+
+Homelab tools tend to cover one layer each. Some are launchers (Homepage, Homarr, Dashy), some
+manage containers (Portainer), some monitor hosts (Beszel), and some stream logs (Dozzle). The
+House Tour does not replace them; it can link to them. What it adds is the connection between
+the layers:
+
+- **Network-aware.** Tailscale is a first-class data source, not just a link. You see which
+  peers are directly connected or relayed, and what your ACL policy says should be reachable.
+  Your own `expectedIsolation` assertions are tested against what is actually reachable.
+- **Security posture next to health.** The audit runs read-only commands on your hosts and links
+  findings to the host and service they affect. It never changes anything on the host.
+- **Administration in context.** Logs, terminals, files and security findings are one click away
+  from where you notice a problem. A service card opens its logs, a host's details panel opens
+  its terminal, files, disks and findings, Tailmesh peers open their host, terminal and findings,
+  and flow nodes open logs and terminals.
+- **Privacy built in.** One shortcut makes every view safe to screenshot.
+- **One YAML file, no agents.** It uses SSH, the Docker API and the Tailscale CLI you already
+  have. There is nothing to install on monitored hosts, no database and no telemetry. It only
+  connects to the hosts and services you configure, plus container registries for image-update
+  checks and, if you choose it, the Tailscale API.
+
+## Quick start
+
+**Demo in one command** (needs only Docker; synthetic data, contacts no infrastructure):
 
 ```bash
-npm run dev            # Concurrent Express/WebSocket backend + Vite React frontend
-npm run lint           # ESLint (--max-warnings=0) across server, client, shared, tests
-npm run typecheck      # Typecheck server and client TypeScript projects
-npm test               # Run Vitest unit & WebSocket/HTTP integration suite
-npm run build          # Production build to dist/client and dist/server
-npm run hash-password  # Generate bcrypt or --scrypt password hash for ADMIN_PASSWORD_HASH
+docker run --rm -p 127.0.0.1:3000:3000 -e HOST=0.0.0.0 -e DEMO_MODE=true \
+  --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true \
+  ghcr.io/hardiksethi22/the-house-tour:latest
 ```
 
----
+Open <http://127.0.0.1:3000>. The server warns that it is unauthenticated on a non-loopback
+address inside the container. That is expected here: the port is published on `127.0.0.1`
+only, and in this state the server refuses to switch to live mode.
 
-## License & Notices
+**Production** runs on Docker Compose on a Linux host in your tailnet:
 
-[MIT](LICENSE) · See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for open-source library and visual diagram attributions.
+```bash
+mkdir -p the-house-tour/config the-house-tour/data && cd the-house-tour
+base=https://raw.githubusercontent.com/hardiksethi22/the-house-tour/main
+curl -fsSLO "$base/docker-compose.yml"
+curl -fsSL "$base/config/config.example.yaml" -o config/config.yaml
+curl -fsSL "$base/.env.example" -o .env
+sudo chown 1000:1000 data
+# Edit config/config.yaml and .env (DEMO_MODE=false, THT_VERSION, an access method), then:
+docker compose --profile docker-proxy up -d
+curl -fsS http://127.0.0.1:3000/api/health
+```
+
+Read [docs/operations.md](docs/operations.md) before exposing it beyond the host. It covers
+access through Tailscale Serve, a reverse proxy with SSO, or the built-in password, plus SSH
+`known_hosts`, upgrades and rollback.
+
+**From source** (Node.js 22):
+
+```bash
+git clone https://github.com/hardiksethi22/the-house-tour.git && cd the-house-tour
+npm ci
+DEMO_MODE=true npm run dev     # http://localhost:5173
+```
+
+## Supported infrastructure
+
+| Area | Supported |
+| --- | --- |
+| Monitored hosts | Linux over SSH, Android via Termux over SSH, and the Linux host running the dashboard (read through `/proc` and `/hostfs` mounts). SSH supports `ProxyJump`. |
+| Docker | Docker Engine API over TCP (ideally through the included read-only [socket proxy](docker-compose.yml)), a Unix socket, or the `docker` CLI over SSH. The dashboard only reads; it never starts, stops or changes containers. |
+| Tailscale | `tailscale status --json` on the dashboard host or on a chosen node over SSH. ACL policy from a local HuJSON file or the Tailscale API (`acls` and `grants`). |
+| App insights | Immich, Jellyfin, qBittorrent, Radarr, Sonarr, Prowlarr, Seerr, Uptime Kuma, WUD, Beszel, Nextcloud, Vaultwarden, n8n, Syncthing, AdGuard Home and Dozzle. Any other HTTP service gets basic health checks. |
+| Deployment | Container images for `linux/amd64` and `linux/arm64` on GHCR. Compose uses host networking, which requires Docker on Linux. |
+| Browsers | Built for current evergreen browsers on desktop and mobile. Automated tests run only in Chromium (desktop and Pixel 7 viewports); Firefox and Safari are not tested automatically. |
+
+## Configuration
+
+Everything is described in one file, `config/config.yaml`. Credentials stay in `.env` or a
+secrets file and never reach the browser.
+
+```yaml
+pollIntervalMs: 15000            # default; minimum 3000
+
+nodes:
+  - id: nas
+    name: home-nas
+    host: 100.64.0.20            # usually the Tailscale IP
+    sshUser: admin               # enables SSH metrics, terminals and files
+    dockerEndpoint: ssh          # Docker CLI over SSH
+    mounts: [/, /srv/media]
+
+  - id: vps
+    name: cloud-vps
+    host: 100.64.0.10
+    sshUser: ops
+    dockerEndpoint: tcp://127.0.0.1:2375   # local read-only socket proxy
+    metricsMode: local-linux               # the dashboard runs on this host
+
+services:
+  - id: jellyfin
+    name: Jellyfin
+    category: media
+    nodeId: nas
+    containerName: jellyfin
+    url: http://100.64.0.20:8096
+    widgetType: jellyfin         # reads JELLYFIN_API_KEY
+
+tailscale:
+  tailnetName: example.ts.net
+  policySource: local-file       # powers the Tailmesh reachability matrix
+  policyPath: /app/config/policy.hujson
+```
+
+Start from [config/config.example.yaml](config/config.example.yaml). If the file is invalid, the
+server refuses to start and names the offending key, for example
+`nodes.1.sshPort: Invalid input: expected number, received NaN`. Every key and environment variable is documented in the
+[configuration reference](docs/configuration.md).
+
+## Security model
+
+The House Tour is an administration tool: **anyone who can use it can open SSH sessions and
+browse files as your configured SSH users.** Treat access to it like SSH access to your hosts.
+
+- **Private by default.** The server binds `127.0.0.1`. It refuses to start in live mode on any
+  other address unless authentication is configured: Tailscale or reverse-proxy identity
+  headers (`TRUST_PROXY_AUTH`, accepted only from `TRUSTED_PROXY_IPS`), or a password
+  (`ADMIN_PASSWORD_HASH`).
+- **Defense in depth.**
+  - `Host` and `Origin` checks protect against DNS rebinding, cross-site requests and
+    cross-site WebSocket hijacking.
+  - Logins and PIN checks are rate-limited.
+  - SSH host keys are verified strictly.
+  - File access is confined, with sensitive files refused.
+  - A strict Content Security Policy applies.
+  - `READ_ONLY=true` disables terminals, uploads and settings changes, and
+    `HOMELAB_TERMINAL_PIN` adds a second factor for terminals and files.
+- **Least privilege.** The container runs as a non-root user on a read-only filesystem with all
+  capabilities dropped. Docker access goes through a socket proxy that only allows reads.
+  Raw access to the Docker socket is equivalent to root, so avoid mounting it directly.
+- **Privacy Mode is visual redaction, not access control.** It changes what the screen shows, not
+  what the server sends.
+- **Demo mode** never opens SSH, Docker or Tailscale connections.
+
+Read the [threat model](docs/threat-model.md) for trust boundaries, assumptions and residual
+risks. Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
+
+## Documentation
+
+| Document | Contents |
+| --- | --- |
+| [Operations guide](docs/operations.md) | Deployment, access patterns, Docker and SSH setup, upgrades, rollback, troubleshooting |
+| [Configuration reference](docs/configuration.md) | Every config key and environment variable, validation errors, migration |
+| [Architecture](ARCHITECTURE.md) | Components, data flow, adapters, failure isolation, invariants |
+| [Threat model](docs/threat-model.md) | Trust boundaries, privileged operations, threats and controls |
+| [Performance](docs/performance.md) | Measured resource usage from 1 to 25 hosts, and the method |
+| [Product principles](PRODUCT.md) | Who it is for and what it will and will not become |
+| [Security policy](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) | |
+
+## Project status
+
+The House Tour is **pre-1.0** and is developed by a single maintainer for a real multi-node
+homelab.
+
+- Releases will follow [semantic versioning](https://semver.org/), starting with `v0.x`.
+- Configuration is kept backward compatible: older key names such as `servers`, `apps` and
+  `HOMELAB_CONFIG` still work (see [migration](docs/configuration.md#backward-compatibility-and-migration)).
+- Images are tagged `X.Y.Z` and `X.Y` for releases and `sha-<commit>` for every build;
+  `latest` follows `main`.
+- Its behavior on real infrastructure has been validated on one homelab. Automated tests and
+  demo mode cover the rest.
+
+See [CHANGELOG.md](CHANGELOG.md).
+
+## Contributing
+
+Bug reports and focused pull requests are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md)
+first; it covers setup, the checks CI runs and what fits the project.
+
+## License
+
+[MIT](LICENSE). Third-party attributions are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

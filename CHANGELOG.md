@@ -1,0 +1,118 @@
+# Changelog
+
+All notable changes to The House Tour are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
+[Semantic Versioning](https://semver.org/). While the version is `0.x`, minor
+releases may contain behaviour changes; they are always listed under **Changed**.
+
+## [Unreleased]
+
+### Added
+
+- The host details panel has a **Security Findings** action that opens the
+  Security Audit filtered to that host (also used by Tailmesh peer details).
+- Documentation: rewritten README, `ARCHITECTURE.md`, `SECURITY.md`,
+  `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, and `docs/` guides for
+  configuration, operations (deployment, upgrade, rollback, troubleshooting),
+  the threat model and performance benchmarks.
+- Issue forms and a pull request template.
+- `npm run bench:scale` and `npm run bench:idle` reproduce the published
+  performance measurements with synthetic data.
+- `THT_VERSION` in `.env.example` pins the compose image version.
+
+### Security
+
+- Content-Security-Policy and standard security headers on every response;
+  JSON error bodies for API 404s and failures; 100 kB request body limit.
+- `ALLOWED_HOSTS` is enforced in every authentication mode once configured
+  (DNS-rebinding protection).
+- WebSocket hardening: malformed frames no longer crash the server, payloads
+  are capped at 256 KiB, terminal and log streams apply backpressure, and the
+  protocol close code reaches the client.
+- Remote files are downloaded as attachments under a sandbox CSP; FIFOs and
+  device files are refused; directory listings are capped; sensitive file
+  patterns were extended.
+- Local uploads open the destination with `O_NOFOLLOW`, closing a race where a
+  symlink swapped in after validation could redirect the write.
+- SSH exec output is capped and SFTP channels are released after use.
+- HTTP probes: bounded bodies, timeouts that stay armed, DNS pinned for the TLS
+  fallback, `http(s)` only. Config URLs reject `javascript:`, `data:`, `file:`
+  and `blob:`; client links allow `http(s)` only.
+- Secrets and audit data are written atomically with mode `0600`.
+- Fonts are self-hosted (no Google Fonts request).
+- Container image: `tini` as PID 1, application code owned by root (not
+  writable by the runtime user), and npm/npx/corepack/yarn removed from the
+  runtime stage (their bundled dependencies were the only fixable HIGH/CRITICAL
+  findings in an image scan).
+- `docker-compose.yml` runs the dashboard with a read-only root filesystem,
+  no Linux capabilities and `no-new-privileges`; the socket proxy is pinned to a
+  release tag.
+
+### Fixed
+
+- Security Audit no longer reports an unreachable host as "firewall inactive"
+  with remediation commands. Transport failures mark the node unreachable and
+  produce a single "Audit could not reach" finding.
+- Public-exposure findings state that probes originate from the House Tour
+  server, not from the internet.
+- Tailmesh reports posture-gated rules (`srcPosture`, `defaultSrcPosture`,
+  inferred `autogroup:admin`) as conditional with reasons; IPv6 CIDR selectors
+  match; selectors cannot resolve through `Object.prototype`.
+- Missing host metrics show as unavailable (—) instead of 0%, and unreachable
+  hosts no longer inflate the memory denominator.
+- Privacy Mode now covers Servers titles, file-explorer names, symlink targets,
+  errors, Tailnet endpoints, DERP codes, rule sources and log downloads.
+- Docker API calls have timeouts and per-host deadlines; container caches are
+  pruned; concurrent refreshes are coalesced; ping-all is single-flight; the
+  per-IP rate-limit map is bounded.
+- Graceful shutdown on SIGTERM/SIGINT.
+- Startup failures are actionable: configuration errors list each invalid key
+  (YAML errors include line and column) and link to the configuration
+  reference; port-in-use and permission errors are explained instead of
+  crashing with a stack trace. Polling starts only after the port is bound.
+
+### Changed
+
+- Views and the terminal are code-split: entry JavaScript dropped from 1,218 kB
+  to 491 kB (119 kB brotli). Hashed assets are served precompressed with
+  `Cache-Control: immutable`.
+- API JSON responses of 2 kB or more and the live event streams are gzip
+  compressed when the client accepts it. At 25 hosts and 277 containers the
+  live stream fell from about 2.35 MB to 0.14 MB per minute per open tab; see
+  [docs/performance.md](docs/performance.md).
+- The Tailmesh matrix states that it shows what policy permits, not observed
+  traffic; "Blocked" is now "Denied by policy", and the legend explains the
+  isolation-probe icons.
+- The live update stream reconnects with backoff, pauses in hidden tabs and shows
+  live, reconnecting or stale state.
+- Accessibility: accessible names for navigation, form controls and matrix
+  cells; larger hit areas; `prefers-reduced-motion` stops decorative animation.
+- CI: new `ci.yml` covering lint, typecheck (including tests), unit tests with
+  coverage, build, Playwright and axe end-to-end tests, `npm audit`, dependency
+  review, gitleaks, a hardened container smoke test and a Trivy image scan.
+  `docker.yml` now publishes only on `main` and version tags, adds SBOM and
+  provenance attestations and `major.minor` tags. All actions are pinned to
+  commit SHAs. CodeQL, Dependabot and a draft-release workflow were added.
+- `docker.yml` no longer runs on pull requests; `ci.yml` validates them.
+- `pages.yml` runs lint, typecheck and unit tests before publishing the demo,
+  and grants Pages write permissions only to the deploy job.
+- Vitest 4 with V8 coverage (`npm run test:coverage`); the server entrypoint is
+  included in coverage.
+
+### Upgrade notes
+
+- If you set `ALLOWED_HOSTS`, it now applies with password and proxy auth too.
+  Include every hostname you browse to.
+- If you run a customised compose file that writes outside `/app/data` (or
+  `/tmp`), either keep `read_only: false` or mount that path as a volume.
+- Pin an image with `THT_VERSION=<version> docker compose up -d`; roll back by
+  setting the previous version. See [docs/operations.md](docs/operations.md).
+
+## [0.1.0] - 2026-12-04
+
+Initial open-source release: multi-host dashboard, Docker monitoring, Tailmesh
+topology and policy analysis, Security Audit, Privacy Mode, SSH terminal, file
+explorer and demo mode.
+
+[Unreleased]: https://github.com/hardiksethi22/the-house-tour/compare/ad68494...HEAD
+[0.1.0]: https://github.com/hardiksethi22/the-house-tour/commit/ad68494
