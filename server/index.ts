@@ -63,7 +63,7 @@ const PollIntervalSchema = z.object({ intervalMs: z.number().finite() });
 const MAX_ERROR_MESSAGE_CHARS = 500;
 
 export function errorMessage(err: unknown): string {
-  const msg = errorMessage(err);
+  const msg = err instanceof Error ? err.message : String(err);
   return msg.length > MAX_ERROR_MESSAGE_CHARS ? `${msg.slice(0, MAX_ERROR_MESSAGE_CHARS)}…` : msg;
 }
 
