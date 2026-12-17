@@ -675,7 +675,22 @@ const isMain =
 
 if (isMain) {
   loadDotEnvIfPresent();
-  const loaded = loadHomelabConfig();
+  function fatal(summary: string, err?: unknown): never {
+    const detail = err === undefined ? '' : `: ${err instanceof Error ? err.message : String(err)}`;
+    console.error(`[homelab-dashboard] ${summary}${detail}`);
+    process.exit(1);
+  }
+
+  let loaded: ReturnType<typeof loadHomelabConfig>;
+  try {
+    loaded = loadHomelabConfig();
+  } catch (err) {
+    console.error(`[homelab-dashboard] Configuration error: ${err instanceof Error ? err.message : String(err)}`);
+    console.error(
+      '[homelab-dashboard] Configuration reference: https://github.com/hardiksethi22/the-house-tour/blob/main/docs/configuration.md',
+    );
+    process.exit(1);
+  }
   const port = Number(process.env.PORT) || 3000;
   const host = getBindHost();
   const initialDemoMode = loaded.config.demoMode || process.env.DEMO_MODE === 'true' || process.env.HOMELAB_DEMO === 'true';
@@ -686,17 +701,24 @@ if (isMain) {
       console.warn(check.warning);
     }
   } catch (err) {
-    console.error(errorMessage(err));
-    process.exit(1);
+    fatal('Refusing to start', err);
   }
 
   const { app, telemetry, config } = createAppRuntime(loaded);
   const server = http.createServer(app);
 
   const wss = attachWebSockets(server, config, telemetry);
-  telemetry.startPolling();
+
+  server.on('error', (err: NodeJS.ErrnoException) => {
+    const where = `${host.includes(':') ? `[${host}]` : host}:${port}`;
+    if (err.code === 'EADDRINUSE') fatal(`${where} is already in use; stop the other process or set PORT`);
+    if (err.code === 'EADDRNOTAVAIL') fatal(`${host} is not an address of this machine; check HOST`);
+    if (err.code === 'EACCES') fatal(`Permission denied binding ${where}; use a port above 1023`);
+    fatal(`Cannot listen on ${where}`, err);
+  });
 
   server.listen(port, host, () => {
+    telemetry.startPolling();
     const displayHost = host.includes(':') ? `[${host}]` : host;
     console.log(
       `[homelab-dashboard] listening on http://${displayHost}:${port} (config: ${loaded.configPath}, mode: ${telemetry.isDemoMode() ? 'demo' : 'live'}, readOnly: ${isReadOnlyMode()}, auth: ${getAuthMode()})`,

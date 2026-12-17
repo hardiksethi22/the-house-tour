@@ -365,6 +365,9 @@ function parseDockerEndpoint(endpoint?: string): ServerDockerConfig {
   }
 }
 
+/** Enough to fix several mistakes per restart without flooding the log. */
+const MAX_REPORTED_CONFIG_ISSUES = 10;
+
 export function validateAndNormalizeConfig(
   rawParsed: unknown,
   configPath: string,
@@ -372,11 +375,13 @@ export function validateAndNormalizeConfig(
 ): HomelabConfig {
   const parsedRes = RawConfigSchema.safeParse(rawParsed);
   if (!parsedRes.success) {
-    const issues = parsedRes.error.issues
-      .slice(0, 6)
-      .map((i) => `${i.path.join('.') || 'root'}: ${i.message}`)
-      .join('; ');
-    throw new Error(`Invalid configuration in ${configPath}: ${issues}`);
+    const all = parsedRes.error.issues;
+    const shown = all
+      .slice(0, MAX_REPORTED_CONFIG_ISSUES)
+      .map((i) => `\n  - ${i.path.join('.') || 'root'}: ${i.message}`)
+      .join('');
+    const more = all.length > MAX_REPORTED_CONFIG_ISSUES ? `\n  …and ${all.length - MAX_REPORTED_CONFIG_ISSUES} more` : '';
+    throw new Error(`Invalid configuration in ${configPath}:${shown}${more}`);
   }
 
   const parsed = parsedRes.data;
