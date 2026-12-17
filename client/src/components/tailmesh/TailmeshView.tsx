@@ -62,6 +62,9 @@ interface TailmeshViewProps {
   onViewHost?: (serverId: string) => void;
   onViewSecurityFindings?: (nodeId?: string) => void;
   onOpenTerminal?: (server: SanitizedServerConfig) => void;
+  /** Server id to select once the snapshot is available (deep link from a host drawer). */
+  focusNodeId?: string | null;
+  onFocusConsumed?: () => void;
 }
 
 function formatTraffic(bytes?: number): string {
@@ -82,6 +85,8 @@ export const TailmeshView: React.FC<TailmeshViewProps> = ({
   onViewHost,
   onViewSecurityFindings,
   onOpenTerminal,
+  focusNodeId,
+  onFocusConsumed,
 }) => {
   const privacy = usePrivacy();
   const [snapshot, setSnapshot] = useState<TailmeshSnapshot | null>(null);
@@ -100,6 +105,16 @@ export const TailmeshView: React.FC<TailmeshViewProps> = ({
   const lastSseAtRef = useRef<number>(0);
 
   const effectiveIntervalMs = Math.max(5000, refreshIntervalMs);
+
+  useEffect(() => {
+    if (!focusNodeId || !snapshot) return;
+    const peer = snapshot.peers.find((p) => p.nodeId === focusNodeId);
+    if (peer) {
+      setPeerFilter('all');
+      setSelection({ kind: 'peer', peer });
+    }
+    onFocusConsumed?.();
+  }, [focusNodeId, snapshot, onFocusConsumed]);
 
   const applySnapshot = useCallback((data: TailmeshSnapshot) => {
     setSnapshot((prev) => {

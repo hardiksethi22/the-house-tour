@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowUpRight, FolderOpen, ShieldCheck, Stethoscope, Terminal } from 'lucide-react';
+import { ArrowUpRight, FolderOpen, Network, ShieldCheck, Stethoscope, Terminal } from 'lucide-react';
 import type { HostTelemetry, SanitizedServerConfig } from '../../../shared/types';
 import { DetailSideCard } from './DetailSideCard';
 import { normalizeDisplayMountPath } from '../utils/format';
@@ -19,6 +19,7 @@ export interface HostDetailDrawerProps {
   onInspectDisks?: (serverId: string) => void;
   onDiagnoseHost?: (serverId: string) => void;
   onViewSecurityFindings?: (serverId: string) => void;
+  onShowInTailmesh?: (serverId: string) => void;
 }
 
 /**
@@ -36,6 +37,7 @@ export const HostDetailDrawer: React.FC<HostDetailDrawerProps> = ({
   onInspectDisks,
   onDiagnoseHost,
   onViewSecurityFindings,
+  onShowInTailmesh,
 }) => {
   const privacy = usePrivacy();
 
@@ -125,6 +127,18 @@ export const HostDetailDrawer: React.FC<HostDetailDrawerProps> = ({
               className="surface-chip inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium ink-1 cursor-pointer"
             >
               <ShieldCheck className="w-3.5 h-3.5" /> Security Findings
+            </button>
+          )}
+          {onShowInTailmesh && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onShowInTailmesh(server.id);
+              }}
+              className="surface-chip inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium ink-1 cursor-pointer"
+            >
+              <Network className="w-3.5 h-3.5" /> Show in Tailmesh
             </button>
           )}
           {onDiagnoseHost && (

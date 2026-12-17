@@ -28,6 +28,7 @@ interface ServerCardProps {
   onInspectDisks: (serverId: string) => void;
   onDiagnoseHost?: (serverId: string) => void;
   onViewSecurityFindings?: (serverId: string) => void;
+  onShowInTailmesh?: (serverId: string) => void;
 }
 
 const RadialGauge: React.FC<{
@@ -146,6 +147,7 @@ export const ServerCard: React.FC<ServerCardProps> = ({
   onInspectDisks,
   onDiagnoseHost,
   onViewSecurityFindings,
+  onShowInTailmesh,
 }) => {
   const privacy = usePrivacy();
   const [copied, setCopied] = useState(false);
@@ -432,6 +434,7 @@ export const ServerCard: React.FC<ServerCardProps> = ({
         onInspectDisks={onInspectDisks}
         onDiagnoseHost={onDiagnoseHost}
         onViewSecurityFindings={onViewSecurityFindings}
+        onShowInTailmesh={onShowInTailmesh}
       />
     </>
   );

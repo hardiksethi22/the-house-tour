@@ -67,6 +67,30 @@ test.describe('desktop journeys', () => {
     await expectViewSettled(page);
   });
 
+  test('host details open that host in Tailmesh, and audit deep links do not stick', async ({ page }) => {
+    await page.goto('/');
+    const card = page.locator('article').filter({ hasText: VISIBLE_HOST }).first();
+    await card.getByRole('button', { name: 'Inspect', exact: true }).click();
+    await page
+      .getByRole('dialog', { name: VISIBLE_HOST })
+      .getByRole('button', { name: 'Show in Tailmesh' })
+      .click();
+    await expect(page).toHaveURL(/#tailmesh$/);
+    await expect(page.getByRole('dialog', { name: VISIBLE_HOST })).toContainText('Policy Reachability');
+
+    // The node filter from a host deep link applies once; plain navigation shows every node.
+    await page.goto('/');
+    await page.locator('article').filter({ hasText: VISIBLE_HOST }).first()
+      .getByRole('button', { name: 'Inspect', exact: true }).click();
+    await page.getByRole('dialog', { name: VISIBLE_HOST }).getByRole('button', { name: 'Security Findings' }).click();
+    await expect(page.getByLabel('Filter by node')).toHaveValue('home-node');
+    const nav = page.getByRole('navigation', { name: 'Primary navigation' });
+    await nav.getByRole('button', { name: /^Overview/ }).click();
+    await nav.getByRole('button', { name: /^Security Audit/ }).click();
+    await expect(page.getByLabel('Filter by node')).toHaveValue('all');
+    await expectViewSettled(page);
+  });
+
   test('Privacy Mode masks hostnames, IPs and tailnet names across views', async ({ page }) => {
     await page.goto('/');
     await expect(page.locator('main')).toContainText(VISIBLE_HOST);
