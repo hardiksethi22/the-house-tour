@@ -1,0 +1,68 @@
+name: Bug report
+description: Something does not work as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report this.
+
+        **Security issues:** do not file them here. Follow [SECURITY.md](https://github.com/hardiksethi22/the-house-tour/blob/main/SECURITY.md) instead.
+
+        **Redact your infrastructure:** replace real IP addresses, hostnames, tailnet names, usernames and paths with placeholders before you paste logs or screenshots. Demo mode or Privacy Mode (⌘⇧P / Ctrl+Shift+P) helps with screenshots.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What you did, what you expected and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Ideally reproducible in demo mode (`DEMO_MODE=true`).
+      placeholder: |
+        1. Open …
+        2. Click …
+        3. See …
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Image tag (for example `1.2.0`, or `sha-abc1234`) or git commit.
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Mode
+      options:
+        - Live
+        - Demo (server)
+        - Static demo (GitHub Pages)
+    validations:
+      required: true
+  - type: dropdown
+    id: auth
+    attributes:
+      label: Access pattern
+      options:
+        - Tailscale Serve (proxy auth)
+        - Reverse proxy with SSO (proxy auth)
+        - Built-in password
+        - Loopback only, no auth
+        - Not sure
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: How you run it (Docker Compose, `npm run dev`, …), host OS and architecture, browser, and which integrations are involved (Docker socket proxy, SSH, Tailscale API, …).
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Relevant `docker compose logs` output or browser console errors, **redacted**.
+      render: text
