@@ -35,6 +35,6 @@ USER node
 EXPOSE 3000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
-  CMD sh -c 'wget -qO- "http://127.0.0.1:${PORT:-3000}/api/health" >/dev/null || exit 1'
+  CMD sh -c 'H="${HOST:-127.0.0.1}"; if [ "$H" = "0.0.0.0" ] || [ "$H" = "::" ]; then H=127.0.0.1; fi; case "$H" in *:*) H="[$H]" ;; esac; wget -qO- "http://${H}:${PORT:-3000}/api/health" >/dev/null || exit 1'
 
 CMD ["node", "dist/server/server/index.js"]

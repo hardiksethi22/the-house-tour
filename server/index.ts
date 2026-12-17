@@ -8,6 +8,7 @@ import {
   evaluateRequestAuth,
   getAdminPasswordHash,
   getAuthMode,
+  getBindHost,
   isReadOnlyMode,
   SESSION_COOKIE_NAME,
   verifyPasswordHash,
@@ -516,14 +517,16 @@ if (isMain) {
   const loaded = loadHomelabConfig();
   const { app, telemetry, config } = createAppRuntime(loaded);
   const port = Number(process.env.PORT) || 3000;
+  const host = getBindHost();
   const server = http.createServer(app);
 
   attachWebSockets(server, config, telemetry);
   telemetry.startPolling();
 
-  server.listen(port, '0.0.0.0', () => {
+  server.listen(port, host, () => {
+    const displayHost = host.includes(':') ? `[${host}]` : host;
     console.log(
-      `[homelab-dashboard] listening on http://0.0.0.0:${port} (config: ${loaded.configPath}, mode: ${telemetry.isDemoMode() ? 'demo' : 'live'}, readOnly: ${isReadOnlyMode()}, auth: ${getAuthMode()})`,
+      `[homelab-dashboard] listening on http://${displayHost}:${port} (config: ${loaded.configPath}, mode: ${telemetry.isDemoMode() ? 'demo' : 'live'}, readOnly: ${isReadOnlyMode()}, auth: ${getAuthMode()})`,
     );
   });
 
