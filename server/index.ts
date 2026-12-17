@@ -37,6 +37,7 @@ import { clearWudCache } from './imageUpdates.js';
 import { getAuthRateLimiterForRuntime, getClientRateLimitIp } from './rateLimit.js';
 import { ALLOWED_SECRET_KEYS, getConfiguredSecretKeys, getEnvSecretKeys, saveSecrets } from './secrets.js';
 import { execSshCommand, setSshClusterServers } from './sshClient.js';
+import { isHashedAsset, precompressedAssets } from './staticAssets.js';
 import { registerAuditRoutes } from './routes/audit.js';
 import { registerTailmeshRoutes } from './routes/tailmesh.js';
 import { NodeIdSchema } from './validation.js';
@@ -589,11 +590,14 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
 
   const clientDist = path.resolve(process.cwd(), 'dist/client');
   if (fs.existsSync(clientDist)) {
+    app.use(precompressedAssets(clientDist));
     app.use(
       express.static(clientDist, {
         setHeaders: (res, filePath) => {
           if (filePath.endsWith('index.html')) {
             res.setHeader('Cache-Control', 'no-store');
+          } else if (isHashedAsset(clientDist, filePath)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
           }
         },
       }),
