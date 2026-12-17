@@ -27,10 +27,65 @@ export function verifyTerminalPin(provided: string | null | undefined): boolean 
   return crypto.timingSafeEqual(a, b);
 }
 
-function sendJson(ws: WebSocket, payload: Record<string, unknown>): void {
-  if (ws.readyState === ws.OPEN) {
-    ws.send(JSON.stringify(payload));
+/** Upstream streams are paused above the high-water mark and resumed below the low-water mark. */
+export const WS_HIGH_WATER_BYTES = 1024 * 1024;
+const WS_LOW_WATER_BYTES = 256 * 1024;
+/** Last-resort cap: frames are dropped rather than buffered without bound for a stalled client. */
+export const WS_MAX_BUFFERED_BYTES = 16 * 1024 * 1024;
+/** Inbound frames are keystrokes, pastes and control messages; large pastes stay well below this. */
+export const WS_MAX_PAYLOAD_BYTES = 256 * 1024;
+
+function sendJson(ws: WebSocket, payload: Record<string, unknown>): boolean {
+  if (ws.readyState !== ws.OPEN) return false;
+  if (ws.bufferedAmount > WS_MAX_BUFFERED_BYTES && payload.type !== 'status' && payload.type !== 'error') {
+    return false;
   }
+  ws.send(JSON.stringify(payload));
+  return true;
+}
+
+interface PausableStream {
+  pause(): unknown;
+  resume(): unknown;
+}
+
+/**
+ * Pause the upstream source (SSH channel, Docker log stream) while the browser is
+ * not draining the socket, so a slow client cannot make the server buffer
+ * unbounded output. Call after each send.
+ */
+export function createBackpressureGate(ws: WebSocket, source: PausableStream): { afterSend(): void; dispose(): void } {
+  let timer: NodeJS.Timeout | null = null;
+  const dispose = () => {
+    if (timer) clearInterval(timer);
+    timer = null;
+  };
+  return {
+    afterSend() {
+      if (timer || ws.bufferedAmount <= WS_HIGH_WATER_BYTES) return;
+      source.pause();
+      timer = setInterval(() => {
+        if (ws.readyState !== ws.OPEN) {
+          dispose();
+          return;
+        }
+        if (ws.bufferedAmount <= WS_LOW_WATER_BYTES) {
+          dispose();
+          source.resume();
+        }
+      }, 50);
+      timer.unref?.();
+    },
+    dispose,
+  };
+}
+
+export function parseTerminalResize(msg: { cols?: unknown; rows?: unknown }): { cols: number; rows: number } | null {
+  const cols = Number(msg.cols);
+  const rows = Number(msg.rows);
+  if (!Number.isInteger(cols) || !Number.isInteger(rows)) return null;
+  if (cols < 2 || cols > 500 || rows < 1 || rows > 300) return null;
+  return { cols, rows };
 }
 
 const DEFAULT_SSH_IDLE_TIMEOUT_MS = 15 * 60 * 1000;
@@ -135,8 +190,17 @@ async function handleSshConnection(
     return;
   }
 
+  let clientClosed = false;
+  ws.once('close', () => {
+    clientClosed = true;
+  });
+
   try {
     const session = await openSshShell(server, cols, rows);
+    if (clientClosed || ws.readyState !== ws.OPEN) {
+      session.close();
+      return;
+    }
     const idleMs = resolveSshIdleTimeoutMs();
     let idleTimer: NodeJS.Timeout | null = null;
 
@@ -164,15 +228,16 @@ async function handleSshConnection(
       message: `Connected to ${server.ssh?.username}@${session.resolvedHost || server.ssh?.host}${routeNote}`,
     });
 
-    session.stream.on('data', (chunk: Buffer) => {
+    const gate = createBackpressureGate(ws, session.stream);
+    const forward = (chunk: Buffer) => {
       resetIdleTimer();
       sendJson(ws, { type: 'data', data: chunk.toString('utf8') });
-    });
-    session.stream.stderr.on('data', (chunk: Buffer) => {
-      resetIdleTimer();
-      sendJson(ws, { type: 'data', data: chunk.toString('utf8') });
-    });
+      gate.afterSend();
+    };
+    session.stream.on('data', forward);
+    session.stream.stderr.on('data', forward);
     session.stream.on('close', () => {
+      gate.dispose();
       if (idleTimer) clearTimeout(idleTimer);
       sendJson(ws, { type: 'status', status: 'closed', message: 'SSH session closed.' });
       ws.close();
@@ -189,8 +254,9 @@ async function handleSshConnection(
         };
         if (msg.type === 'input' && typeof msg.data === 'string') {
           session.stream.write(msg.data);
-        } else if (msg.type === 'resize' && msg.cols && msg.rows) {
-          session.stream.setWindow(msg.rows, msg.cols, 0, 0);
+        } else if (msg.type === 'resize') {
+          const size = parseTerminalResize(msg);
+          if (size) session.stream.setWindow(size.rows, size.cols, 0, 0);
         }
       } catch {
         // Ignore malformed control frames
@@ -198,6 +264,7 @@ async function handleSshConnection(
     });
 
     ws.on('close', () => {
+      gate.dispose();
       if (idleTimer) clearTimeout(idleTimer);
       session.close();
     });
@@ -247,9 +314,13 @@ async function handleLogsConnection(
   }
 
   let cleanup: (() => void) | null = null;
-  ws.on('close', () => cleanup?.());
+  let clientClosed = false;
+  ws.on('close', () => {
+    clientClosed = true;
+    cleanup?.();
+  });
 
-  const docker = createDockerClient(server);
+  const docker = createDockerClient(server, { streaming: true });
   if (docker) {
     try {
       const stream = (await docker.getContainer(container).logs({
@@ -259,8 +330,13 @@ async function handleLogsConnection(
         tail,
         timestamps: true,
       })) as unknown as NodeJS.ReadableStream & { destroy?: () => void };
+      if (clientClosed) {
+        stream.destroy?.();
+        return;
+      }
 
       const demuxer = new DockerStreamDemuxer();
+      const gate = createBackpressureGate(ws, stream);
       sendJson(ws, { type: 'status', status: 'streaming', source: 'docker-api' });
 
       stream.on('data', (chunk: Buffer) => {
@@ -269,6 +345,7 @@ async function handleLogsConnection(
             if (line) sendJson(ws, { type: 'line', line });
           }
         }
+        gate.afterSend();
       });
       stream.on('error', (err: Error) => {
         sendJson(ws, { type: 'error', message: err.message });
@@ -278,7 +355,10 @@ async function handleLogsConnection(
         if (rem) sendJson(ws, { type: 'line', line: rem });
         sendJson(ws, { type: 'status', status: 'ended' });
       });
-      cleanup = () => stream.destroy?.();
+      cleanup = () => {
+        gate.dispose();
+        stream.destroy?.();
+      };
       return;
     } catch {
       // Fall through to SSH `docker logs -f` if socket proxy denies logs endpoint
@@ -291,11 +371,17 @@ async function handleLogsConnection(
         server,
         `docker logs -f --tail ${tail} --timestamps ${container}`,
       );
+      if (clientClosed) {
+        session.close();
+        return;
+      }
       sendJson(ws, { type: 'status', status: 'streaming', source: 'ssh' });
+      const gate = createBackpressureGate(ws, session.stream);
       const emit = (chunk: Buffer) => {
         for (const line of chunk.toString('utf8').split(/\r?\n/)) {
           if (line) sendJson(ws, { type: 'line', line });
         }
+        gate.afterSend();
       };
       session.stream.on('data', emit);
       session.stream.stderr.on('data', emit);
@@ -303,7 +389,10 @@ async function handleLogsConnection(
         sendJson(ws, { type: 'status', status: 'ended' });
         ws.close();
       });
-      cleanup = () => session.close();
+      cleanup = () => {
+        gate.dispose();
+        session.close();
+      };
       return;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -321,8 +410,8 @@ export function attachWebSockets(
   server: import('node:http').Server,
   config: HomelabConfig,
   telemetry: TelemetryService,
-): void {
-  const wss = new WebSocketServer({ noServer: true });
+): WebSocketServer {
+  const wss = new WebSocketServer({ noServer: true, maxPayload: WS_MAX_PAYLOAD_BYTES });
   const rateLimiter = getAuthRateLimiterForRuntime(telemetry);
 
   server.on('upgrade', (req, socket, head) => {
@@ -358,6 +447,11 @@ export function attachWebSockets(
       }
     }
     wss.handleUpgrade(req, socket, head, (ws) => {
+      // Without an 'error' listener a malformed frame (bad opcode, oversized payload)
+      // is re-thrown as an uncaught exception and takes down the whole server.
+      ws.on('error', () => {
+        ws.terminate();
+      });
       if (pathname === '/ws/ssh') {
         void handleSshConnection(ws, req, config, telemetry, rateLimiter);
       } else {
@@ -365,4 +459,5 @@ export function attachWebSockets(
       }
     });
   });
+  return wss;
 }

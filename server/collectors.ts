@@ -78,6 +78,7 @@ const hostHealthCache = new Map<
 const lastSeenByServer = new Map<string, string>();
 const prevContainerCpuSamples = new Map<string, { totalUsage: number; systemCpuUsage: number }>();
 const containerEnvPortCache = new Map<string, number | null>();
+const lastContainerIdsByServer = new Map<string, string[]>();
 const dockerStatsCache = new Map<string, CachedDockerStats>();
 const sshDockerCache = new Map<string, { containers: ContainerInfo[]; fetchedAt: number }>();
 const proxyNoStatsUntil = new Map<string, number>();
@@ -97,6 +98,45 @@ let appProbeCache: {
   discoveredSig: string;
   fetchedAt: number;
 } | null = null;
+
+/** Upper bound for one host's collection so a single slow host cannot stall the overview poll. */
+export const HOST_COLLECTION_DEADLINE_MS = 25_000;
+/** Forced refreshes (`?refresh=1`, secrets save) closer together than this reuse the last result. */
+export const MIN_FORCED_REFRESH_INTERVAL_MS = 2_000;
+
+export function withDeadline<T>(task: Promise<T>, ms: number, onTimeout: () => T): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<T>((resolve) => {
+    timer = setTimeout(() => resolve(onTimeout()), ms);
+    timer.unref?.();
+  });
+  return Promise.race([task, deadline]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * Drop per-container samples for containers that no longer exist (IDs change on every
+ * recreate). Caches are keyed by full Docker IDs; callers pass 12-char short IDs.
+ */
+export function pruneContainerCaches(liveShortIds: Set<string>): void {
+  for (const id of prevContainerCpuSamples.keys()) {
+    if (!liveShortIds.has(id.slice(0, 12))) prevContainerCpuSamples.delete(id);
+  }
+  for (const id of containerEnvPortCache.keys()) {
+    if (!liveShortIds.has(id.slice(0, 12))) containerEnvPortCache.delete(id);
+  }
+}
+
+/** Test hook: seed caches as the Docker collector would. */
+export function seedContainerCachesForTest(fullIds: string[]): void {
+  for (const id of fullIds) {
+    prevContainerCpuSamples.set(id, { totalUsage: 1, systemCpuUsage: 1 });
+    containerEnvPortCache.set(id, null);
+  }
+}
+
+export function getContainerCacheSizes(): { cpuSamples: number; envPorts: number } {
+  return { cpuSamples: prevContainerCpuSamples.size, envPorts: containerEnvPortCache.size };
+}
 
 async function mapLimit<T>(items: T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {
   if (items.length === 0) return;
@@ -518,14 +558,27 @@ export function parseProbeOutput(
   };
 }
 
-export function createDockerClient(server: ServerConfig): Docker | null {
+/** Time allowed until Docker API response headers arrive (covers unreachable TCP hosts). */
+export const DOCKER_CONNECT_TIMEOUT_MS = 4000;
+/** Socket inactivity limit for non-streaming Docker API calls (one-shot stats can take ~2 s). */
+export const DOCKER_REQUEST_TIMEOUT_MS = 10000;
+
+/**
+ * Without timeouts an unreachable TCP Docker endpoint hangs for the OS connect
+ * timeout (~2 min), stalling the whole overview poll. Streaming callers (log
+ * follow) set `streaming` so idle-but-healthy streams are not cut off.
+ */
+export function createDockerClient(server: ServerConfig, options: { streaming?: boolean } = {}): Docker | null {
+  const timeouts = options.streaming
+    ? { connectionTimeout: DOCKER_CONNECT_TIMEOUT_MS }
+    : { connectionTimeout: DOCKER_CONNECT_TIMEOUT_MS, timeout: DOCKER_REQUEST_TIMEOUT_MS };
   if (server.metricsMode === 'local-linux') {
     const envDockerHost = process.env.DOCKER_HOST?.trim();
     if (envDockerHost) {
       if (envDockerHost.startsWith('unix://') || envDockerHost.startsWith('/')) {
         const socketPath = envDockerHost.replace(/^unix:\/\//, '');
         if (fs.existsSync(socketPath)) {
-          return new Docker({ socketPath });
+          return new Docker({ socketPath, ...timeouts });
         }
       } else {
         try {
@@ -536,6 +589,7 @@ export function createDockerClient(server: ServerConfig): Docker | null {
               host: parsed.hostname,
               port: Number(parsed.port) || 2375,
               protocol: parsed.protocol === 'https:' ? 'https' : 'http',
+              ...timeouts,
             });
           }
         } catch {
@@ -547,7 +601,7 @@ export function createDockerClient(server: ServerConfig): Docker | null {
   if (server.docker.mode === 'socket') {
     const socketPath = server.docker.socketPath || '/var/run/docker.sock';
     if (fs.existsSync(socketPath)) {
-      return new Docker({ socketPath });
+      return new Docker({ socketPath, ...timeouts });
     }
     return null;
   }
@@ -556,6 +610,7 @@ export function createDockerClient(server: ServerConfig): Docker | null {
       host: server.docker.host,
       port: server.docker.port ?? 2375,
       protocol: 'http',
+      ...timeouts,
     });
   }
   return null;
@@ -1118,6 +1173,25 @@ export function parseLinuxHostHealth(raw: string, disks: DiskMountHealth[] = [])
   }
 
   return checks;
+}
+
+function buildUnavailableHost(server: ServerConfig, reason: string): HostTelemetry {
+  const nowIso = new Date().toISOString();
+  return {
+    serverId: server.id,
+    online: false,
+    source: 'fallback',
+    lastUpdated: nowIso,
+    lastSeen: lastSeenByServer.get(server.id),
+    error: reason,
+    uptime: 'unreachable',
+    cpuPercent: 0,
+    memoryUsedGb: 0,
+    memoryTotalGb: server.specs.memoryGb,
+    memoryPercent: 0,
+    containersRunning: 0,
+    containersTotal: 0,
+  };
 }
 
 async function collectServerLive(
@@ -2115,8 +2189,33 @@ export async function collectLiveOverview(
   }
 
   const hostResults = await Promise.all(
-    config.servers.map((srv) => collectServerLive(srv, bypassProbeCaches)),
+    config.servers.map((srv) =>
+      withDeadline(
+        collectServerLive(srv, bypassProbeCaches).catch((err: unknown) => ({
+          host: buildUnavailableHost(srv, err instanceof Error ? err.message : String(err)),
+          containers: [] as ContainerInfo[],
+        })),
+        HOST_COLLECTION_DEADLINE_MS,
+        () => ({
+          host: buildUnavailableHost(
+            srv,
+            `Collection timed out after ${Math.round(HOST_COLLECTION_DEADLINE_MS / 1000)}s`,
+          ),
+          containers: [] as ContainerInfo[],
+        }),
+      ),
+    ),
   );
+  // Offline hosts keep their last-known container IDs so their CPU baselines survive a blip.
+  for (const r of hostResults) {
+    if (r.host.online || r.containers.length > 0) {
+      lastContainerIdsByServer.set(r.host.serverId, r.containers.map((c) => c.id.slice(-12)));
+    }
+  }
+  for (const serverId of lastContainerIdsByServer.keys()) {
+    if (!config.servers.some((srv) => srv.id === serverId)) lastContainerIdsByServer.delete(serverId);
+  }
+  pruneContainerCaches(new Set([...lastContainerIdsByServer.values()].flat()));
   const hosts: Record<string, HostTelemetry> = {};
   const rawContainers: ContainerInfo[] = [];
 
@@ -2305,7 +2404,13 @@ export class TelemetryService {
   private lastTailscaleSig = '';
   private pollingEnabled = false;
   private inFlight: Promise<OverviewPayload> | null = null;
+  private forcedInFlight: Promise<OverviewPayload> | null = null;
+  private updatesInFlight: Promise<OverviewPayload> | null = null;
+  private lastForcedAt = 0;
   private lastCollectedAt = 0;
+  /** Start order of the snapshot currently in `latest`; slower, older collections never overwrite newer ones. */
+  private latestSeq = 0;
+  private collectionSeq = 0;
   private demoMode: boolean;
   private pollIntervalMs: number;
   private listeners = new Set<(payload: OverviewPayload) => void>();
@@ -2429,31 +2534,57 @@ export class TelemetryService {
     }, this.pollIntervalMs);
   }
 
-  private async runCollection(forceImageCheck = false, bypassProbeCaches = false): Promise<OverviewPayload> {
+  /**
+   * `fresh` skips coalescing with an in-flight or recent forced collection; use it when
+   * inputs changed (e.g. credentials were just saved) and an older result would be wrong.
+   */
+  private async runCollection(
+    forceImageCheck = false,
+    bypassProbeCaches = false,
+    fresh = false,
+  ): Promise<OverviewPayload> {
     if (this.demoMode) {
       const data = buildDemoOverview(this.config);
       this.latest = data;
       this.lastCollectedAt = Date.now();
       return data;
     }
-    if (!forceImageCheck && !bypassProbeCaches && this.inFlight) {
-      return this.inFlight;
+    const kind: 'updates' | 'forced' | 'regular' = forceImageCheck ? 'updates' : bypassProbeCaches ? 'forced' : 'regular';
+    const existing =
+      kind === 'updates' ? this.updatesInFlight : kind === 'forced' ? this.forcedInFlight : this.inFlight;
+    if (existing && !fresh) return existing;
+    if (
+      !fresh &&
+      kind === 'forced' &&
+      this.latest &&
+      this.latestSeq > 0 &&
+      Date.now() - this.lastForcedAt < MIN_FORCED_REFRESH_INTERVAL_MS
+    ) {
+      return this.latest;
     }
+
+    const seq = ++this.collectionSeq;
     const task = collectLiveOverview(this.config, forceImageCheck, bypassProbeCaches).then((data) => {
-      this.latest = data;
-      this.lastCollectedAt = Date.now();
-      this.lastTailscaleSig = buildTailscalePeerSignature(data.tailscalePeers);
+      if (this.demoMode) return data;
+      if (seq >= this.latestSeq) {
+        this.latest = data;
+        this.latestSeq = seq;
+        this.lastCollectedAt = Date.now();
+        this.lastTailscaleSig = buildTailscalePeerSignature(data.tailscalePeers);
+      }
+      if (kind !== 'regular') this.lastForcedAt = Date.now();
       return data;
     });
-    if (!forceImageCheck && !bypassProbeCaches) {
-      this.inFlight = task;
-      try {
-        return await task;
-      } finally {
-        if (this.inFlight === task) this.inFlight = null;
-      }
+    if (kind === 'updates') this.updatesInFlight = task;
+    else if (kind === 'forced') this.forcedInFlight = task;
+    else this.inFlight = task;
+    try {
+      return await task;
+    } finally {
+      if (this.updatesInFlight === task) this.updatesInFlight = null;
+      if (this.forcedInFlight === task) this.forcedInFlight = null;
+      if (this.inFlight === task) this.inFlight = null;
     }
-    return task;
   }
 
   private async tickAndNotify(): Promise<void> {
@@ -2473,12 +2604,12 @@ export class TelemetryService {
     }
   }
 
-  async getOverview(forceRefresh = false): Promise<OverviewPayload> {
+  async getOverview(forceRefresh = false, options: { fresh?: boolean } = {}): Promise<OverviewPayload> {
     if (this.demoMode) {
       return buildDemoOverview(this.config);
     }
     if (forceRefresh) {
-      const data = await this.runCollection(false, true);
+      const data = await this.runCollection(false, true, options.fresh === true);
       for (const listener of this.listeners) {
         listener(data);
       }

@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
-import express, { type Express } from 'express';
+import express, { type Express, type NextFunction, type Request, type Response } from 'express';
+import { z } from 'zod';
 import type { HomelabConfig } from '../shared/types.js';
 import {
   canSwitchLiveMode,
@@ -28,17 +29,49 @@ import {
   listServerFiles,
   MAX_UPLOAD_BYTES,
   readServerFile,
-  SensitiveFileAccessError,
   uploadServerFile,
   validateUploadFilename,
 } from './files.js';
+import { buildFileDownloadHeaders, fileErrorStatus, securityHeaders } from './httpSecurity.js';
 import { clearWudCache } from './imageUpdates.js';
 import { getAuthRateLimiterForRuntime, getClientRateLimitIp } from './rateLimit.js';
-import { getConfiguredSecretKeys, getEnvSecretKeys, saveSecrets } from './secrets.js';
+import { ALLOWED_SECRET_KEYS, getConfiguredSecretKeys, getEnvSecretKeys, saveSecrets } from './secrets.js';
 import { execSshCommand, setSshClusterServers } from './sshClient.js';
 import { registerAuditRoutes } from './routes/audit.js';
 import { registerTailmeshRoutes } from './routes/tailmesh.js';
+import { NodeIdSchema } from './validation.js';
 import { attachWebSockets, CONTAINER_NAME_RE, verifyTerminalPin } from './wsHandlers.js';
+
+const SecretsUpdateSchema = z
+  .object(
+    Object.fromEntries(ALLOWED_SECRET_KEYS.map((k) => [k, z.string().max(4096).optional()])) as Record<
+      string,
+      z.ZodOptional<z.ZodString>
+    >,
+  );
+
+const DiagnosticsRunSchema = z
+  .object({
+    category: z.enum(['dns-tailscale', 'docker-network', 'syncthing-edge', 'host-health']).optional(),
+    serverId: NodeIdSchema.optional(),
+  });
+
+const PollIntervalSchema = z.object({ intervalMs: z.number().finite() });
+
+/** Upper bound on operator-facing error detail returned to authenticated clients. */
+const MAX_ERROR_MESSAGE_CHARS = 500;
+
+export function errorMessage(err: unknown): string {
+  const msg = errorMessage(err);
+  return msg.length > MAX_ERROR_MESSAGE_CHARS ? `${msg.slice(0, MAX_ERROR_MESSAGE_CHARS)}…` : msg;
+}
+
+function firstZodIssue(err: z.ZodError): string {
+  const issue = err.issues[0];
+  if (!issue) return 'Invalid request body';
+  const where = issue.path.length ? `${issue.path.join('.')}: ` : '';
+  return `${where}${issue.message}`;
+}
 
 export interface AppRuntime {
   app: Express;
@@ -52,6 +85,8 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
   const telemetry = new TelemetryService(config);
   const rateLimiter = getAuthRateLimiterForRuntime(telemetry);
   const app = express();
+  app.disable('x-powered-by');
+  app.use(securityHeaders);
 
   app.use((req, res, next) => {
     if (!isAllowedHost(req)) {
@@ -67,7 +102,7 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
     next();
   });
 
-  app.use(express.json());
+  app.use(express.json({ limit: '100kb' }));
 
   const isReqDemo = (req: express.Request): boolean =>
     telemetry.isDemoMode() || req.query.demo === '1' || req.query.demo === 'true';
@@ -181,12 +216,16 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
   });
 
   app.post('/api/poll-interval', (req, res) => {
-    const { intervalMs } = req.body as { intervalMs?: number };
-    if (typeof intervalMs !== 'number' || Number.isNaN(intervalMs)) {
+    if (isReadOnlyMode()) {
+      res.status(403).json({ error: 'Poll interval changes are disabled in READ_ONLY mode' });
+      return;
+    }
+    const parsed = PollIntervalSchema.safeParse(req.body);
+    if (!parsed.success) {
       res.status(400).json({ error: 'intervalMs number required' });
       return;
     }
-    telemetry.setPollIntervalMs(intervalMs);
+    telemetry.setPollIntervalMs(parsed.data.intervalMs);
     res.json({ ok: true });
   });
 
@@ -197,6 +236,7 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
     res.flushHeaders?.();
 
     const sendSnapshot = (payload: unknown) => {
+      if (res.writableEnded || res.destroyed) return;
       res.write(`data: ${JSON.stringify(payload)}\n\n`);
     };
 
@@ -209,7 +249,9 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
 
     void telemetry.getOverview().then(sendSnapshot).catch(() => {});
     const unsub = telemetry.subscribe(sendSnapshot);
-    const keepAlive = setInterval(() => res.write(': keepalive\n\n'), 15000);
+    const keepAlive = setInterval(() => {
+      if (!res.writableEnded && !res.destroyed) res.write(': keepalive\n\n');
+    }, 15000);
 
     req.on('close', () => {
       clearInterval(keepAlive);
@@ -258,6 +300,11 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
       res.status(403).json({ error: 'Mutations disabled in READ_ONLY mode' });
       return;
     }
+    const parsed = SecretsUpdateSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: firstZodIssue(parsed.error) });
+      return;
+    }
     if (isReqDemo(req)) {
       res.json({
         ok: true,
@@ -268,18 +315,20 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
       return;
     }
     try {
-      const body = req.body as Record<string, string>;
-      saveSecrets(body || {});
+      const updates = Object.fromEntries(
+        Object.entries(parsed.data).filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
+      );
+      saveSecrets(updates);
       clearBeszelMetricsCache();
       clearWudCache();
-      await telemetry.getOverview(true);
+      await telemetry.getOverview(true, { fresh: true });
       res.json({
         ok: true,
         configuredSecretKeys: getConfiguredSecretKeys(),
         envSecretKeys: getEnvSecretKeys(),
       });
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(500).json({ error: errorMessage(err) });
     }
   });
 
@@ -293,7 +342,7 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
       const data = await telemetry.getOverview(refresh);
       res.json(data);
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(500).json({ error: errorMessage(err) });
     }
   });
 
@@ -302,7 +351,7 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
       const data = await telemetry.refreshUpdates();
       res.json(data);
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(500).json({ error: errorMessage(err) });
     }
   });
 
@@ -315,7 +364,7 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
       const ov = await telemetry.getOverview(req.query.force === '1');
       res.json(ov.adguard ?? null);
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(500).json({ error: errorMessage(err) });
     }
   });
 
@@ -328,7 +377,7 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
       const ov = await telemetry.getOverview(req.query.force === '1');
       res.json(ov.syncthing ?? null);
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(500).json({ error: errorMessage(err) });
     }
   });
 
@@ -341,11 +390,13 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
   });
 
   app.post('/api/diagnostics/run', async (req, res) => {
+    const parsed = DiagnosticsRunSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: firstZodIssue(parsed.error) });
+      return;
+    }
+    const body = parsed.data;
     try {
-      const body = (req.body || {}) as {
-        category?: 'dns-tailscale' | 'docker-network' | 'syncthing-edge' | 'host-health';
-        serverId?: string;
-      };
       if (isReqDemo(req)) {
         res.json(buildDemoDiagnosticsReport(config, body));
         return;
@@ -354,7 +405,7 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
       const report = await runHomelabDiagnostics(config, ov, body);
       res.json(report);
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(500).json({ error: errorMessage(err) });
     }
   });
 
@@ -405,7 +456,7 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
         res.json({ lines: out.split(/\r?\n/).filter(Boolean), source: 'ssh' });
         return;
       } catch (err) {
-        res.status(502).json({ error: err instanceof Error ? err.message : String(err) });
+        res.status(502).json({ error: errorMessage(err) });
         return;
       }
     }
@@ -437,7 +488,7 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
       const payload = await listServerFiles(config, server, rawPath, isReqDemo(req));
       res.json(payload);
     } catch (err) {
-      res.status(502).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(fileErrorStatus(err)).json({ error: errorMessage(err) });
     }
   });
 
@@ -454,8 +505,7 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
       const payload = await readServerFile(config, server, rawPath, isReqDemo(req));
       res.json(payload);
     } catch (err) {
-      const status = err instanceof SensitiveFileAccessError ? err.statusCode : 502;
-      res.status(status).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(fileErrorStatus(err)).json({ error: errorMessage(err) });
     }
   });
 
@@ -471,17 +521,15 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
     }
     try {
       const file = await downloadServerFile(config, server, rawPath, isReqDemo(req));
-      const safeName = file.name.replace(/["\r\n]/g, '_');
-      res.setHeader('Content-Type', file.mimeType);
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader(
-        'Content-Disposition',
-        `${inline ? 'inline' : 'attachment'}; filename="${safeName}"`,
-      );
+      // Remote file content is untrusted: only raster images may render inline, and the
+      // sandbox CSP stops HTML/SVG from executing script in the dashboard origin.
+      const disposition = buildFileDownloadHeaders(file.name, file.mimeType, inline);
+      for (const [key, value] of Object.entries(disposition)) {
+        res.setHeader(key, value);
+      }
       res.send(file.data);
     } catch (err) {
-      const status = err instanceof SensitiveFileAccessError ? err.statusCode : 502;
-      res.status(status).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(fileErrorStatus(err)).json({ error: errorMessage(err) });
     }
   });
 
@@ -529,7 +577,7 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
         const result = await uploadServerFile(config, server, rawDir, safeName, data, false);
         res.status(201).json({ ok: true, ...result });
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
+        const msg = errorMessage(err);
         const status = msg.toLowerCase().includes('invalid') ? 400 : 502;
         res.status(status).json({ error: msg });
       }
@@ -559,6 +607,35 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
       res.sendFile(path.join(clientDist, 'index.html'));
     });
   }
+
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'Not found' });
+  });
+
+  // Express' default handler renders HTML with stack traces outside production;
+  // always answer with a small JSON body instead.
+  app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    const status =
+      typeof (err as { status?: unknown })?.status === 'number' ? (err as { status: number }).status : 500;
+    const safeStatus = status >= 400 && status < 600 ? status : 500;
+    if (safeStatus >= 500) {
+      console.error('[homelab-dashboard] unhandled request error:', errorMessage(err));
+    }
+    const type = (err as { type?: unknown })?.type;
+    const message =
+      type === 'entity.too.large'
+        ? 'Request body too large'
+        : type === 'entity.parse.failed'
+          ? 'Malformed JSON body'
+          : safeStatus >= 500
+            ? 'Internal server error'
+            : 'Bad request';
+    res.status(safeStatus).json({ error: message });
+  });
 
   return { app, telemetry, config };
 }
@@ -605,14 +682,14 @@ if (isMain) {
       console.warn(check.warning);
     }
   } catch (err) {
-    console.error(err instanceof Error ? err.message : String(err));
+    console.error(errorMessage(err));
     process.exit(1);
   }
 
   const { app, telemetry, config } = createAppRuntime(loaded);
   const server = http.createServer(app);
 
-  attachWebSockets(server, config, telemetry);
+  const wss = attachWebSockets(server, config, telemetry);
   telemetry.startPolling();
 
   server.listen(port, host, () => {
@@ -622,10 +699,26 @@ if (isMain) {
     );
   });
 
-  const shutdown = () => {
+  let shuttingDown = false;
+  const shutdown = (signal: NodeJS.Signals) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[homelab-dashboard] ${signal} received, shutting down`);
     telemetry.stop();
+    for (const client of wss.clients) {
+      client.close(1001, 'Server shutting down');
+    }
     server.close(() => process.exit(0));
-    setTimeout(() => process.exit(0), 2000).unref();
+    server.closeIdleConnections();
+    // SSE streams never finish on their own; give in-flight requests a moment, then cut them.
+    setTimeout(() => {
+      server.closeAllConnections();
+      for (const client of wss.clients) client.terminate();
+    }, 1500).unref();
+    setTimeout(() => {
+      console.error('[homelab-dashboard] forced exit after shutdown timeout');
+      process.exit(1);
+    }, 5000).unref();
   };
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);

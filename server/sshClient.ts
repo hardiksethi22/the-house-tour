@@ -994,6 +994,10 @@ export interface SshExecResult {
   exitCode: number | null;
 }
 
+/** Largest legitimate output is an exec-fallback file download (25 MiB) plus headroom. */
+export const MAX_SSH_EXEC_STDOUT_BYTES = 36 * 1024 * 1024;
+export const MAX_SSH_EXEC_STDERR_CHARS = 64 * 1024;
+
 function runExecOnPooledEntry(
   serverId: string,
   entry: PooledSshEntry,
@@ -1037,6 +1041,7 @@ function runExecOnPooledEntry(
       }
       streamRef = stream;
       const stdoutChunks: Buffer[] = [];
+      let stdoutBytes = 0;
       let stderr = '';
       if (options.stdinData !== undefined) {
         stream.write(options.stdinData);
@@ -1044,10 +1049,24 @@ function runExecOnPooledEntry(
       // Always close stdin on non-interactive exec so commands never stall waiting for EOF.
       stream.end();
       stream.on('data', (chunk: Buffer) => {
+        if (settled) return;
+        stdoutBytes += chunk.length;
+        if (stdoutBytes > MAX_SSH_EXEC_STDOUT_BYTES) {
+          // A misbehaving or compromised host must not be able to exhaust dashboard memory.
+          try {
+            stream.close();
+          } catch {
+            // ignore
+          }
+          finish(new Error(`SSH command output exceeded ${MAX_SSH_EXEC_STDOUT_BYTES} byte limit on ${serverId}`));
+          return;
+        }
         stdoutChunks.push(Buffer.from(chunk));
       });
       stream.stderr.on('data', (chunk: Buffer) => {
-        stderr += chunk.toString('utf8');
+        if (stderr.length < MAX_SSH_EXEC_STDERR_CHARS) {
+          stderr += chunk.toString('utf8').slice(0, MAX_SSH_EXEC_STDERR_CHARS - stderr.length);
+        }
       });
       stream.on('close', (code: number | null) => {
         const stdout = Buffer.concat(stdoutChunks);
@@ -1131,9 +1150,28 @@ async function runSftpOnPooledEntry<T>(
         finish(err);
         return;
       }
+      // Each sftp() call opens a channel on the shared connection; without end() the channels
+      // accumulate until sshd's MaxSessions is exhausted and telemetry exec on the host fails.
+      const release = () => {
+        try {
+          sftp.end();
+        } catch {
+          // channel already closed
+        }
+      };
+      if (settled) {
+        release();
+        return;
+      }
       void fn(sftp).then(
-        (res) => finish(undefined, res),
-        (fnErr) => finish(fnErr),
+        (res) => {
+          release();
+          finish(undefined, res);
+        },
+        (fnErr) => {
+          release();
+          finish(fnErr);
+        },
       );
     });
   });

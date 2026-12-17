@@ -1,5 +1,12 @@
+import dns from 'node:dns';
 import http from 'node:http';
 import https from 'node:https';
+import net from 'node:net';
+
+/** Probe bodies are small JSON/HTML documents; anything larger is truncated. */
+export const MAX_PROBE_BODY_BYTES = 512 * 1024;
+
+const BENIGN_HEADER_NAMES = new Set(['accept', 'accept-language', 'user-agent', 'content-type', 'cache-control']);
 
 const SELF_SIGNED_CERT_CODES = new Set([
   'DEPTH_ZERO_SELF_SIGNED_CERT',
@@ -30,22 +37,99 @@ function extractCauseMessage(err: unknown): string {
   return e.cause?.message || e.message || String(err);
 }
 
-function isPrivateOrTailnetHost(hostname: string): boolean {
-  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  if (h === 'localhost' || h === '127.0.0.1' || h === '::1' || h.endsWith('.local') || h.endsWith('.ts.net')) {
-    return true;
+/** True for loopback, RFC1918, link-local, Tailscale CGNAT (100.64/10) and IPv6 ULA/link-local addresses. */
+export function isPrivateOrTailnetIp(address: string): boolean {
+  let ip = address.toLowerCase().replace(/^\[|\]$/g, '');
+  const mapped = ip.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+  if (mapped) ip = mapped[1];
+  const family = net.isIP(ip);
+  if (family === 4) {
+    const [a, b] = ip.split('.').map(Number);
+    return (
+      a === 10 ||
+      a === 127 ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 169 && b === 254) ||
+      (a === 100 && b >= 64 && b <= 127)
+    );
   }
-  const ipv4 = h.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
-  if (!ipv4) return false;
-  const a = Number(ipv4[1]);
-  const b = Number(ipv4[2]);
-  return (
-    a === 10 ||
-    a === 127 ||
-    (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168) ||
-    (a === 100 && b >= 64 && b <= 127)
-  );
+  if (family === 6) {
+    if (ip === '::1') return true;
+    const first = parseInt(ip.split(':')[0] || '0', 16);
+    // fc00::/7 (ULA, includes Tailscale fd7a:115c:a1e0::/48) and fe80::/10 (link-local)
+    return (first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80;
+  }
+  return false;
+}
+
+export function sendsCredentialHeaders(headers: Record<string, string>): boolean {
+  return Object.keys(headers).some((name) => !BENIGN_HEADER_NAMES.has(name.toLowerCase()));
+}
+
+export type TlsFallbackDecision =
+  | { allowed: true; pinnedAddress?: { address: string; family: number } }
+  | { allowed: false; reason: string };
+
+/**
+ * Decide whether a request that failed TLS verification may be retried with
+ * verification disabled. Self-signed certificates are common on LAN/tailnet
+ * services, but sending credentials over an unverified connection to a public
+ * address would hand them to anyone able to intercept the route. The retry is
+ * therefore allowed only when every resolved address is private/tailnet (and the
+ * connection is pinned to that address to avoid DNS rebinding), or when the
+ * request carries no credentials (a plain reachability probe).
+ */
+export function decideTlsFallback(
+  resolved: Array<{ address: string; family: number }>,
+  headers: Record<string, string>,
+): TlsFallbackDecision {
+  if (resolved.length > 0 && resolved.every((r) => isPrivateOrTailnetIp(r.address))) {
+    return { allowed: true, pinnedAddress: resolved[0] };
+  }
+  if (!sendsCredentialHeaders(headers)) {
+    return { allowed: true };
+  }
+  return {
+    allowed: false,
+    reason: 'TLS certificate not trusted and host is not on a private or tailnet address; credentials were not sent',
+  };
+}
+
+async function resolveHostAddresses(hostname: string): Promise<Array<{ address: string; family: number }>> {
+  const bare = hostname.replace(/^\[|\]$/g, '');
+  const family = net.isIP(bare);
+  if (family) return [{ address: bare, family }];
+  try {
+    return await dns.promises.lookup(bare, { all: true });
+  } catch {
+    return [];
+  }
+}
+
+async function readResponseBodyBounded(res: Response, maxBytes: number): Promise<string> {
+  if (!res.body) return '';
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const remaining = maxBytes - total;
+      if (value.byteLength >= remaining) {
+        chunks.push(value.subarray(0, remaining));
+        total = maxBytes;
+        await reader.cancel().catch(() => {});
+        break;
+      }
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks).toString('utf8');
 }
 
 function requestWithNodeHttps(
@@ -53,6 +137,7 @@ function requestWithNodeHttps(
   headers: Record<string, string>,
   timeoutMs: number,
   readBody: boolean,
+  pinnedAddress?: { address: string; family: number },
 ): Promise<HttpProbeResult> {
   return new Promise((resolve) => {
     let parsed: URL;
@@ -79,6 +164,14 @@ function requestWithNodeHttps(
         headers,
         timeout: timeoutMs,
         ...(parsed.protocol === 'https:' ? { rejectUnauthorized: false } : {}),
+        ...(pinnedAddress
+          ? {
+              lookup: ((_host: string, opts: dns.LookupOptions, cb: (...args: unknown[]) => void) => {
+                if (opts?.all) cb(null, [pinnedAddress]);
+                else cb(null, pinnedAddress.address, pinnedAddress.family);
+              }) as unknown as typeof dns.lookup,
+            }
+          : {}),
       },
       (res) => {
         const status = res.statusCode ?? 0;
@@ -90,10 +183,21 @@ function requestWithNodeHttps(
         const chunks: Buffer[] = [];
         let total = 0;
         res.on('data', (chunk: Buffer) => {
-          if (total < 512 * 1024) {
-            chunks.push(chunk);
-            total += chunk.length;
+          const remaining = MAX_PROBE_BODY_BYTES - total;
+          if (chunk.length >= remaining) {
+            chunks.push(chunk.subarray(0, remaining));
+            total = MAX_PROBE_BODY_BYTES;
+            finish({
+              ok: status >= 200 && status < 300,
+              status,
+              bodyText: Buffer.concat(chunks).toString('utf8'),
+              selfSigned: parsed.protocol === 'https:',
+            });
+            res.destroy();
+            return;
           }
+          chunks.push(chunk);
+          total += chunk.length;
         });
         res.on('end', () => {
           finish({
@@ -149,6 +253,17 @@ export async function probeHttpEndpoint(
   const readBody = options.readBody ?? false;
   const allowSelfSignedFallback = options.allowSelfSignedFallback ?? true;
 
+  // fetch() also resolves data: and blob: URLs; probes are only meaningful over HTTP(S).
+  let scheme: string;
+  try {
+    scheme = new URL(url).protocol;
+  } catch {
+    return { ok: false, status: 0, errorCode: 'INVALID_URL', errorMessage: 'Invalid probe URL' };
+  }
+  if (scheme !== 'http:' && scheme !== 'https:') {
+    return { ok: false, status: 0, errorCode: 'UNSUPPORTED_SCHEME', errorMessage: `Unsupported URL scheme ${scheme}` };
+  }
+
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -159,13 +274,14 @@ export async function probeHttpEndpoint(
       signal: controller.signal,
       redirect: 'manual',
     });
-    clearTimeout(timer);
     let bodyText: string | undefined;
+    // The abort timer stays armed while the body is read so a slow-drip response cannot stall polling.
     if (readBody && res.status >= 200 && res.status < 300) {
-      bodyText = await res.text();
+      bodyText = await readResponseBodyBounded(res, MAX_PROBE_BODY_BYTES);
     } else {
       await res.body?.cancel().catch(() => {});
     }
+    clearTimeout(timer);
     return {
       ok: res.status > 0 && res.status < 400,
       status: res.status,
@@ -187,8 +303,12 @@ export async function probeHttpEndpoint(
       const isTlsError =
         (code && SELF_SIGNED_CERT_CODES.has(code)) ||
         /self[- ]signed|certificate|altname/i.test(msg);
-      if (isTlsError && (isPrivateOrTailnetHost(hostname) || Boolean(code))) {
-        return requestWithNodeHttps(url, headers, timeoutMs, readBody);
+      if (isTlsError && hostname) {
+        const decision = decideTlsFallback(await resolveHostAddresses(hostname), headers);
+        if (decision.allowed) {
+          return requestWithNodeHttps(url, headers, timeoutMs, readBody, decision.pinnedAddress);
+        }
+        return { ok: false, status: 0, errorCode: code || 'TLS_UNTRUSTED', errorMessage: decision.reason };
       }
     }
 
