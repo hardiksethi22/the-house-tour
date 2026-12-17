@@ -102,6 +102,8 @@ export interface TailmeshEdge {
   ruleType?: 'acl' | 'grant' | 'isolation';
   fullAccess?: boolean;
   allowed: boolean;
+  /** Policy edge whose every matching rule depends on runtime conditions (e.g. device posture). */
+  conditional?: boolean;
   latencyMs?: number;
   relay?: string;
   label: string;
@@ -204,6 +206,10 @@ export interface TailmeshReachabilityCell {
   ruleTypes: Array<'acl' | 'grant'>;
   matchingRules: TailmeshPolicyRuleSummary[];
   isolationChecks: TailmeshIsolationSummary[];
+  /** True when access exists only through rules with runtime conditions the policy file cannot resolve. */
+  conditional?: boolean;
+  /** Human-readable reasons the access may not apply (posture checks, inferred roles). */
+  conditions?: string[];
 }
 
 export interface TailmeshSnapshot {

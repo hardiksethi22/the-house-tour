@@ -19,11 +19,27 @@ const PING_RATE_LIMIT_MS = 2000;
 const LOCAL_STREAM_POLL_MS = 3500;
 const REMOTE_STREAM_POLL_MS = 4500;
 const SSE_KEEPALIVE_MS = 15000;
+const MAX_TRACKED_PING_TARGETS = 1024;
 const lastPingByIp = new Map<string, number>();
 const tailmeshStreamTriggers = new Set<() => void>();
+// One fleet-wide ping at a time: each run fans out SSH/tailscale ping to every peer.
+let pingAllInFlight: Promise<Awaited<ReturnType<typeof pingAllTailmeshPeers>>> | null = null;
 
 export function clearTailmeshPingRateLimit(): void {
   lastPingByIp.clear();
+}
+
+function recordPing(targetIp: string, now: number): void {
+  if (lastPingByIp.size >= MAX_TRACKED_PING_TARGETS) {
+    for (const [ip, at] of lastPingByIp) {
+      if (now - at >= PING_RATE_LIMIT_MS) lastPingByIp.delete(ip);
+    }
+    if (lastPingByIp.size >= MAX_TRACKED_PING_TARGETS) {
+      const oldest = lastPingByIp.keys().next().value;
+      if (oldest !== undefined) lastPingByIp.delete(oldest);
+    }
+  }
+  lastPingByIp.set(targetIp, now);
 }
 
 function buildSnapshotTransportSignature(snapshot: TailmeshSnapshot): string {
@@ -189,7 +205,7 @@ export function registerTailmeshRoutes(
       });
       return;
     }
-    lastPingByIp.set(targetIp, now);
+    recordPing(targetIp, now);
 
     try {
       if (isReqDemo(req)) {
@@ -203,7 +219,7 @@ export function registerTailmeshRoutes(
       void telemetry?.refreshTailscaleNow();
       res.json(result);
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      res.status(500).json({ error: (err instanceof Error ? err.message : String(err)).slice(0, 500) });
     }
   });
 
@@ -219,11 +235,19 @@ export function registerTailmeshRoutes(
         return;
       }
 
-      const payload = await pingAllTailmeshPeers(config);
-      for (const trigger of tailmeshStreamTriggers) {
-        trigger();
+      const joined = pingAllInFlight !== null;
+      if (!pingAllInFlight) {
+        pingAllInFlight = pingAllTailmeshPeers(config).finally(() => {
+          pingAllInFlight = null;
+        });
       }
-      void telemetry?.refreshTailscaleNow();
+      const payload = await pingAllInFlight;
+      if (!joined) {
+        for (const trigger of tailmeshStreamTriggers) {
+          trigger();
+        }
+        void telemetry?.refreshTailscaleNow();
+      }
       res.json(payload);
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : String(err) });

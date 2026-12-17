@@ -18,6 +18,7 @@ interface RawTailscaleAclEntry {
   src?: string[];
   dst?: string[];
   proto?: string;
+  srcPosture?: string[];
 }
 
 interface RawTailscaleGrantEntry {
@@ -61,6 +62,7 @@ interface RawTailscalePolicy {
   autoApprovers?: TailmeshAutoApproversSummary;
   nodeAttrs?: RawTailscaleNodeAttrEntry[];
   postures?: Record<string, string[]>;
+  defaultSrcPosture?: string[];
 }
 
 export interface ParsedTailscalePolicy {
@@ -72,6 +74,7 @@ export interface ParsedTailscalePolicy {
   autoApprovers?: TailmeshAutoApproversSummary;
   nodeAttrs: TailmeshNodeAttrSummary[];
   postures: Record<string, string[]>;
+  defaultSrcPosture?: string[];
   policyTests: TailmeshPolicyTestCase[];
   warnings: TailmeshPolicyWarning[];
   aclsCount: number;
@@ -240,6 +243,25 @@ function ipv4ToInt(ip: string): number | null {
   return (((parts[0] << 24) >>> 0) + ((parts[1] << 16) >>> 0) + ((parts[2] << 8) >>> 0) + parts[3]) >>> 0;
 }
 
+/** CIDR membership for IPv4 and IPv6. Returns false for malformed input or family mismatch. */
+export function ipInCidr(ip: string, cidr: string): boolean {
+  const slash = cidr.lastIndexOf('/');
+  if (slash <= 0) return false;
+  const netIp = cidr.slice(0, slash);
+  const prefix = Number(cidr.slice(slash + 1));
+  const family = net.isIP(netIp);
+  if (family === 0 || net.isIP(ip) !== family || !Number.isInteger(prefix)) return false;
+  if (prefix < 0 || prefix > (family === 4 ? 32 : 128)) return false;
+  const type = family === 4 ? 'ipv4' : 'ipv6';
+  try {
+    const list = new net.BlockList();
+    list.addSubnet(netIp, prefix, type);
+    return list.check(ip, type);
+  } catch {
+    return false;
+  }
+}
+
 export function ipv4InCidr(ip: string, cidr: string): boolean {
   const [netIp, prefixStr] = cidr.split('/');
   if (!netIp || prefixStr === undefined) return false;
@@ -253,6 +275,10 @@ export function ipv4InCidr(ip: string, cidr: string): boolean {
   return (ipNum & mask) === (netNum & mask);
 }
 
+function ownValue<T>(record: Record<string, T>, key: string): T | undefined {
+  return Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined;
+}
+
 function expandGroupMembers(
   groupName: string,
   groups: Record<string, string[]>,
@@ -260,7 +286,7 @@ function expandGroupMembers(
 ): string[] {
   if (visited.has(groupName)) return [];
   visited.add(groupName);
-  const members = groups[groupName] || [];
+  const members = ownValue(groups, groupName) || [];
   const out: string[] = [];
   for (const m of members) {
     if (m.startsWith('group:')) {
@@ -294,7 +320,7 @@ function matchesSelector(
     );
   }
   if (sel === 'autogroup:admin') {
-    const admins = groups['group:admin'] || groups['group:admins'] || [];
+    const admins = ownValue(groups, 'group:admin') || ownValue(groups, 'group:admins') || [];
     return Boolean(peer.userLogin && admins.includes(peer.userLogin)) || peer.tags.length === 0;
   }
   if (sel.startsWith('tag:')) {
@@ -308,12 +334,14 @@ function matchesSelector(
     return peer.userLogin === sel && peer.tags.length === 0;
   }
 
-  const resolved = hosts[sel] ?? sel;
+  const resolved = ownValue(hosts, sel) ?? sel;
+  if (typeof resolved !== 'string') return false;
   if (resolved === peer.tailscaleIp || peer.tailscaleIps?.includes(resolved)) {
     return true;
   }
   if (resolved.includes('/')) {
-    if (peer.tailscaleIp && ipv4InCidr(peer.tailscaleIp, resolved)) {
+    const peerIps = [peer.tailscaleIp, ...(peer.tailscaleIps || [])].filter((ip): ip is string => Boolean(ip));
+    if (peerIps.some((ip) => ipInCidr(ip, resolved))) {
       return true;
     }
     if (peer.approvedRoutes.includes(resolved) || peer.advertisedRoutes.includes(resolved)) {
@@ -377,6 +405,7 @@ export function parseTailscalePolicyHujson(rawHujson: string): ParsedTailscalePo
       dst: rawDsts,
       ports: ports.length > 0 ? ports : ['*'],
       ...(acl.proto ? { ipProto: [acl.proto] } : {}),
+      ...(acl.srcPosture && acl.srcPosture.length > 0 ? { srcPosture: acl.srcPosture } : {}),
     });
   }
 
@@ -475,11 +504,34 @@ export function parseTailscalePolicyHujson(rawHujson: string): ParsedTailscalePo
     ...(parsed.autoApprovers ? { autoApprovers: parsed.autoApprovers } : {}),
     nodeAttrs,
     postures,
+    ...(parsed.defaultSrcPosture && parsed.defaultSrcPosture.length > 0
+      ? { defaultSrcPosture: parsed.defaultSrcPosture }
+      : {}),
     policyTests,
     warnings,
     aclsCount: (parsed.acls || []).length,
     grantsCount: (parsed.grants || []).length,
   };
+}
+
+/**
+ * Reasons a matching rule may not apply at runtime. The policy file alone cannot
+ * tell whether a device satisfies a posture or holds the admin role, so access
+ * through such rules is reported as conditional rather than definite.
+ */
+function ruleConditions(rule: TailmeshPolicyRuleSummary, policy: ParsedTailscalePolicy, srcPeer: TailmeshPeer): string[] {
+  const out: string[] = [];
+  const posture = rule.srcPosture && rule.srcPosture.length > 0 ? rule.srcPosture : policy.defaultSrcPosture;
+  if (posture && posture.length > 0) {
+    out.push(`Requires device posture ${posture.join(', ')}`);
+  }
+  if (
+    rule.src.includes('autogroup:admin') &&
+    !rule.src.some((s) => s !== 'autogroup:admin' && matchesSelector(s, srcPeer, policy.groups, policy.hosts))
+  ) {
+    out.push('autogroup:admin membership is inferred; admin roles are not part of the policy file');
+  }
+  return out;
 }
 
 export function evaluateTailscalePolicy(
@@ -542,7 +594,7 @@ export function evaluateTailscalePolicy(
           chk.fromNodeId === srcPeer.nodeId &&
           (chk.targetHost === dstPeer.tailscaleIp ||
             dstPeer.tailscaleIps?.includes(chk.targetHost) ||
-            dstPeer.advertisedRoutes.some((cidr) => ipv4InCidr(chk.targetHost, cidr))),
+            dstPeer.advertisedRoutes.some((cidr) => ipInCidr(chk.targetHost, cidr))),
       );
 
       if (srcPeer.id === dstPeer.id) {
@@ -574,6 +626,8 @@ export function evaluateTailscalePolicy(
       const matchingRules: TailmeshPolicyRuleSummary[] = [];
       const grantedPorts = new Set<string>();
       const ruleTypes = new Set<'acl' | 'grant'>();
+      const conditionNotes = new Set<string>();
+      let hasUnconditionalRule = false;
 
       for (const rule of policy.rules) {
         const srcMatch = rule.src.some((s) =>
@@ -604,6 +658,12 @@ export function evaluateTailscalePolicy(
         if (ruleMatchedDst) {
           matchingRules.push(rule);
           ruleTypes.add(rule.ruleType);
+          const reasons = ruleConditions(rule, policy, srcPeer);
+          if (reasons.length > 0) {
+            for (const r of reasons) conditionNotes.add(r);
+          } else {
+            hasUnconditionalRule = true;
+          }
         }
       }
 
@@ -611,6 +671,7 @@ export function evaluateTailscalePolicy(
       const fullAccess = portsList.includes('*');
       const access: TailmeshReachabilityCell['access'] =
         matchingRules.length === 0 ? 'denied' : fullAccess ? 'full' : 'scoped';
+      const conditional = matchingRules.length > 0 && !hasUnconditionalRule;
 
       row.push({
         srcPeerId: srcPeer.id,
@@ -620,6 +681,8 @@ export function evaluateTailscalePolicy(
         ruleTypes: Array.from(ruleTypes),
         matchingRules,
         isolationChecks: cellIsolation,
+        ...(conditional ? { conditional: true } : {}),
+        ...(conditionNotes.size > 0 ? { conditions: Array.from(conditionNotes) } : {}),
       });
 
       if (matchingRules.length > 0) {
@@ -633,6 +696,7 @@ export function evaluateTailscalePolicy(
           ruleType: ruleTypes.has('grant') ? 'grant' : 'acl',
           fullAccess,
           allowed: true,
+          ...(conditional ? { conditional: true } : {}),
           latencyMs: dstPeer.latencyMs ?? srcPeer.latencyMs,
           relay: dstPeer.relay ?? srcPeer.relay,
           label: formatPortsLabel(portsList),

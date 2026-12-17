@@ -901,6 +901,15 @@ export function buildStaticDemoTailmeshSnapshot(cfg: SanitizedHomelabConfig): Ta
         'tailscale.com/cap/drive': [{ shares: ['media-ro'], access: 'ro' }],
       },
     },
+    {
+      index: 4,
+      ruleType: 'grant',
+      action: 'accept',
+      src: ['tag:edge'],
+      dst: ['tag:homeserver'],
+      ports: ['22000'],
+      srcPosture: ['posture:stableClient'],
+    },
   ];
 
   const peerIds = peers.map((p) => p.id);
@@ -921,6 +930,19 @@ export function buildStaticDemoTailmeshSnapshot(cfg: SanitizedHomelabConfig): Ta
           ruleTypes: ['acl', 'grant'],
           matchingRules: [rules[1], rules[3]],
           isolationChecks,
+        };
+      }
+      if (src.id === edgeId && dst.id === homeId) {
+        return {
+          srcPeerId: src.id,
+          dstPeerId: dst.id,
+          access: 'scoped',
+          ports: ['22000'],
+          ruleTypes: ['grant'],
+          matchingRules: [rules[4]],
+          isolationChecks: [],
+          conditional: true,
+          conditions: ['Requires device posture posture:stableClient'],
         };
       }
       if (src.id === edgeId && dst.id === cloudId) {
@@ -958,6 +980,7 @@ export function buildStaticDemoTailmeshSnapshot(cfg: SanitizedHomelabConfig): Ta
       { id: `p-ws-e`, sourcePeerId: 'workstation', targetPeerId: edgeId, kind: 'policy', connectionType: 'derp', relay: 'nyc', ports: ['*'], ruleType: 'acl', fullAccess: true, allowed: true, latencyMs: 46.8, label: '*:*' },
       { id: `p-c-h`, sourcePeerId: cloudId, targetPeerId: homeId, kind: 'policy', connectionType: 'direct', ports: ['443', '8080', '9090', '3100'], ruleType: 'grant', fullAccess: false, allowed: true, latencyMs: 28.6, label: ':443, :8080, :9090, :3100' },
       { id: `p-e-c`, sourcePeerId: edgeId, targetPeerId: cloudId, kind: 'policy', connectionType: 'derp', relay: 'nyc', ports: ['443', '8384'], ruleType: 'acl', fullAccess: false, allowed: true, latencyMs: 46.8, label: ':443, :8384' },
+      { id: `p-e-h`, sourcePeerId: edgeId, targetPeerId: homeId, kind: 'policy', connectionType: 'derp', relay: 'nyc', ports: ['22000'], ruleType: 'grant', fullAccess: false, allowed: true, conditional: true, latencyMs: 46.8, label: ':22000' },
       { id: `sub-h`, sourcePeerId: homeId, targetPeerId: subnetId, kind: 'subnet', connectionType: 'direct', ports: ['*'], allowed: true, label: 'Subnet 192.168.1.0/24' },
       { id: `iso-ssh`, sourcePeerId: cloudId, targetPeerId: homeId, kind: 'isolation-blocked', ports: ['22'], ruleType: 'isolation', allowed: false, isolationRuleId: 'demo-cloud-to-home-ssh-blocked', isolationStatus: 'pass', label: 'Blocked: :22' },
       { id: `iso-lan`, sourcePeerId: cloudId, targetPeerId: subnetId, kind: 'isolation-blocked', ports: ['22'], ruleType: 'isolation', allowed: false, isolationRuleId: 'demo-cloud-to-lan-blocked', isolationStatus: 'pass', label: 'Blocked: LAN (192.168.1.0/24)' },
@@ -969,7 +992,7 @@ export function buildStaticDemoTailmeshSnapshot(cfg: SanitizedHomelabConfig): Ta
       hostsCount: 2,
       tagOwnersCount: 3,
       aclsCount: 3,
-      grantsCount: 1,
+      grantsCount: 2,
       sshCount: 2,
       testsCount: 2,
       tags: ['tag:cloud', 'tag:homeserver', 'tag:edge'],
@@ -1016,6 +1039,7 @@ export function buildStaticDemoTailmeshSnapshot(cfg: SanitizedHomelabConfig): Ta
       ],
       postures: {
         'posture:latestMac': ["node:os == 'macos'", "node:tsReleaseTrack == 'stable'"],
+        'posture:stableClient': ["node:tsReleaseTrack == 'stable'"],
       },
       policyTests: [
         {
