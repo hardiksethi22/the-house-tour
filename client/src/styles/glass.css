@@ -559,6 +559,15 @@
     transition: none !important;
     transform: none !important;
   }
+  /* Decorative infinite loops (flow dashes, status pulses, animated graph edges). Static
+     styling still conveys state; loading spinners (.animate-spin) are kept as activity cues. */
+  .animate-dash-flow,
+  .animate-pulse,
+  .animate-ping,
+  .animate-bounce,
+  .react-flow__edge.animated path {
+    animation: none !important;
+  }
 }
 
 @media (prefers-reduced-transparency: reduce) {

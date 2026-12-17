@@ -171,11 +171,15 @@ export const ContainerLogsPane: React.FC<{
   };
 
   const downloadLogs = () => {
-    const blob = new Blob([filteredLines.join('\n')], { type: 'text/plain;charset=utf-8' });
+    // Exports mirror what is on screen: with Privacy Mode on, lines and the filename are redacted.
+    const lines = privacy.enabled ? filteredLines.map((line) => privacy.redactText(line)) : filteredLines;
+    const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
     const href = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = href;
-    a.download = `${tab.serverId}-${tab.containerName}.log`;
+    a.download = privacy.enabled
+      ? `${privacy.redactHostName(tab.serverId, tab.serverId)}-${tab.containerName}-redacted.log`
+      : `${tab.serverId}-${tab.containerName}.log`;
     a.click();
     URL.revokeObjectURL(href);
   };
@@ -256,6 +260,7 @@ export const ContainerLogsPane: React.FC<{
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
               placeholder="Filter log lines..."
+              aria-label="Filter log lines"
               className="surface-chip w-full rounded-xl pl-8 pr-7 py-1 text-[11.5px] ink-1 placeholder:text-zinc-500 focus:outline-none focus:border-[var(--surface-border-strong)]"
             />
             {filter && (
@@ -728,6 +733,7 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
                   value={pinInput}
                   onChange={(e) => setPinInput(e.target.value)}
                   placeholder="PIN"
+                  aria-label="SSH PIN"
                   inputMode="numeric"
                   className="surface-chip w-32 rounded-xl px-3 py-2 text-sm ink-1 text-center focus:outline-none focus:border-[var(--surface-border-strong)]"
                 />

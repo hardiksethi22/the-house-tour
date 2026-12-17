@@ -678,6 +678,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
               value={pinInput}
               onChange={(e) => setPinInput(e.target.value)}
               placeholder="PIN"
+              aria-label="File explorer PIN"
               inputMode="numeric"
               className="surface-chip w-32 rounded-xl px-3 py-2 text-sm ink-1 text-center focus:outline-none focus:border-[var(--surface-border-strong)]"
             />
@@ -688,7 +689,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
               Unlock
             </button>
           </div>
-          {pinError && <p className="text-xs text-rose-400">{pinError}</p>}
+          {pinError && <p className="text-xs text-rose-400">{privacy.redactText(pinError)}</p>}
         </form>
       ) : (
         <>
@@ -775,6 +776,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                     type="text"
                     autoFocus
                     value={pathDraft}
+                    aria-label="Folder path"
                     onChange={(e) => setPathDraft(e.target.value)}
                     onBlur={() => setEditingPath(false)}
                     className="w-full bg-transparent font-mono text-xs ink-1 focus:outline-none"
@@ -822,6 +824,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                 value={filterText}
                 onChange={(e) => setFilterText(e.target.value)}
                 placeholder="Filter folder..."
+                aria-label="Filter this folder"
                 className="surface-chip w-full rounded-2xl pl-8 pr-8 py-1.5 text-xs ink-1 placeholder:text-zinc-500 focus:outline-none focus:border-[var(--surface-border-strong)]"
               />
               {filterText && (
@@ -850,7 +853,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                 <div className="pill-err flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-3.5 py-2 text-xs">
                   <span className="inline-flex items-center gap-2 min-w-0">
                     <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate">{listError}</span>
+                    <span className="truncate">{privacy.redactText(listError)}</span>
                   </span>
                   <button
                     type="button"
@@ -1024,7 +1027,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5 min-w-0">
                               <span className="truncate text-[13px] font-medium ink-1">
-                                {entry.name}
+                                {privacy.redactText(entry.name)}
                               </span>
                               {isSensitive && (
                                 <Lock
@@ -1034,7 +1037,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                               )}
                               {entry.linkTarget && (
                                 <span className="truncate font-mono text-[10px] ink-3">
-                                  → {entry.linkTarget}
+                                  → {privacy.redactPath(entry.linkTarget)}
                                 </span>
                               )}
                             </div>
@@ -1147,7 +1150,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                         <X className="w-4 h-4" />
                       </button>
                     </div>
-                    <div className="pill-err rounded-xl border px-3.5 py-2.5 text-xs">{fileError}</div>
+                    <div className="pill-err rounded-xl border px-3.5 py-2.5 text-xs">{privacy.redactText(fileError)}</div>
                   </div>
                 ) : selectedFile ? (
                   <>

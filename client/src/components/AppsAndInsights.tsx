@@ -351,6 +351,7 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
               value={searchQuery}
               onChange={(e) => onSearchChange(e.target.value)}
               placeholder="Filter apps..."
+              aria-label="Filter apps"
               className="surface-chip w-full rounded-xl pl-8 pr-3 py-1.5 text-xs ink-1 placeholder:opacity-50 focus:outline-none focus:border-white/30"
             />
           </div>

@@ -1361,6 +1361,7 @@ export const TailmeshPolicyDiagrams: React.FC<TailmeshPolicyDiagramsProps> = ({ 
                 value={ruleSearch}
                 onChange={(e) => setRuleSearch(e.target.value)}
                 placeholder="Filter tags, ports, SSH..."
+                aria-label="Filter policy rules"
                 className="surface-chip w-full rounded-2xl pl-8 pr-7 py-1.5 text-xs ink-1 placeholder:text-zinc-500 focus:outline-none"
               />
               {ruleSearch && (
