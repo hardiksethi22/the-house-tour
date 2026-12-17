@@ -319,7 +319,7 @@ describe('Tailmesh HuJSON Policy Parser & Reachability Matrix', () => {
           metricsMode: 'ssh-termux',
         },
       ],
-    });
+    }, 'test.yaml', false);
     expect(isolatedCfg.brand.defaultBackdrop).toBe('white');
     const hydrated = applyBeszelFallbackToHost(
       isolatedCfg.servers[0],
@@ -884,6 +884,7 @@ describe('Privacy Mode Redaction on Tailmesh & Audit Evidence', () => {
           sshUsername: 'ubuntu',
           dockerEnabled: true,
           dockerMode: 'socket',
+          metricsMode: 'ssh-linux',
         },
       ],
       apps: [],
@@ -1171,6 +1172,9 @@ describe('Zero-Trust ACL Service Health, Tailmesh Routing/Zoning, Audit Posture 
     ports: ['7878/tcp'],
     networks: ['media_default'],
     mounts: [],
+    cpuPercent: null,
+    memoryUsedMb: null,
+    memoryLimitMb: null,
   };
 
   it('uses running Docker container fallback in auto mode when ACL blocks HTTP, and keeps down for stopped/unhealthy containers', async () => {
