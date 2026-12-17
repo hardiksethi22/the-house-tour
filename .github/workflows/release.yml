@@ -1,0 +1,45 @@
+name: Draft Release
+
+# On a version tag, verify the tag matches package.json and the CHANGELOG, then create
+# a *draft* GitHub release from the CHANGELOG section. A maintainer reviews and
+# publishes the draft manually. Images for the tag are built by docker.yml.
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+jobs:
+  draft:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check tag, package.json and CHANGELOG agree
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          pkg="$(node -p "require('./package.json').version")"
+          if [ "$version" != "$pkg" ]; then
+            echo "::error::Tag $TAG does not match package.json version $pkg"
+            exit 1
+          fi
+          node scripts/release-notes.mjs "$version" > release-notes.md
+          cat release-notes.md
+
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          prerelease=""
+          case "$TAG" in *-*) prerelease="--prerelease" ;; esac
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag $prerelease \
+            --title "$TAG" --notes-file release-notes.md
