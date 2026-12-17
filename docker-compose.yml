@@ -1,9 +1,19 @@
 services:
   the-house-tour:
-    image: ghcr.io/hardiksethi22/the-house-tour:latest
+    # Pin a release (e.g. THT_VERSION=1.2.0) for reproducible upgrades and rollbacks.
+    image: ghcr.io/hardiksethi22/the-house-tour:${THT_VERSION:-latest}
     build: .
     container_name: the-house-tour
     restart: unless-stopped
+    # The app runs as the unprivileged `node` user and only writes to /app/data,
+    # so the root filesystem can be read-only and no Linux capabilities are needed.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     # Host networking lets the dashboard reach Tailscale (100.x), LAN hosts, and 127.0.0.1:2375 directly
     network_mode: host
     environment:
@@ -59,7 +69,7 @@ services:
   # Enable with: docker compose --profile docker-proxy up -d
   # and set DOCKER_HOST=tcp://127.0.0.1:2375 (or dockerEndpoint: tcp://127.0.0.1:2375 in config.yaml).
   docker-socket-proxy:
-    image: lscr.io/linuxserver/socket-proxy:latest
+    image: lscr.io/linuxserver/socket-proxy:3.4.9
     container_name: the-house-tour-docker-proxy
     profiles: ["docker-proxy"]
     restart: unless-stopped

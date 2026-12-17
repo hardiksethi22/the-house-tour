@@ -12,3 +12,12 @@ data
 keys
 /src
 *.log
+coverage
+test-results
+playwright-report
+.env.*
+*.pem
+*.key
+id_rsa*
+id_ed25519*
+id_ecdsa*
