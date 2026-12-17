@@ -338,7 +338,7 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                         onBrowseFiles(srv.id);
                       }}
                       className="surface-chip inline-flex min-h-[32px] items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium ink-1 cursor-pointer whitespace-nowrap"
-                      title={`Browse files on ${srv.name}`}
+                      title={`Browse files on ${privacy.redactHostName(srv.id, srv.name)}`}
                     >
                       <FolderOpen className="w-3 h-3 ink-2 shrink-0" /> Files
                     </button>

@@ -380,7 +380,7 @@ const TailmeshEdgeRenderer: React.FC<EdgeProps<Edge<MeshEdgeData>>> = ({
               transform: `translate(-50%, -50%) translate(${labelX}px,${labelY}px)`,
               pointerEvents: 'all',
             }}
-            className={`whitespace-nowrap rounded-full px-2.5 py-0.5 font-mono text-[11px] font-medium shadow-sm cursor-pointer transition border ${
+            className={`inline-flex min-h-6 items-center whitespace-nowrap rounded-full px-2.5 py-0.5 font-mono text-[11px] font-medium shadow-sm cursor-pointer transition border ${
               isBlocked
                 ? 'pill-err'
                 : isDerp
