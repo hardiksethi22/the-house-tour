@@ -20,6 +20,7 @@ import {
 } from '../server/auth.js';
 import { loadHomelabConfig } from '../server/config.js';
 import { createAppRuntime } from '../server/index.js';
+import { AuthRateLimiter, DEFAULT_RATE_LIMIT_WINDOW_MS } from '../server/rateLimit.js';
 import {
   closeAllPooledSshClients,
   execSshCommand,
@@ -837,5 +838,119 @@ describe('Phase 1 Security Hardening — Finding 4: SSH Host Key Verification (k
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('Phase 1 Security Hardening — Finding 5: Per-IP Auth & Terminal PIN Rate Limiting', () => {
+  it('locks /api/auth/login after 5 failures per IP within 15 minutes (429) and ignores X-Forwarded-For spoofing', async () => {
+    const hash = hashPasswordScrypt('correct-password');
+    await startTestServer(
+      { ADMIN_PASSWORD_HASH: hash, DEMO_MODE: 'true' },
+      async (baseUrl) => {
+        for (let attempt = 1; attempt <= 5; attempt++) {
+          const res = await fetch(`${baseUrl}/api/auth/login`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Forwarded-For': `203.0.113.${attempt}`,
+            },
+            body: JSON.stringify({ password: 'wrong-password' }),
+          });
+          expect(res.status).toBe(401);
+        }
+
+        // 6th attempt even with correct password and spoofed X-Forwarded-For must be rate limited (429)
+        const lockedRes = await fetch(`${baseUrl}/api/auth/login`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Forwarded-For': '198.51.100.99',
+          },
+          body: JSON.stringify({ password: 'correct-password' }),
+        });
+        expect(lockedRes.status).toBe(429);
+        expect(Number(lockedRes.headers.get('retry-after'))).toBeGreaterThan(0);
+      },
+    );
+  });
+
+  it('shares PIN rate limiting across /api/pin/verify, /api/files/*, and /ws/ssh (5 failures -> 429 / close)', async () => {
+    await startTestServer(
+      { HOMELAB_TERMINAL_PIN: '9988', DEMO_MODE: 'true' },
+      async (baseUrl, wsBaseUrl) => {
+        // 2 failures on /api/pin/verify
+        for (let i = 0; i < 2; i++) {
+          const verifyRes = await fetch(`${baseUrl}/api/pin/verify`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ pin: '0000' }),
+          });
+          expect(verifyRes.status).toBe(200);
+          expect((await verifyRes.json()) as { valid: boolean }).toEqual({ valid: false });
+        }
+
+        // 2 failures on file routes (/api/files/list and /api/files/read)
+        const listFail = await fetch(`${baseUrl}/api/files/list?serverId=cloud-node`, {
+          headers: { 'X-Terminal-Pin': '0000' },
+        });
+        expect(listFail.status).toBe(401);
+
+        const readFail = await fetch(`${baseUrl}/api/files/read?serverId=cloud-node&path=/etc/hostname`, {
+          headers: { 'X-Terminal-Pin': '0000' },
+        });
+        expect(readFail.status).toBe(401);
+
+        // 5th failure on /ws/ssh closes with 1008
+        const wsFifthCode = await new Promise<number>((resolve, reject) => {
+          const ws = new WebSocket(`${wsBaseUrl}/ws/ssh?serverId=cloud-node&pin=0000`);
+          ws.on('close', (code) => resolve(code));
+          ws.on('unexpected-response', (_req, res) => resolve(res.statusCode ?? 0));
+          ws.on('error', reject);
+        });
+        expect(wsFifthCode).toBe(1008);
+
+        // 6th attempt must be rate-limited across ALL PIN surfaces (even with correct PIN!)
+        const lockedVerify = await fetch(`${baseUrl}/api/pin/verify`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pin: '9988' }),
+        });
+        expect(lockedVerify.status).toBe(429);
+
+        const lockedFile = await fetch(`${baseUrl}/api/files/list?serverId=cloud-node`, {
+          headers: { 'X-Terminal-Pin': '9988' },
+        });
+        expect(lockedFile.status).toBe(429);
+
+        const lockedWsStatus = await probeWsStatus(`${wsBaseUrl}/ws/ssh?serverId=cloud-node&pin=9988`, {});
+        expect(lockedWsStatus).toBe(429);
+      },
+    );
+  });
+
+  it('expires failures after 15 minutes and resets failure count on successful verification', () => {
+    let clock = 1_000_000;
+    const limiter = new AuthRateLimiter({ now: () => clock });
+    const ip = '100.85.121.99';
+
+    for (let i = 0; i < 4; i++) {
+      expect(limiter.recordFailure('pin', ip).limited).toBe(false);
+    }
+    expect(limiter.check('pin', ip).limited).toBe(false);
+    // 5th failure locks the bucket
+    const locked = limiter.recordFailure('pin', ip);
+    expect(locked.limited).toBe(true);
+    expect(locked.retryAfterSeconds).toBe(Math.ceil(DEFAULT_RATE_LIMIT_WINDOW_MS / 1000));
+
+    // After 15 minutes elapse, the limit expires
+    clock += DEFAULT_RATE_LIMIT_WINDOW_MS;
+    expect(limiter.check('pin', ip).limited).toBe(false);
+
+    // 3 failures followed by reset clears the counter
+    limiter.recordFailure('login', ip);
+    limiter.recordFailure('login', ip);
+    limiter.recordFailure('login', ip);
+    limiter.reset('login', ip);
+    expect(limiter.check('login', ip).remaining).toBe(5);
   });
 });

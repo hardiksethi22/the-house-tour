@@ -8,6 +8,11 @@ import type { TelemetryService } from './collectors.js';
 import { createDockerClient } from './collectors.js';
 import { buildDemoLogs, handleDemoShellCommand } from './demoData.js';
 import { DockerStreamDemuxer } from './dockerDemux.js';
+import {
+  type AuthRateLimiter,
+  getAuthRateLimiterForRuntime,
+  getClientRateLimitIp,
+} from './rateLimit.js';
 import { openSshExecStream, openSshShell } from './sshClient.js';
 
 export const CONTAINER_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/;
@@ -86,6 +91,7 @@ async function handleSshConnection(
   req: IncomingMessage,
   config: HomelabConfig,
   telemetry: TelemetryService,
+  rateLimiter: AuthRateLimiter,
 ): Promise<void> {
   if (isReadOnlyMode()) {
     sendJson(ws, { type: 'error', message: 'Interactive SSH disabled in READ_ONLY mode.' });
@@ -100,10 +106,21 @@ async function handleSshConnection(
   const cols = Math.min(300, Math.max(20, Number(url.searchParams.get('cols')) || 100));
   const rows = Math.min(120, Math.max(8, Number(url.searchParams.get('rows')) || 28));
 
-  if (!verifyTerminalPin(pin)) {
-    sendJson(ws, { type: 'error', message: 'Invalid terminal PIN.' });
-    ws.close(1008, 'Invalid PIN');
-    return;
+  if (process.env.HOMELAB_TERMINAL_PIN) {
+    const clientIp = getClientRateLimitIp(req);
+    const pinLimit = rateLimiter.check('pin', clientIp);
+    if (pinLimit.limited) {
+      sendJson(ws, { type: 'error', message: 'Too many failed PIN attempts. Try again later.' });
+      ws.close(1008, 'Rate limit exceeded');
+      return;
+    }
+    if (!verifyTerminalPin(pin)) {
+      rateLimiter.recordFailure('pin', clientIp);
+      sendJson(ws, { type: 'error', message: 'Invalid terminal PIN.' });
+      ws.close(1008, 'Invalid PIN');
+      return;
+    }
+    rateLimiter.reset('pin', clientIp);
   }
 
   const server = config.servers.find((s) => s.id === serverId);
@@ -306,6 +323,7 @@ export function attachWebSockets(
   telemetry: TelemetryService,
 ): void {
   const wss = new WebSocketServer({ noServer: true });
+  const rateLimiter = getAuthRateLimiterForRuntime(telemetry);
 
   server.on('upgrade', (req, socket, head) => {
     const pathname = new URL(req.url || '/', 'http://localhost').pathname;
@@ -329,9 +347,19 @@ export function attachWebSockets(
       socket.destroy();
       return;
     }
+    if (pathname === '/ws/ssh' && process.env.HOMELAB_TERMINAL_PIN) {
+      const pinLimit = rateLimiter.check('pin', getClientRateLimitIp(req));
+      if (pinLimit.limited) {
+        socket.write(
+          `HTTP/1.1 429 Too Many Requests\r\nRetry-After: ${pinLimit.retryAfterSeconds}\r\n\r\n`,
+        );
+        socket.destroy();
+        return;
+      }
+    }
     wss.handleUpgrade(req, socket, head, (ws) => {
       if (pathname === '/ws/ssh') {
-        void handleSshConnection(ws, req, config, telemetry);
+        void handleSshConnection(ws, req, config, telemetry, rateLimiter);
       } else {
         void handleLogsConnection(ws, req, config, telemetry);
       }

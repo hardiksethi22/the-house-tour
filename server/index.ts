@@ -32,6 +32,7 @@ import {
   validateUploadFilename,
 } from './files.js';
 import { clearWudCache } from './imageUpdates.js';
+import { getAuthRateLimiterForRuntime, getClientRateLimitIp } from './rateLimit.js';
 import { getConfiguredSecretKeys, getEnvSecretKeys, saveSecrets } from './secrets.js';
 import { execSshCommand, setSshClusterServers } from './sshClient.js';
 import { registerAuditRoutes } from './routes/audit.js';
@@ -48,6 +49,7 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
   const { config } = loaded;
   setSshClusterServers(config.servers);
   const telemetry = new TelemetryService(config);
+  const rateLimiter = getAuthRateLimiterForRuntime(telemetry);
   const app = express();
 
   app.use((req, res, next) => {
@@ -95,11 +97,23 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
       res.status(400).json({ error: 'Password authentication is not configured' });
       return;
     }
+    const clientIp = getClientRateLimitIp(req);
+    const loginLimit = rateLimiter.check('login', clientIp);
+    if (loginLimit.limited) {
+      res.setHeader('Retry-After', String(loginLimit.retryAfterSeconds));
+      res.status(429).json({
+        error: 'Too many failed login attempts. Try again later.',
+        retryAfterSeconds: loginLimit.retryAfterSeconds,
+      });
+      return;
+    }
     const { password } = req.body as { password?: string };
     if (!password || !verifyPasswordHash(password, storedHash)) {
+      rateLimiter.recordFailure('login', clientIp);
       res.status(401).json({ error: 'Invalid password' });
       return;
     }
+    rateLimiter.reset('login', clientIp);
     const token = createSessionToken('admin');
     const isSecure = req.secure || req.get('x-forwarded-proto') === 'https';
     res.setHeader(
@@ -202,9 +216,40 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
     });
   });
 
+  const checkPinAttempt = (
+    req: express.Request,
+    res: express.Response,
+    providedPin: string | undefined,
+    extraRateLimitPayload?: Record<string, unknown>,
+  ): { allowed: boolean; valid: boolean } => {
+    if (!process.env.HOMELAB_TERMINAL_PIN) {
+      return { allowed: true, valid: true };
+    }
+    const clientIp = getClientRateLimitIp(req);
+    const pinLimit = rateLimiter.check('pin', clientIp);
+    if (pinLimit.limited) {
+      res.setHeader('Retry-After', String(pinLimit.retryAfterSeconds));
+      res.status(429).json({
+        ...extraRateLimitPayload,
+        error: 'Too many failed PIN attempts. Try again later.',
+        retryAfterSeconds: pinLimit.retryAfterSeconds,
+      });
+      return { allowed: false, valid: false };
+    }
+    const valid = verifyTerminalPin(providedPin);
+    if (valid) {
+      rateLimiter.reset('pin', clientIp);
+    } else {
+      rateLimiter.recordFailure('pin', clientIp);
+    }
+    return { allowed: true, valid };
+  };
+
   app.post('/api/pin/verify', (req, res) => {
     const { pin } = req.body as { pin?: string };
-    res.json({ valid: verifyTerminalPin(pin) });
+    const result = checkPinAttempt(req, res, pin, { valid: false });
+    if (!result.allowed) return;
+    res.json({ valid: result.valid });
   });
 
   app.post('/api/secrets', async (req, res) => {
@@ -369,7 +414,9 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
 
   const requireFilePin = (req: express.Request, res: express.Response): boolean => {
     const pin = req.get('x-terminal-pin') ?? (typeof req.query.pin === 'string' ? req.query.pin : undefined);
-    if (!verifyTerminalPin(pin)) {
+    const result = checkPinAttempt(req, res, pin);
+    if (!result.allowed) return false;
+    if (!result.valid) {
       res.status(401).json({ error: 'Terminal PIN required' });
       return false;
     }
