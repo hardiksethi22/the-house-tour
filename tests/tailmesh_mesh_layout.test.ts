@@ -76,6 +76,14 @@ function expectChipsClear(layout: MeshLayout) {
       expect(overlaps(box, hb), `chip ${id} covers header ${h.id}`).toBe(false);
     }
   }
+  // Vertical links between stacked cards run through the row gaps where channel chips sit.
+  for (const { id, box } of chips) {
+    for (const e of layout.edges) {
+      if (e.route !== 'stack' || e.id === id) continue;
+      const hit = samplePath(e.segments, 24).find((p) => inside(p, box));
+      expect(hit, `chip ${id} covers the stacked link ${e.id}`).toBeUndefined();
+    }
+  }
   for (let i = 0; i < chips.length; i++) {
     for (let j = i + 1; j < chips.length; j++) {
       expect(overlaps(chips[i].box, chips[j].box), `chips ${chips[i].id} and ${chips[j].id} overlap`).toBe(false);
