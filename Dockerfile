@@ -15,6 +15,7 @@ RUN npm run build
 FROM node:22-alpine AS runner
 WORKDIR /app
 ENV NODE_ENV=production
+ENV HOST=127.0.0.1
 ENV PORT=3000
 
 # GNU coreutils provides full `df -kP -T -x ...` support for Linux host/NFS volume probes

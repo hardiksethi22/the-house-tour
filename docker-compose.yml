@@ -7,6 +7,7 @@ services:
     # Host networking lets the dashboard reach Tailscale (100.x), LAN hosts, and 127.0.0.1:2375 directly
     network_mode: host
     environment:
+      - HOST=${HOST:-127.0.0.1}
       - PORT=${PORT:-3000}
       - CONFIG_PATH=${CONFIG_PATH:-/app/config/config.yaml}
       - HOMELAB_SECRETS=${HOMELAB_SECRETS:-/app/data/secrets.json}
@@ -14,11 +15,17 @@ services:
       - DEMO_MODE=${DEMO_MODE:-false}
       - READ_ONLY=${READ_ONLY:-false}
       - TRUST_PROXY_AUTH=${TRUST_PROXY_AUTH:-false}
+      - TRUSTED_PROXY_IPS=${TRUSTED_PROXY_IPS:-127.0.0.1,::1}
       - ADMIN_PASSWORD_HASH=${ADMIN_PASSWORD_HASH:-}
+      - ALLOW_INSECURE_NO_AUTH=${ALLOW_INSECURE_NO_AUTH:-false}
       - SESSION_SECRET=${SESSION_SECRET:-}
       - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:-}
+      - ALLOWED_HOSTS=${ALLOWED_HOSTS:-}
+      - SSH_STRICT_HOST_KEY=${SSH_STRICT_HOST_KEY:-true}
+      - HOMELAB_KNOWN_HOSTS=${HOMELAB_KNOWN_HOSTS:-}
       - SSH_IDLE_TIMEOUT_MS=${SSH_IDLE_TIMEOUT_MS:-900000}
       - HOMELAB_TERMINAL_PIN=${HOMELAB_TERMINAL_PIN:-}
+      - ALLOW_SENSITIVE_FILE_READ=${ALLOW_SENSITIVE_FILE_READ:-false}
       - DOCKER_HOST=${DOCKER_HOST:-}
       - IMMICH_API_KEY=${IMMICH_API_KEY:-}
       - JELLYFIN_API_KEY=${JELLYFIN_API_KEY:-}
@@ -43,7 +50,7 @@ services:
       # Host proc & rootfs (read-only) for local host telemetry & disk health
       - /proc:/host/proc:ro
       - /:/hostfs:ro
-      # Mount your ~/.ssh folder read-only so sshClient picks up keys & config automatically
+      # Mount your ~/.ssh folder read-only so sshClient picks up keys, config, and known_hosts automatically
       - ${HOMELAB_SSH_DIR:-${HOME}/.ssh}:/app/keys:ro
       # Prefer docker-socket-proxy below instead of mounting raw /var/run/docker.sock into the non-root container:
       # - /var/run/docker.sock:/var/run/docker.sock:ro
