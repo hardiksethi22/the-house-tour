@@ -174,11 +174,18 @@
   }
 }
 
-@layer components {
-  .ink-1 { color: var(--ink-1); }
-  .ink-2 { color: var(--ink-2); }
-  .ink-3 { color: var(--ink-3); }
+/* Text inks as utilities (not component classes) so variants such as hover:ink-1 compile. */
+@utility ink-1 {
+  color: var(--ink-1);
+}
+@utility ink-2 {
+  color: var(--ink-2);
+}
+@utility ink-3 {
+  color: var(--ink-3);
+}
 
+@layer components {
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }
@@ -686,21 +693,32 @@ input[type="range"].glass-slider::-webkit-slider-thumb:hover {
   box-shadow: 0 1px 4px rgba(15, 23, 42, 0.24);
 }
 
-/* White-mode adaptive contrast for dark-first utility surfaces & semantic inks */
-[data-theme="white"] [class*="border-white"] {
+/* White-mode adaptive contrast for dark-first utility surfaces & semantic inks.
+   Base remaps match only unprefixed classes (start of attribute or after a space), so
+   state variants such as hover:bg-white/5 stay state-only instead of painting permanently. */
+[data-theme="white"] :is([class^="border-white"], [class*=" border-white"]) {
   border-color: rgba(15, 23, 42, 0.09);
 }
 
-[data-theme="white"] [class*="divide-white"] > :not(:last-child) {
+[data-theme="white"] :is([class^="divide-white"], [class*=" divide-white"]) > :not(:last-child) {
   border-color: rgba(15, 23, 42, 0.08);
 }
 
-[data-theme="white"] [class*="bg-white/"] {
+[data-theme="white"] :is([class^="bg-white/"], [class*=" bg-white/"]) {
   background-color: rgba(15, 23, 42, 0.045);
 }
 
 [data-theme="white"] [class*="hover:bg-white"]:hover {
   background-color: rgba(15, 23, 42, 0.08);
+}
+
+[data-theme="white"] [class*="active:bg-white"]:active {
+  background-color: rgba(15, 23, 42, 0.11);
+}
+
+[data-theme="white"] :is([class*="hover:border-white"]:hover, [class*="focus:border-white"]:focus),
+[data-theme="white"] .group:hover [class*="group-hover:border-white"] {
+  border-color: rgba(15, 23, 42, 0.2);
 }
 
 [data-theme="white"] .react-flow__edge-path {
