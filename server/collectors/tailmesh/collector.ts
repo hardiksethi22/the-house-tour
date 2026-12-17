@@ -34,7 +34,7 @@ import {
 } from './pingState.js';
 import {
   evaluateTailscalePolicy,
-  ipv4InCidr,
+  ipInCidr,
   type ParsedTailscalePolicy,
   parseTailscalePolicyHujson,
 } from './policyParser.js';
@@ -589,7 +589,7 @@ export async function collectTailmeshSnapshot(
     const targetPeer = peers.find(
       (p) => p.tailscaleIp === iso.targetHost || p.tailscaleIps?.includes(iso.targetHost),
     );
-    const targetSubnet = subnetZones.find((sz) => ipv4InCidr(iso.targetHost, sz.cidr));
+    const targetSubnet = subnetZones.find((sz) => ipInCidr(iso.targetHost, sz.cidr));
     const targetId = targetPeer?.id || targetSubnet?.id;
     if (!fromPeer || !targetId) continue;
 

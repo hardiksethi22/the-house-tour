@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { toSafeHref } from '../../../shared/url';
 import {
   Compass,
   ExternalLink,
@@ -26,6 +27,11 @@ import type { NavPage } from '../App';
 import { usePrivacy } from '../utils/privacy';
 import type { CanonicalBackdropTheme } from './CozyBackdrop';
 import { THEME_OPTIONS } from './SettingsModal';
+
+function openExternal(rawUrl: string | undefined): void {
+  const href = toSafeHref(rawUrl);
+  if (href) window.open(href, '_blank', 'noopener,noreferrer');
+}
 
 interface CommandPaletteProps {
   open: boolean;
@@ -237,7 +243,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           subtitle: `${privacy.redactUrl(consoleUrl)} · Host web UI`,
           onRun: () => {
             if (!privacy.enabled) {
-              window.open(consoleUrl, '_blank', 'noopener,noreferrer');
+              openExternal(consoleUrl);
             }
             onClose();
           },
@@ -284,7 +290,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         subtitle: privacy.redactUrl(url),
         onRun: () => {
           if (!privacy.enabled) {
-            window.open(url, '_blank', 'noopener,noreferrer');
+            openExternal(url);
           }
           onClose();
         },
@@ -299,7 +305,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         subtitle: `${privacy.redactUrl(a.url)} · ${privacy.redactHostName(a.serverId, a.serverId)}`,
         onRun: () => {
           if (!privacy.enabled) {
-            window.open(a.url, '_blank', 'noopener,noreferrer');
+            openExternal(a.url);
           }
           onClose();
         },

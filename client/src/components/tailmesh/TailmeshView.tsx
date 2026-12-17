@@ -1060,6 +1060,7 @@ export const TailmeshView: React.FC<TailmeshViewProps> = ({
             <div className="flex flex-wrap gap-1.5">
               <span className="surface-chip rounded-full px-2.5 py-0.5 font-mono text-[11px] uppercase ink-1">
                 Access: {selection.cell.cell.access}
+                {selection.cell.cell.conditional ? ' (conditional)' : ''}
               </span>
               {selection.cell.cell.ports.map((p) => (
                 <span key={p} className="badge-sky rounded-full border px-2.5 py-0.5 font-mono text-[11px]">
@@ -1077,10 +1078,27 @@ export const TailmeshView: React.FC<TailmeshViewProps> = ({
                   <div key={r.index} className="surface-chip rounded-xl p-3 font-mono text-xs ink-1 space-y-1">
                     <div className="text-[11px] uppercase ink-3">{r.ruleType} · accept</div>
                     <div className="break-words">
-                      {r.src.join(', ')} → {privacy.redactText(r.dst.join(', '))}
+                      {privacy.redactText(r.src.join(', '))} → {privacy.redactText(r.dst.join(', '))}
                     </div>
+                    {r.srcPosture && r.srcPosture.length > 0 && (
+                      <div className="text-[11px] ink-3">srcPosture: {r.srcPosture.join(', ')}</div>
+                    )}
                   </div>
                 ))}
+                {selection.cell.cell.conditions && selection.cell.cell.conditions.length > 0 && (
+                  <div className="pill-warn rounded-xl border p-3 text-xs space-y-1">
+                    <div className="font-semibold">
+                      {selection.cell.cell.conditional
+                        ? 'Access depends on conditions the policy file cannot confirm'
+                        : 'Some matching rules depend on runtime conditions'}
+                    </div>
+                    <ul className="list-disc pl-4 space-y-0.5">
+                      {selection.cell.cell.conditions.map((c) => (
+                        <li key={c}>{c}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               </section>
             ) : (
               <div className="surface-chip rounded-xl p-3 text-xs ink-3">

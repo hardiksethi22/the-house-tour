@@ -10,7 +10,15 @@ import type {
   ServerConfig,
   ServerDockerConfig,
 } from '../shared/types.js';
+import { hasScriptCapableScheme } from '../shared/url.js';
 import { FindingIdSchema, IpAddressSchema, NodeIdSchema, PortSchema, TargetHostSchema } from './validation.js';
+
+const LINK_SCHEME_MESSAGE = 'must be an http(s) URL; javascript:, data:, file: and blob: links are not allowed';
+/** A URL that is rendered as a link or probed. Script-capable schemes are rejected. */
+const LinkUrlSchema = z.string().refine((v) => !hasScriptCapableScheme(v), { message: LINK_SCHEME_MESSAGE });
+const AbsoluteLinkUrlSchema = z.string().url().refine((v) => !hasScriptCapableScheme(v), {
+  message: LINK_SCHEME_MESSAGE,
+});
 
 const ACCENT_ENUM = z.enum(['sky', 'peach', 'mint', 'lavender', 'rose', 'amber']);
 const MASCOT_ENUM = z.enum(['cloud-chan', 'home-kun', 'pocket-bot']);
@@ -100,13 +108,13 @@ const ServerOrNodeSchema = z
     metricsMode: METRICS_MODE_ENUM.optional(),
     externalLinks: z
       .object({
-        dozzleUrl: z.string().url().optional(),
-        beszelUrl: z.string().url().optional(),
-        portainerUrl: z.string().url().optional(),
-        consoleUrl: z.string().url().optional(),
+        dozzleUrl: AbsoluteLinkUrlSchema.optional(),
+        beszelUrl: AbsoluteLinkUrlSchema.optional(),
+        portainerUrl: AbsoluteLinkUrlSchema.optional(),
+        consoleUrl: AbsoluteLinkUrlSchema.optional(),
         consoleLabel: z.string().min(1).optional(),
         consoleIcon: z.string().min(1).optional(),
-        casaosUrl: z.string().url().optional(),
+        casaosUrl: AbsoluteLinkUrlSchema.optional(),
       })
       .optional(),
   })
@@ -142,15 +150,15 @@ const AppOrServiceSchema = z
     serverId: z.string().min(1).optional(),
     nodeId: z.string().min(1).optional(),
     containerName: z.string().optional(),
-    url: z.string().min(1),
-    altUrl: z.string().optional(),
-    lanUrl: z.string().optional(),
-    healthUrl: z.string().optional(),
-    healthcheck: z.string().optional(),
+    url: LinkUrlSchema.pipe(z.string().min(1)),
+    altUrl: LinkUrlSchema.optional(),
+    lanUrl: LinkUrlSchema.optional(),
+    healthUrl: LinkUrlSchema.optional(),
+    healthcheck: LinkUrlSchema.optional(),
     healthCheckStrategy: z.enum(['auto', 'http', 'docker', 'ssh-http']).optional(),
     icon: z.string().optional(),
     accent: ACCENT_ENUM.optional(),
-    dozzleUrl: z.string().optional(),
+    dozzleUrl: LinkUrlSchema.optional(),
     featured: z.boolean().optional(),
     widgetType: InsightTypeEnum.optional(),
     insightConfig: z
@@ -178,7 +186,7 @@ const FlowNodeSchema = z.object({
   appId: z.string().optional(),
   containerName: z.string().optional(),
   boundContainerId: z.string().optional(),
-  url: z.string().optional(),
+  url: LinkUrlSchema.optional(),
   icon: z.string().default('box'),
   accent: ACCENT_ENUM.optional(),
   x: z.coerce.number(),
@@ -276,14 +284,14 @@ const RawConfigSchema = z
     app: AppOrBrandSchema,
     integrations: z
       .object({
-        dozzleUrl: z.string().optional(),
-        beszelUrl: z.string().optional(),
-        uptimeKumaUrl: z.string().optional(),
-        portainerUrl: z.string().optional(),
-        wudUrl: z.string().optional(),
-        ntfyUrl: z.string().optional(),
-        adguardUrl: z.string().optional(),
-        syncthingUrl: z.string().optional(),
+        dozzleUrl: LinkUrlSchema.optional(),
+        beszelUrl: LinkUrlSchema.optional(),
+        uptimeKumaUrl: LinkUrlSchema.optional(),
+        portainerUrl: LinkUrlSchema.optional(),
+        wudUrl: LinkUrlSchema.optional(),
+        ntfyUrl: LinkUrlSchema.optional(),
+        adguardUrl: LinkUrlSchema.optional(),
+        syncthingUrl: LinkUrlSchema.optional(),
       })
       .optional(),
     servers: z.array(ServerOrNodeSchema).optional(),

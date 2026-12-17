@@ -30,6 +30,9 @@ const DEMO_POLICY_HUJSON = `{
       "node:os == 'macos'",
       "node:tsReleaseTrack == 'stable'",
     ],
+    "posture:stableClient": [
+      "node:tsReleaseTrack == 'stable'",
+    ],
   },
   "acls": [
     {
@@ -56,6 +59,13 @@ const DEMO_POLICY_HUJSON = `{
       "app": {
         "tailscale.com/cap/drive": [{ "shares": ["media-ro"], "access": "ro" }],
       },
+    },
+    {
+      // Syncthing from the edge device only while it runs a stable client.
+      "src": ["tag:edge"],
+      "dst": ["tag:homeserver"],
+      "ip": ["tcp:22000"],
+      "srcPosture": ["posture:stableClient"],
     },
   ],
   "ssh": [

@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type { SanitizedHomelabConfig } from '../../../shared/types';
+import { toSafeHref } from '../../../shared/url';
 
 export const PRIVACY_STORAGE_KEY = 'homelab_privacy_mode';
 
@@ -82,13 +83,20 @@ const DEFAULT_VALUE: PrivacyContextValue = {
   redactObject: <T,>(v: T) => v,
   redactBrandName: (n) => n || '',
   redactBrandSubtitle: (s) => s || '',
-  safeHref: (u) => u || '#',
-  linkProps: (u, onExtraClick) => ({
-    href: u || '#',
-    target: '_blank',
-    rel: 'noreferrer',
-    onClick: onExtraClick,
-  }),
+  safeHref: (u) => toSafeHref(u) ?? '#',
+  linkProps: (u, onExtraClick) => {
+    const href = toSafeHref(u);
+    if (!href) {
+      return {
+        href: '#',
+        onClick: (e) => {
+          e.preventDefault();
+          onExtraClick?.(e);
+        },
+      };
+    }
+    return { href, target: '_blank', rel: 'noopener noreferrer', onClick: onExtraClick };
+  },
 };
 
 const PrivacyContext = createContext<PrivacyContextValue>(DEFAULT_VALUE);

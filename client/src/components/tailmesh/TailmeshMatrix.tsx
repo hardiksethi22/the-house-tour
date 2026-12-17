@@ -41,6 +41,7 @@ export const TailmeshMatrix: React.FC<TailmeshMatrixProps> = ({
           <span className="badge-sky rounded-full border px-2 py-0.5 text-[10px]">Scoped Ports</span>
           <span className="pill-err rounded-full border px-2 py-0.5 text-[10px]">Blocked</span>
           <span className="surface-chip rounded-full px-2 py-0.5 text-[10px]">Unverified</span>
+          <span className="surface-chip rounded-full px-2 py-0.5 text-[10px]">? Conditional (posture / inferred role)</span>
         </div>
       </div>
 
@@ -109,10 +110,24 @@ export const TailmeshMatrix: React.FC<TailmeshMatrixProps> = ({
                             ? 'pill-err'
                             : 'surface-chip ink-3';
 
+                    const accessText =
+                      cell.access === 'full'
+                        ? 'full access'
+                        : cell.access === 'scoped'
+                          ? `${cell.ports.length} port${cell.ports.length === 1 ? '' : 's'} allowed`
+                          : cell.access === 'denied'
+                            ? 'blocked by default deny'
+                            : 'unverified, no policy loaded';
+                    const isoText = isoFail ? ', isolation check failed' : isoPass ? ', isolation probe verified' : '';
+                    const srcLabel = privacy.redactHostName(srcPeer.nodeId || srcPeer.id, srcPeer.hostName);
+                    const dstLabel = privacy.redactHostName(dstPeer.nodeId || dstPeer.id, dstPeer.hostName);
+
                     return (
                       <td key={key} className="p-2">
                         <button
                           type="button"
+                          aria-pressed={selected}
+                          aria-label={`${srcLabel} to ${dstLabel}: ${accessText}${cell.conditional ? ', conditional' : ''}${isoText}`}
                           onClick={() => onSelectCell(cell, srcPeer, dstPeer)}
                           className={`w-full rounded-xl border px-2.5 py-1.5 text-left transition cursor-pointer ${cellStyle} ${
                             selected ? 'ring-1 ring-white/60' : 'hover:brightness-110'
@@ -141,14 +156,19 @@ export const TailmeshMatrix: React.FC<TailmeshMatrixProps> = ({
                                   Unverified
                                 </>
                               )}
+                              {cell.conditional && (
+                                <span title={cell.conditions?.join('\n')} aria-hidden="true">
+                                  ?
+                                </span>
+                              )}
                             </span>
 
                             {isoFail ? (
-                              <span title="Isolation check failed" className="shrink-0">
+                              <span title="Isolation check failed" aria-hidden="true" className="shrink-0">
                                 <ShieldAlert className="w-3 h-3 text-rose-300" />
                               </span>
                             ) : isoPass ? (
-                              <span title="Isolation probe verified" className="shrink-0">
+                              <span title="Isolation probe verified" aria-hidden="true" className="shrink-0">
                                 <ShieldCheck className="w-3 h-3 text-emerald-300" />
                               </span>
                             ) : null}

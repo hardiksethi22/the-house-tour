@@ -370,6 +370,11 @@ const TailmeshEdgeRenderer: React.FC<EdgeProps<Edge<MeshEdgeData>>> = ({
           <button
             type="button"
             onClick={() => data?.onSelect?.(meshEdge)}
+            title={
+              meshEdge.conditional
+                ? 'Allowed only when runtime conditions are met (for example a device posture check)'
+                : undefined
+            }
             style={{
               position: 'absolute',
               transform: `translate(-50%, -50%) translate(${labelX}px,${labelY}px)`,
@@ -388,6 +393,7 @@ const TailmeshEdgeRenderer: React.FC<EdgeProps<Edge<MeshEdgeData>>> = ({
               <Shield className="inline w-2.5 h-2.5 mr-1 -mt-0.5 text-emerald-300" />
             )}
             {privacy.redactText(meshEdge.label)}
+            {meshEdge.conditional && <span className="ml-1 opacity-80">· conditional</span>}
           </button>
         </EdgeLabelRenderer>
       )}
