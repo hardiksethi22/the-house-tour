@@ -149,7 +149,7 @@ DEMO_MODE=true npm run dev     # http://localhost:5173
 | Tailscale | `tailscale status --json` on the dashboard host or on a chosen node over SSH. ACL policy from a local HuJSON file or the Tailscale API (`acls` and `grants`). |
 | App insights | Immich, Jellyfin, qBittorrent, Radarr, Sonarr, Prowlarr, Seerr, Uptime Kuma, WUD, Beszel, Nextcloud, Vaultwarden, n8n, Syncthing, AdGuard Home and Dozzle. Any other HTTP service gets basic health checks. |
 | Deployment | Container images for `linux/amd64` and `linux/arm64` on GHCR. Compose uses host networking, which requires Docker on Linux. |
-| Browsers | Built for current evergreen browsers on desktop and mobile. Automated tests run only in Chromium (desktop and Pixel 7 viewports); Firefox and Safari are not tested automatically. |
+| Browsers | Built for current evergreen browsers on desktop and mobile. End-to-end journeys and axe scans run in Chromium (desktop and Pixel 7 viewports), Firefox and WebKit (Safari engine) on every CI run; real-device Safari on iOS is not tested automatically. |
 
 ## Configuration
 

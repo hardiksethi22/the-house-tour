@@ -61,11 +61,13 @@ npm run build           # client + precompression + server
 ```
 
 End-to-end journeys and accessibility checks (Playwright + axe) run against the production build
-in demo mode on port 3920 (`E2E_PORT` changes it):
+in demo mode on port 3920 (`E2E_PORT` changes it). They run in four Playwright projects:
+`desktop` and `mobile` (Chromium), `firefox` and `webkit`.
 
 ```bash
-npx playwright install chromium   # once
+npx playwright install chromium firefox webkit   # once
 npm run build && npm run test:e2e
+npm run test:e2e -- --project=desktop             # a faster single-engine loop
 ```
 
 Container, supply-chain and workflow checks (need Docker):

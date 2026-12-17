@@ -36,7 +36,7 @@ import type {
 } from '../../../../shared/types';
 import { usePrivacy } from '../../utils/privacy';
 import { canvasAspectRatio } from './graphLayout';
-import { CARD_H, CARD_W, layoutMesh, type MeshEdgeLabel } from './meshLayout';
+import { CARD_H, CARD_W, HEADER_H, layoutMesh, type MeshEdgeLabel } from './meshLayout';
 
 interface PeerNodeData extends Record<string, unknown> {
   peer: TailmeshPeer;
@@ -78,8 +78,8 @@ function isKeyExpiringSoon(keyExpiry?: string): boolean {
 
 const ZoneHeaderNode: React.FC<NodeProps<Node<ZoneHeaderData>>> = ({ data }) => (
   <div
-    style={{ width: CARD_W }}
-    className="pointer-events-none flex h-6 items-center justify-between gap-3 border-b border-white/[0.08] px-1 pb-1"
+    style={{ width: CARD_W, height: HEADER_H }}
+    className="pointer-events-none flex items-center justify-between gap-3 border-b border-white/[0.08] px-1 pb-1"
   >
     <span className={`truncate text-[11px] font-semibold uppercase tracking-wide ${data.toneClass}`}>
       {data.title}
@@ -329,6 +329,10 @@ const TailmeshEdgeRenderer: React.FC<EdgeProps<Edge<MeshEdgeData>>> = ({ id, dat
 // fitView (which only measures nodes) keeps curved edges inside the canvas.
 const SpacerNode: React.FC = () => <div aria-hidden="true" className="h-px w-px pointer-events-none" />;
 
+const CARD_SIZE = { width: CARD_W, height: CARD_H };
+const HEADER_SIZE = { width: CARD_W, height: HEADER_H };
+const SPACER_SIZE = { width: 1, height: 1 };
+
 const nodeTypes = {
   tailmeshSpacer: SpacerNode,
   tailmeshZoneHeader: ZoneHeaderNode,
@@ -501,6 +505,11 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
   const { bounds } = layout;
   const originId = snapshot.self?.id ?? peers.find((p) => p.connectionType === 'self')?.id;
 
+  // Every node has a fixed design size, passed as `measured`. React Flow keeps a node's
+  // handle bounds across re-renders only when the incoming node already carries
+  // `measured`; without it, a refreshed node array that lands between the
+  // ResizeObserver callback and React's commit leaves every node hidden with no edges,
+  // which happened on roughly 1 in 10 cold loads in Firefox.
   const nodes = useMemo(() => {
     const rfNodes: Array<
       Node<PeerNodeData> | Node<SubnetNodeData> | Node<ZoneHeaderData> | Node<Record<string, unknown>>
@@ -510,6 +519,7 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
         id: h.id,
         type: 'tailmeshZoneHeader',
         position: { x: h.x, y: h.y },
+        measured: HEADER_SIZE,
         draggable: false,
         selectable: false,
         focusable: false,
@@ -523,6 +533,7 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
           id: c.id,
           type: 'tailmeshPeer',
           position: { x: c.x, y: c.y },
+          measured: CARD_SIZE,
           // The card itself is the keyboard target; skip React Flow's wrapper tab stop.
           focusable: false,
           data: {
@@ -538,6 +549,7 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
           id: c.id,
           type: 'tailmeshSubnet',
           position: { x: c.x, y: c.y },
+          measured: CARD_SIZE,
           data: { zone: c.subnet, dimmed },
         });
       }
@@ -553,6 +565,7 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
           id,
           type: 'tailmeshSpacer',
           position: { x, y },
+          measured: SPACER_SIZE,
           draggable: false,
           selectable: false,
           focusable: false,
