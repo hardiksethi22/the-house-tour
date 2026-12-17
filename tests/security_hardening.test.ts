@@ -1,7 +1,13 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
 import http, { type IncomingMessage } from 'node:http';
+import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { Server as SshServer, utils as sshUtils } from 'ssh2';
 import { WebSocket } from 'ws';
+import type { ServerConfig } from '../shared/types.js';
 import {
   evaluateRequestAuth,
   extractProxyUser,
@@ -14,6 +20,12 @@ import {
 } from '../server/auth.js';
 import { loadHomelabConfig } from '../server/config.js';
 import { createAppRuntime } from '../server/index.js';
+import {
+  closeAllPooledSshClients,
+  execSshCommand,
+  setSshClusterServers,
+  verifySshHostKey,
+} from '../server/sshClient.js';
 import { attachWebSockets } from '../server/wsHandlers.js';
 
 function withEnv<T>(overrides: Record<string, string | undefined>, fn: () => Promise<T> | T): Promise<T> {
@@ -466,5 +478,364 @@ describe('Phase 1 Security Hardening — Finding 3: Origin, Host & DNS Rebinding
         expect(viteWs).toBe(200);
       },
     );
+  });
+});
+
+function formatKnownHostEntryPublicPart(privateKeyPem: string): {
+  keyType: string;
+  base64Key: string;
+  fingerprint: string;
+} {
+  const parsed = sshUtils.parseKey(privateKeyPem);
+  if (parsed instanceof Error) {
+    throw parsed;
+  }
+  const pubBuf = parsed.getPublicSSH();
+  const typeLen = pubBuf.readUInt32BE(0);
+  const keyType = pubBuf.subarray(4, 4 + typeLen).toString('utf8');
+  const fingerprint = `SHA256:${crypto.createHash('sha256').update(pubBuf).digest('base64').replace(/=+$/, '')}`;
+  return {
+    keyType,
+    base64Key: pubBuf.toString('base64'),
+    fingerprint,
+  };
+}
+
+function makeHashedKnownHostPattern(plainHostPattern: string): string {
+  const salt = crypto.randomBytes(20);
+  const hmac = crypto.createHmac('sha1', salt).update(plainHostPattern, 'utf8').digest();
+  return `|1|${salt.toString('base64')}|${hmac.toString('base64')}`;
+}
+
+async function startMockSshServer(
+  hostPrivateKeyPem: string,
+  options?: { forwardOverrides?: Record<string, { host: string; port: number }> },
+): Promise<{ host: string; port: number; close: () => Promise<void> }> {
+  const activeSockets = new Set<net.Socket>();
+  const sshServer = new SshServer({ hostKeys: [hostPrivateKeyPem] }, (client) => {
+    client.on('error', () => {
+      // Ignore client-side handshake/disconnect errors in mock SSH server
+    });
+    client.on('authentication', (ctx) => {
+      ctx.accept();
+    });
+    client.on('ready', () => {
+      client.on('session', (accept) => {
+        const session = accept();
+        session.on('exec', (acceptExec) => {
+          const stream = acceptExec();
+          stream.write('ok-ssh\n');
+          stream.exit(0);
+          stream.end();
+        });
+      });
+      client.on('tcpip', (accept, reject, info) => {
+        const mapped = options?.forwardOverrides?.[info.destIP] ?? {
+          host: info.destIP,
+          port: info.destPort,
+        };
+        const upstream = net.connect(mapped.port, mapped.host, () => {
+          activeSockets.add(upstream);
+          const channel = accept();
+          channel.pipe(upstream);
+          upstream.pipe(channel);
+          upstream.on('close', () => {
+            activeSockets.delete(upstream);
+            try {
+              channel.close();
+            } catch {
+              // ignore
+            }
+          });
+          channel.on('close', () => {
+            upstream.destroy();
+          });
+        });
+        upstream.on('error', () => {
+          try {
+            reject();
+          } catch {
+            // ignore
+          }
+        });
+      });
+    });
+  });
+
+  await new Promise<void>((resolve) => sshServer.listen(0, '127.0.0.1', () => resolve()));
+  const addr = sshServer.address();
+  if (!addr || typeof addr === 'string') throw new Error('Expected TCP address for mock SSH server');
+
+  return {
+    host: '127.0.0.1',
+    port: addr.port,
+    close: async () => {
+      for (const s of activeSockets) {
+        s.destroy();
+      }
+      await new Promise<void>((resolve) => sshServer.close(() => resolve()));
+    },
+  };
+}
+
+let sshTestCounter = 0;
+function makeSshServerConfig(
+  overrides: Partial<ServerConfig['ssh']> & { id?: string; jumpHost?: string },
+): ServerConfig {
+  const id = overrides.id ?? `ssh-test-${++sshTestCounter}`;
+  return {
+    id,
+    name: id,
+    hostname: id,
+    tailscaleIp: overrides.host || '127.0.0.1',
+    metricsMode: 'ssh-linux',
+    ssh: {
+      enabled: true,
+      host: overrides.host || '127.0.0.1',
+      port: overrides.port ?? 22,
+      username: overrides.username || 'ops',
+      privateKeyPath: overrides.privateKeyPath,
+      jumpHost: overrides.jumpHost,
+    },
+  };
+}
+
+describe('Phase 1 Security Hardening — Finding 4: SSH Host Key Verification (known_hosts)', () => {
+  it('rejects unknown and mismatched SSH host keys with SHA256 fingerprint and remediation instructions', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'homelab-known-hosts-'));
+    const clientKeys = sshUtils.generateKeyPairSync('ed25519');
+    const hostKeysA = sshUtils.generateKeyPairSync('ed25519');
+    const hostKeysB = sshUtils.generateKeyPairSync('ed25519');
+    const clientKeyPath = path.join(tmpDir, 'id_ed25519');
+    const knownHostsPath = path.join(tmpDir, 'known_hosts');
+    fs.writeFileSync(clientKeyPath, clientKeys.private, { mode: 0o600 });
+    fs.writeFileSync(knownHostsPath, '');
+
+    const pubA = formatKnownHostEntryPublicPart(hostKeysA.private);
+    const pubB = formatKnownHostEntryPublicPart(hostKeysB.private);
+    const srv = await startMockSshServer(hostKeysA.private);
+
+    try {
+      await withEnv(
+        {
+          HOMELAB_KNOWN_HOSTS: knownHostsPath,
+          HOMELAB_SSH_KEY: undefined,
+          SSH_STRICT_HOST_KEY: undefined,
+        },
+        async () => {
+          // 1. Unknown key must fail and display SHA256 fingerprint + instructions
+          const unknownCfg = makeSshServerConfig({
+            host: srv.host,
+            port: srv.port,
+            privateKeyPath: clientKeyPath,
+          });
+          let unknownErrMsg = '';
+          try {
+            await execSshCommand(unknownCfg, 'echo hi');
+          } catch (err) {
+            unknownErrMsg = err instanceof Error ? err.message : String(err);
+          }
+          expect(unknownErrMsg).toContain(pubA.fingerprint);
+          expect(unknownErrMsg.toLowerCase()).toMatch(/known_hosts|ssh-keyscan/);
+
+          // 2. Changed/mismatched key (known_hosts has keyB for [host]:port, server presents keyA) must fail loudly
+          fs.writeFileSync(knownHostsPath, `[127.0.0.1]:${srv.port} ${pubB.keyType} ${pubB.base64Key}\n`);
+          closeAllPooledSshClients();
+          const changedCfg = makeSshServerConfig({
+            host: srv.host,
+            port: srv.port,
+            privateKeyPath: clientKeyPath,
+          });
+          let changedErrMsg = '';
+          try {
+            await execSshCommand(changedCfg, 'echo hi');
+          } catch (err) {
+            changedErrMsg = err instanceof Error ? err.message : String(err);
+          }
+          expect(changedErrMsg).toContain(pubA.fingerprint);
+          expect(changedErrMsg.toLowerCase()).toMatch(/mismatch|changed|ssh-keygen/);
+        },
+      );
+    } finally {
+      closeAllPooledSshClients();
+      await srv.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('accepts matching [host]:port and hashed |1|salt|hmac known_hosts entries, and honors SSH_STRICT_HOST_KEY=false', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'homelab-known-hosts-ok-'));
+    const clientKeys = sshUtils.generateKeyPairSync('ed25519');
+    const hostKeys = sshUtils.generateKeyPairSync('ed25519');
+    const clientKeyPath = path.join(tmpDir, 'id_ed25519');
+    const knownHostsPath = path.join(tmpDir, 'known_hosts');
+    fs.writeFileSync(clientKeyPath, clientKeys.private, { mode: 0o600 });
+
+    const pub = formatKnownHostEntryPublicPart(hostKeys.private);
+    const srv = await startMockSshServer(hostKeys.private);
+    const hostPortPattern = `[127.0.0.1]:${srv.port}`;
+
+    try {
+      // Plain [host]:port entry
+      fs.writeFileSync(knownHostsPath, `${hostPortPattern} ${pub.keyType} ${pub.base64Key}\n`);
+      await withEnv(
+        { HOMELAB_KNOWN_HOSTS: knownHostsPath, SSH_STRICT_HOST_KEY: undefined },
+        async () => {
+          const cfg = makeSshServerConfig({
+            host: srv.host,
+            port: srv.port,
+            privateKeyPath: clientKeyPath,
+          });
+          const out = await execSshCommand(cfg, 'echo hi');
+          expect(out.trim()).toBe('ok-ssh');
+        },
+      );
+      closeAllPooledSshClients();
+
+      // Hashed |1|salt|hmac entry for [host]:port
+      const hashedPattern = makeHashedKnownHostPattern(hostPortPattern);
+      fs.writeFileSync(knownHostsPath, `${hashedPattern} ${pub.keyType} ${pub.base64Key}\n`);
+      await withEnv(
+        { HOMELAB_KNOWN_HOSTS: knownHostsPath, SSH_STRICT_HOST_KEY: undefined },
+        async () => {
+          const cfg = makeSshServerConfig({
+            host: srv.host,
+            port: srv.port,
+            privateKeyPath: clientKeyPath,
+          });
+          const out = await execSshCommand(cfg, 'echo hi');
+          expect(out.trim()).toBe('ok-ssh');
+        },
+      );
+      closeAllPooledSshClients();
+
+      // Explicit SSH_STRICT_HOST_KEY=false opt-out with empty known_hosts
+      fs.writeFileSync(knownHostsPath, '');
+      await withEnv(
+        { HOMELAB_KNOWN_HOSTS: knownHostsPath, SSH_STRICT_HOST_KEY: 'false' },
+        async () => {
+          const cfg = makeSshServerConfig({
+            host: srv.host,
+            port: srv.port,
+            privateKeyPath: clientKeyPath,
+          });
+          const out = await execSshCommand(cfg, 'echo hi');
+          expect(out.trim()).toBe('ok-ssh');
+        },
+      );
+    } finally {
+      closeAllPooledSshClients();
+      await srv.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('verifies host keys across ProxyJump tunnels (both jump host and target host)', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'homelab-known-hosts-jump-'));
+    const clientKeys = sshUtils.generateKeyPairSync('ed25519');
+    const jumpHostKeys = sshUtils.generateKeyPairSync('ed25519');
+    const targetHostKeys = sshUtils.generateKeyPairSync('ed25519');
+    const clientKeyPath = path.join(tmpDir, 'id_ed25519');
+    const knownHostsPath = path.join(tmpDir, 'known_hosts');
+    fs.writeFileSync(clientKeyPath, clientKeys.private, { mode: 0o600 });
+
+    const jumpPub = formatKnownHostEntryPublicPart(jumpHostKeys.private);
+    const targetPub = formatKnownHostEntryPublicPart(targetHostKeys.private);
+
+    const targetSrv = await startMockSshServer(targetHostKeys.private);
+    // Reserve target-internal hostname that resolves locally via jumpServer forwardOverrides
+    const targetAliasHost = 'target.invalid';
+    const jumpSrv = await startMockSshServer(jumpHostKeys.private, {
+      forwardOverrides: {
+        [targetAliasHost]: { host: '127.0.0.1', port: targetSrv.port },
+      },
+    });
+
+    const jumpCfg = makeSshServerConfig({
+      id: `jump-node-${++sshTestCounter}`,
+      host: '127.0.0.1',
+      port: jumpSrv.port,
+      privateKeyPath: clientKeyPath,
+    });
+    const targetCfg = makeSshServerConfig({
+      id: `target-node-${++sshTestCounter}`,
+      host: targetAliasHost,
+      port: targetSrv.port,
+      privateKeyPath: clientKeyPath,
+      jumpHost: jumpCfg.id,
+    });
+
+    try {
+      setSshClusterServers([jumpCfg, targetCfg]);
+
+      // 1. Trust ONLY jump host -> target host behind ProxyJump must STILL be rejected with target fingerprint
+      fs.writeFileSync(knownHostsPath, `[127.0.0.1]:${jumpSrv.port} ${jumpPub.keyType} ${jumpPub.base64Key}\n`);
+      await withEnv(
+        { HOMELAB_KNOWN_HOSTS: knownHostsPath, SSH_STRICT_HOST_KEY: undefined },
+        async () => {
+          let errMsg = '';
+          try {
+            await execSshCommand(targetCfg, 'echo jump-test');
+          } catch (err) {
+            errMsg = err instanceof Error ? err.message : String(err);
+          }
+          expect(errMsg).toContain(targetPub.fingerprint);
+          expect(errMsg.toLowerCase()).toMatch(/known_hosts|ssh-keyscan/);
+        },
+      );
+      closeAllPooledSshClients();
+
+      // 2. Trust BOTH jump host and target host -> ProxyJump succeeds!
+      fs.writeFileSync(
+        knownHostsPath,
+        [
+          `[127.0.0.1]:${jumpSrv.port} ${jumpPub.keyType} ${jumpPub.base64Key}`,
+          `[${targetAliasHost}]:${targetSrv.port} ${targetPub.keyType} ${targetPub.base64Key}`,
+        ].join('\n') + '\n',
+      );
+      await withEnv(
+        { HOMELAB_KNOWN_HOSTS: knownHostsPath, SSH_STRICT_HOST_KEY: undefined },
+        async () => {
+          const out = await execSshCommand(targetCfg, 'echo jump-test');
+          expect(out.trim()).toBe('ok-ssh');
+        },
+      );
+    } finally {
+      closeAllPooledSshClients();
+      setSshClusterServers([]);
+      await jumpSrv.close();
+      await targetSrv.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('distinguishes port 22 bare hosts from non-22 [host]:port entries and blocks @revoked keys', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'homelab-kh-unit-'));
+    const hostKeys = sshUtils.generateKeyPairSync('ed25519');
+    const parsed = sshUtils.parseKey(hostKeys.private);
+    if (parsed instanceof Error) throw parsed;
+    const keyBuf = parsed.getPublicSSH();
+    const pub = formatKnownHostEntryPublicPart(hostKeys.private);
+    const khPath = path.join(tmpDir, 'known_hosts');
+
+    try {
+      fs.writeFileSync(
+        khPath,
+        [
+          `10.0.0.5 ${pub.keyType} ${pub.base64Key}`,
+          `@revoked 10.0.0.99 ${pub.keyType} ${pub.base64Key}`,
+        ].join('\n') + '\n',
+      );
+
+      expect(verifySshHostKey('10.0.0.5', 22, keyBuf, [khPath]).trusted).toBe(true);
+      expect(verifySshHostKey('10.0.0.5', 2222, keyBuf, [khPath]).trusted).toBe(false);
+      const revokedRes = verifySshHostKey('10.0.0.99', 22, keyBuf, [khPath]);
+      expect(revokedRes.trusted).toBe(false);
+      if (!revokedRes.trusted) {
+        expect(revokedRes.error.reason).toBe('revoked');
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });
