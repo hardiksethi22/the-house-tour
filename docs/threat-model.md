@@ -232,7 +232,7 @@ Pages demo is a static build with no server at all.
 
 ## Residual risks and limitations
 
-These are accepted or open, and are tracked in the [baseline audit](audit/2026-12-17-baseline-audit.md).
+These are accepted or still open.
 
 | Risk | Impact | Mitigation available today |
 | --- | --- | --- |

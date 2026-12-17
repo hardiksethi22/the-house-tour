@@ -231,7 +231,6 @@ risks. Report vulnerabilities privately as described in [SECURITY.md](SECURITY.m
 | [Architecture](ARCHITECTURE.md) | Components, data flow, adapters, failure isolation, invariants |
 | [Threat model](docs/threat-model.md) | Trust boundaries, privileged operations, threats and controls |
 | [Performance](docs/performance.md) | Measured resource usage from 1 to 25 hosts, and the method |
-| [Engineering assessment](docs/audit/2026-12-17-final-assessment.md) | Validation results, scorecard, known limitations and remaining work |
 | [Product principles](PRODUCT.md) | Who it is for and what it will and will not become |
 | [Security policy](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) | |
 
@@ -247,8 +246,8 @@ homelab.
   `latest` follows `main`.
 - Automated tests exercise the SSH, Docker and Tailscale adapters against mocks, local fixtures
   and synthetic demo data, not real infrastructure. Reports from real deployments are welcome.
-- Known limitations and remaining work are listed in the
-  [engineering assessment](docs/audit/2026-12-17-final-assessment.md#5-remaining-technical-debt-prioritised).
+- Known security limitations are listed under
+  [residual risks](docs/threat-model.md#residual-risks-and-limitations).
 
 See [CHANGELOG.md](CHANGELOG.md).
 
