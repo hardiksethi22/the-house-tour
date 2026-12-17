@@ -8,7 +8,8 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { Server as SshServer, utils as sshUtils } from 'ssh2';
 import { WebSocket } from 'ws';
-import type { HomelabConfig, ServerConfig } from '../shared/types.js';
+import type { ServerConfig } from '../shared/types.js';
+import { makeHomelabConfig, makeServerConfig } from './fixtures.js';
 import {
   evaluateRequestAuth,
   extractProxyUser,
@@ -685,10 +686,8 @@ function makeSshServerConfig(
   overrides: Partial<ServerConfig['ssh']> & { id?: string; jumpHost?: string },
 ): ServerConfig {
   const id = overrides.id ?? `ssh-test-${++sshTestCounter}`;
-  return {
+  return makeServerConfig({
     id,
-    name: id,
-    hostname: id,
     tailscaleIp: overrides.host || '127.0.0.1',
     metricsMode: 'ssh-linux',
     ssh: {
@@ -699,7 +698,7 @@ function makeSshServerConfig(
       privateKeyPath: overrides.privateKeyPath,
       jumpHost: overrides.jumpHost,
     },
-  };
+  });
 }
 
 describe('Phase 1 Security Hardening — Finding 4: SSH Host Key Verification (known_hosts)', () => {
@@ -1097,13 +1096,11 @@ describe('Phase 1 Security Hardening — Finding 6: Server-Side Sensitive File &
 
   it('blocks direct sensitive local files and symlinks pointing to sensitive files unless ALLOW_SENSITIVE_FILE_READ=true', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'homelab-sensitive-local-'));
-    const mockLocal: ServerConfig = {
+    const mockLocal = makeServerConfig({
       id: 'local-test',
-      name: 'local-test',
-      hostname: 'local-test',
       tailscaleIp: '127.0.0.1',
       metricsMode: 'local-linux',
-    };
+    });
 
     try {
       fs.writeFileSync(path.join(tmpDir, '.env'), 'API_SECRET=topsecret\n');
@@ -1176,10 +1173,9 @@ describe('Phase 1 Security Hardening — Finding 6: Server-Side Sensitive File &
       port: execSrv.port,
       privateKeyPath: clientKeyPath,
     });
-    const dummyConfig: HomelabConfig = {
+    const dummyConfig = makeHomelabConfig({
       servers: [sftpNode, execNode],
-      apps: [],
-    };
+    });
 
     try {
       await withEnv(

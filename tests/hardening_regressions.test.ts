@@ -8,7 +8,7 @@ import http, { type IncomingMessage } from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Server as SshServer, utils as sshUtils } from 'ssh2';
 import { WebSocket } from 'ws';
 import type { ServerConfig } from '../shared/types.js';
@@ -504,6 +504,41 @@ describe('Atomic persistence', () => {
       }
     },
   );
+
+  it('falls back to an in-place write for single-file bind mounts and cleans up the temp file', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'htt-atomic-bind-'));
+    const rename = vi.spyOn(fs, 'renameSync').mockImplementation(() => {
+      throw Object.assign(new Error('EBUSY: resource busy'), { code: 'EBUSY' });
+    });
+    try {
+      const target = path.join(dir, 'config.yaml');
+      fs.writeFileSync(target, 'old');
+      writeFileAtomicSync(target, 'new');
+      expect(rename).toHaveBeenCalledTimes(1);
+      expect(fs.readFileSync(target, 'utf8')).toBe('new');
+      expect(fs.readdirSync(dir)).toEqual(['config.yaml']);
+    } finally {
+      rename.mockRestore();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps the previous file and removes the temp file when the write fails', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'htt-atomic-fail-'));
+    const fsync = vi.spyOn(fs, 'fsyncSync').mockImplementation(() => {
+      throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+    });
+    try {
+      const target = path.join(dir, 'secrets.json');
+      fs.writeFileSync(target, '{"previous":true}');
+      expect(() => writeFileAtomicSync(target, '{"next":true}')).toThrow(/ENOSPC/);
+      expect(fs.readFileSync(target, 'utf8')).toBe('{"previous":true}');
+      expect(fs.readdirSync(dir)).toEqual(['secrets.json']);
+    } finally {
+      fsync.mockRestore();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 function generateEd25519() {

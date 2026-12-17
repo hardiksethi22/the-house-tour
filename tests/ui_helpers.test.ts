@@ -122,31 +122,32 @@ describe('Integration Secrets Metadata Helpers', () => {
   });
 
   it('orders configured stack services first while preserving all integration groups', () => {
+    const stackApps: AppConfig[] = [
+      {
+        id: 'immich',
+        name: 'Immich',
+        description: 'Photos',
+        category: 'photos',
+        serverId: 'cloud',
+        url: 'http://100.64.0.10:2283',
+        icon: 'camera',
+        accent: 'peach',
+        insightConfig: { type: 'immich' },
+      },
+      {
+        id: 'jellyfin',
+        name: 'Jellyfin',
+        description: 'Media',
+        category: 'media',
+        serverId: 'home',
+        url: 'http://100.64.0.20:8096',
+        icon: 'tv',
+        accent: 'lavender',
+        insightConfig: { type: 'jellyfin' },
+      },
+    ];
     const ordered = orderIntegrationGroupsForConfig({
-      apps: [
-        {
-          id: 'immich',
-          name: 'Immich',
-          description: 'Photos',
-          category: 'photos',
-          serverId: 'cloud',
-          url: 'http://100.64.0.10:2283',
-          icon: 'camera',
-          accent: 'peach',
-          insightConfig: { type: 'immich' },
-        },
-        {
-          id: 'jellyfin',
-          name: 'Jellyfin',
-          description: 'Media',
-          category: 'media',
-          serverId: 'home',
-          url: 'http://100.64.0.20:8096',
-          icon: 'tv',
-          accent: 'lavender',
-          insightConfig: { type: 'jellyfin' },
-        },
-      ],
+      apps: stackApps,
       integrations: {
         wudUrl: 'http://100.64.0.10:3002',
       },
