@@ -28,6 +28,7 @@ import { DetailSideCard } from './DetailSideCard';
 import { HostDetailDrawer } from './HostDetailDrawer';
 import { formatImageUpdateLabel, formatMemoryMb, normalizeDisplayMountPath } from '../utils/format';
 import { formatConnectionPathLabel, formatRelativeTimestamp } from '../utils/health';
+import { hasLiveHostMetrics as hasLiveHostMetricsFor, formatPercent, isHostProbeFailure } from '../utils/hostMetrics';
 import { copyToClipboard } from '../utils/clipboard';
 import { usePrivacy } from '../utils/privacy';
 
@@ -199,10 +200,8 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
               localDisks.find((d) => d.smartStatus === 'FAILED')?.smartStatus ||
               localDisks.find((d) => d.smartStatus === 'PASSED')?.smartStatus;
             const tailnetUp = Boolean(telemetry?.tailnetOnline);
-            const probeUnavailable = Boolean(
-              telemetry?.error && telemetry.memoryUsedGb === 0 && !telemetry.loadAvg,
-            );
-            const hasLiveHostMetrics = Boolean(telemetry?.online && !probeUnavailable);
+            const probeUnavailable = isHostProbeFailure(telemetry);
+            const hasLiveHostMetrics = hasLiveHostMetricsFor(telemetry);
             const isFiltered = selectedHostFilter === srv.id;
 
             const cpuBarColor =
@@ -246,7 +245,7 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                         hasLiveHostMetrics
                           ? 'Online'
                           : telemetry?.online && probeUnavailable
-                            ? telemetry?.error || 'Host probe unavailable'
+                            ? privacy.redactText(telemetry?.error || 'Host probe unavailable')
                             : tailnetUp
                               ? 'Tailnet online · SSH unavailable'
                               : 'Offline'
@@ -660,6 +659,7 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                   placeholder="Filter runtimes..."
+                  aria-label="Filter containers"
                   className="surface-chip w-full rounded-2xl pl-8 pr-3 py-2 text-xs ink-1 placeholder:text-zinc-500 focus:outline-none focus:border-white/30"
                 />
               </div>
@@ -830,7 +830,7 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                                     style={{ width: `${Math.min(100, c.cpuPercent ?? 0)}%` }}
                                   />
                                 </div>
-                                <span className="tabular-nums w-10 text-right">{c.cpuPercent ?? '—'}%</span>
+                                <span className="tabular-nums w-10 text-right">{formatPercent(c.cpuPercent)}</span>
                               </div>
                               <span className="tabular-nums ink-3 shrink-0 w-16 text-right">
                                 {formatMemoryMb(c.memoryUsedMb)}
@@ -932,7 +932,7 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
               <div className="flex justify-between gap-2">
                 <span className="ink-3">CPU / RAM</span>
                 <span className="font-mono ink-1">
-                  {inspectContainer.cpuPercent ?? '—'}% · {formatMemoryMb(inspectContainer.memoryUsedMb)}
+                  {formatPercent(inspectContainer.cpuPercent)} · {formatMemoryMb(inspectContainer.memoryUsedMb)}
                 </span>
               </div>
               <div className="space-y-1 pt-1 border-t border-white/[0.07]">

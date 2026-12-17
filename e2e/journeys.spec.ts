@@ -61,7 +61,7 @@ test.describe('desktop journeys', () => {
     await toggle.click();
     await expect(toggle).toHaveAttribute('aria-pressed', 'true');
 
-    for (const hash of ['#/', '#/apps', '#/flows', '#/tailmesh', '#/servers', '#/audit']) {
+    for (const hash of ['#/', '#/apps', '#/flows', '#/tailmesh', '#/servers', '#/audit', '#/files', '#/terminals']) {
       await page.evaluate((h) => {
         window.location.hash = h;
       }, hash);
@@ -87,6 +87,58 @@ test.describe('desktop journeys', () => {
     await expect(status).toHaveAttribute('data-stream-state', 'reconnecting');
     await page.unroute('**/api/stream*');
     await expect(status).toHaveAttribute('data-stream-state', 'live', { timeout: 15_000 });
+  });
+
+  test('an unreachable host is isolated and shown as unavailable, not 0%', async ({ page }) => {
+    // Serve real demo data with every host but one replaced by the collector's
+    // unreachable placeholder (zeroed metrics + error), over both REST and SSE.
+    const live = await (await page.request.get('/api/overview')).json();
+    const ids = Object.keys(live.hosts);
+    const [healthyId, ...downIds] = ids;
+    for (const id of downIds) {
+      live.hosts[id] = {
+        ...live.hosts[id],
+        online: false,
+        source: 'fallback',
+        error: 'connect ETIMEDOUT 100.77.20.42:22',
+        uptime: 'unreachable',
+        loadAvg: undefined,
+        cpuPercent: 0,
+        memoryUsedGb: 0,
+        memoryPercent: 0,
+      };
+    }
+    const body = JSON.stringify(live);
+    await page.route('**/api/overview*', (route) => route.fulfill({ contentType: 'application/json', body }));
+    await page.route('**/api/stream*', (route) =>
+      route.fulfill({ contentType: 'text/event-stream', body: `retry: 60000\ndata: ${body}\n\n` }),
+    );
+
+    await page.goto('/#/servers');
+    await expectViewSettled(page);
+    // The failure reason is surfaced per host instead of breaking the page.
+    await expect(page.locator('main').getByText(/ETIMEDOUT/).first()).toBeVisible();
+    const healthyCpu = live.hosts[healthyId].cpuPercent as number;
+    const summary = page.getByRole('region', { name: 'Cluster summary metrics' });
+    await page.evaluate(() => {
+      window.location.hash = '#/';
+    });
+    await expectViewSettled(page);
+    // Only the reporting host contributes: average equals its own CPU, not a 0%-diluted mean.
+    await expect(summary).toContainText(`${Math.round(healthyCpu)}%`);
+    await expect(summary).toContainText(`1/${ids.length} up`);
+    // Memory % uses only reporting hosts (offline spec RAM used to inflate the denominator).
+    const { memoryUsedGb, memoryTotalGb } = live.hosts[healthyId] as { memoryUsedGb: number; memoryTotalGb: number };
+    const memoryCell = summary.locator(':scope > *').nth(1);
+    await expect(memoryCell).toContainText(`${Math.round((memoryUsedGb / memoryTotalGb) * 100)}%`);
+    await expect(memoryCell).toContainText(`/${memoryTotalGb.toFixed(0)}G`);
+    // Unrelated views keep working during the partial outage.
+    for (const hash of ['#/apps', '#/tailmesh', '#/audit']) {
+      await page.evaluate((h) => {
+        window.location.hash = h;
+      }, hash);
+      await expectViewSettled(page);
+    }
   });
 
   test('unknown API routes return JSON 404, not the SPA shell', async ({ request }) => {

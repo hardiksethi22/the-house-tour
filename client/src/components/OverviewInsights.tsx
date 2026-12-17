@@ -25,6 +25,7 @@ import type {
 import { ACCENT_STYLES, AppIcon } from './AppIcon';
 import { DetailSideCard } from './DetailSideCard';
 import { getServiceHealthPresentation } from '../utils/health';
+import { formatPercent, summarizeClusterResources } from '../utils/hostMetrics';
 import { usePrivacy } from '../utils/privacy';
 
 export type ClusterAttentionKind =
@@ -224,29 +225,15 @@ export const OverviewClusterStrip: React.FC<OverviewClusterStripProps> = ({
   const [servicesDrawerOpen, setServicesDrawerOpen] = useState(false);
 
   const stats = useMemo(() => {
-    const onlineServers = servers.filter((s) => hosts[s.id]?.online);
     const totalCores = servers.reduce((acc, s) => acc + s.specs.cores, 0);
-    const avgCpu =
-      onlineServers.length > 0
-        ? Math.round(
-            onlineServers.reduce((acc, s) => acc + (hosts[s.id]?.cpuPercent ?? 0), 0) /
-              onlineServers.length,
-          )
-        : 0;
+    // CPU and memory only aggregate hosts with live figures; an unreachable host's
+    // zeroed placeholders would otherwise drag the averages towards 0%.
+    const resources = summarizeClusterResources(servers, hosts);
 
-    let memUsed = 0;
-    let memTotal = 0;
     let diskUsed = 0;
     let diskTotal = 0;
     for (const srv of servers) {
       const t = hosts[srv.id];
-      if (t?.online) {
-        memUsed += t.memoryUsedGb;
-        memTotal += t.memoryTotalGb;
-      } else {
-        memTotal += srv.specs.memoryGb;
-      }
-
       const localDisks = (t?.disks || []).filter((d) => !d.isNetworkMount);
       if (localDisks.length > 0) {
         const seenFs = new Set<string>();
@@ -263,8 +250,7 @@ export const OverviewClusterStrip: React.FC<OverviewClusterStripProps> = ({
       }
     }
 
-    const memPct = memTotal > 0 ? Math.round((memUsed / memTotal) * 100) : 0;
-    const diskPct = diskTotal > 0 ? Math.round((diskUsed / diskTotal) * 100) : 0;
+    const diskPct = diskTotal > 0 ? Math.round((diskUsed / diskTotal) * 100) : null;
 
     const totalApps = apps.length;
     const checked = apps.filter((a) => Boolean(appHealth[a.id]));
@@ -293,12 +279,13 @@ export const OverviewClusterStrip: React.FC<OverviewClusterStripProps> = ({
     const meshTotal = tailscalePeers.length;
 
     return {
-      onlineNodes: onlineServers.length,
+      onlineNodes: resources.onlineNodes,
+      reportingNodes: resources.reportingNodes,
       totalCores,
-      avgCpu,
-      memUsed: memUsed.toFixed(1),
-      memTotal: memTotal.toFixed(0),
-      memPct,
+      avgCpu: resources.avgCpu,
+      memUsed: resources.reportingNodes > 0 ? resources.memUsedGb.toFixed(1) : '—',
+      memTotal: resources.memTotalGb.toFixed(0),
+      memPct: resources.memPct,
       diskUsed: Math.round(diskUsed),
       diskTotal: Math.round(diskTotal),
       diskPct,
@@ -374,8 +361,15 @@ export const OverviewClusterStrip: React.FC<OverviewClusterStripProps> = ({
             <span className="font-mono shrink-0">{stats.totalCores}c</span>
           </div>
           <div className="flex items-baseline justify-between gap-1.5 min-w-0">
-            <span className="text-xl sm:text-2xl font-semibold tracking-tight ink-1 tabular-nums whitespace-nowrap">
-              {stats.avgCpu}%
+            <span
+              className="text-xl sm:text-2xl font-semibold tracking-tight ink-1 tabular-nums whitespace-nowrap"
+              title={
+                stats.avgCpu === null
+                  ? 'No host is reporting CPU usage'
+                  : `Average across ${stats.reportingNodes} reporting host${stats.reportingNodes === 1 ? '' : 's'}`
+              }
+            >
+              {formatPercent(stats.avgCpu)}
             </span>
             <span className="text-[11px] sm:text-xs ink-3 tabular-nums truncate">
               {stats.onlineNodes}/{servers.length} up
@@ -384,7 +378,7 @@ export const OverviewClusterStrip: React.FC<OverviewClusterStripProps> = ({
           <div className="h-[3px] w-full overflow-hidden rounded-full bg-white/[0.07]">
             <div
               className="h-full rounded-full bg-[#78a9e2] transition-all duration-500"
-              style={{ width: `${Math.min(100, stats.avgCpu)}%` }}
+              style={{ width: `${Math.min(100, stats.avgCpu ?? 0)}%` }}
             />
           </div>
         </div>
@@ -399,12 +393,14 @@ export const OverviewClusterStrip: React.FC<OverviewClusterStripProps> = ({
               <MemoryStick className="w-3.5 h-3.5 text-[#7ac4a5] shrink-0" />
               Memory
             </span>
-            <span className="font-mono tabular-nums shrink-0">{stats.memPct}%</span>
+            <span className="font-mono tabular-nums shrink-0">{formatPercent(stats.memPct)}</span>
           </div>
           <div className="flex items-baseline justify-between gap-1.5 min-w-0">
             <span className="text-xl sm:text-2xl font-semibold tracking-tight ink-1 tabular-nums whitespace-nowrap">
               {stats.memUsed}
-              <span className="ml-0.5 text-[11px] sm:text-xs font-normal ink-3">/{stats.memTotal}G</span>
+              {stats.reportingNodes > 0 && (
+                <span className="ml-0.5 text-[11px] sm:text-xs font-normal ink-3">/{stats.memTotal}G</span>
+              )}
             </span>
             <span className="text-[11px] sm:text-xs ink-3 tabular-nums shrink-0">
               {stats.runningContainers}/{stats.totalContainers} ct
@@ -413,7 +409,7 @@ export const OverviewClusterStrip: React.FC<OverviewClusterStripProps> = ({
           <div className="h-[3px] w-full overflow-hidden rounded-full bg-white/[0.07]">
             <div
               className="h-full rounded-full bg-[#68b897] transition-all duration-500"
-              style={{ width: `${Math.min(100, stats.memPct)}%` }}
+              style={{ width: `${Math.min(100, stats.memPct ?? 0)}%` }}
             />
           </div>
         </div>
@@ -429,7 +425,7 @@ export const OverviewClusterStrip: React.FC<OverviewClusterStripProps> = ({
               <HardDrive className="w-3.5 h-3.5 text-[#dda171] shrink-0" />
               Storage
             </span>
-            <span className="font-mono tabular-nums shrink-0">{stats.diskPct}%</span>
+            <span className="font-mono tabular-nums shrink-0">{formatPercent(stats.diskPct)}</span>
           </div>
           <div className="flex items-baseline justify-between gap-1.5 w-full min-w-0">
             <span className="text-xl sm:text-2xl font-semibold tracking-tight ink-1 tabular-nums whitespace-nowrap">
@@ -447,7 +443,7 @@ export const OverviewClusterStrip: React.FC<OverviewClusterStripProps> = ({
           <div className="h-[3px] w-full overflow-hidden rounded-full bg-white/[0.07]">
             <div
               className="h-full rounded-full bg-[#cf9260] transition-all duration-500"
-              style={{ width: `${Math.min(100, stats.diskPct)}%` }}
+              style={{ width: `${Math.min(100, stats.diskPct ?? 0)}%` }}
             />
           </div>
         </button>
