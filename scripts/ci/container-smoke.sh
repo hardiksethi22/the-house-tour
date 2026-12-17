@@ -26,6 +26,12 @@ fail() {
   exit 1
 }
 
+# Anything already answering on the port would receive these checks instead of the container.
+if curl -s -o /dev/null --max-time 2 "$BASE/"; then
+  echo "FAIL: ${BASE} is already in use; pass a free host port as the second argument" >&2
+  exit 1
+fi
+
 docker run -d --name "$NAME" \
   --read-only --tmpfs /tmp \
   --cap-drop ALL --security-opt no-new-privileges:true \
