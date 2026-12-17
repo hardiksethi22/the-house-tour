@@ -54,6 +54,19 @@ test.describe('desktop journeys', () => {
     await expectViewSettled(page);
   });
 
+  test('host details open that host’s security findings', async ({ page }) => {
+    await page.goto('/');
+    const card = page.locator('article').filter({ hasText: VISIBLE_HOST }).first();
+    await card.getByRole('button', { name: 'Inspect', exact: true }).click();
+    await page
+      .getByRole('dialog', { name: VISIBLE_HOST })
+      .getByRole('button', { name: 'Security Findings' })
+      .click();
+    await expect(page).toHaveURL(/#audit$/);
+    await expect(page.getByLabel('Filter by node')).toHaveValue('home-node');
+    await expectViewSettled(page);
+  });
+
   test('Privacy Mode masks hostnames, IPs and tailnet names across views', async ({ page }) => {
     await page.goto('/');
     await expect(page.locator('main')).toContainText(VISIBLE_HOST);

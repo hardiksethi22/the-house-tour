@@ -445,6 +445,14 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     [navigate],
   );
 
+  const viewSecurityFindings = useCallback(
+    (nodeId?: string) => {
+      setAuditNodeFilter(nodeId ?? null);
+      navigate('audit');
+    },
+    [navigate],
+  );
+
   const handleBrandIconClick = useCallback(() => {
     navigate('overview');
   }, [navigate]);
@@ -840,6 +848,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                               navigate('servers');
                             }}
                             onDiagnoseHost={(id) => openDoctor('all', id)}
+                            onViewSecurityFindings={viewSecurityFindings}
                           />
                         ))}
                       </div>
@@ -928,10 +937,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                       setServersSectionTab('nodes');
                       navigate('servers');
                     }}
-                    onViewSecurityFindings={(nodeId) => {
-                      setAuditNodeFilter(nodeId ?? null);
-                      navigate('audit');
-                    }}
+                    onViewSecurityFindings={viewSecurityFindings}
                     onOpenTerminal={openTerminal}
                   />
                 )}
@@ -970,6 +976,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                     onBrowseFiles={(serverId, path) => openFiles(serverId, path)}
                     onCheckUpdates={onCheckUpdates}
                     onDiagnoseHost={(id) => openDoctor('all', id)}
+                    onViewSecurityFindings={viewSecurityFindings}
                   />
                 )}
 
