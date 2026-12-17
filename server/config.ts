@@ -66,7 +66,15 @@ export function isDemoEnvEnabled(): boolean | undefined {
 export function loadHomelabConfig(cwd = process.cwd()): LoadedConfig {
   const { path: configPath, isFallback } = resolveConfigPath(cwd);
   const raw = fs.readFileSync(configPath, 'utf8');
-  const parsed = yaml.load(raw) as Partial<HomelabConfig> | null;
+  let parsed: Partial<HomelabConfig> | null;
+  try {
+    parsed = yaml.load(raw) as Partial<HomelabConfig> | null;
+  } catch (err) {
+    // js-yaml messages include the line and column of the syntax error.
+    throw new Error(`Invalid YAML in ${configPath}: ${err instanceof Error ? err.message : String(err)}`, {
+      cause: err,
+    });
+  }
 
   if (!parsed || typeof parsed !== 'object') {
     throw new Error(`Invalid YAML configuration in ${configPath}`);
