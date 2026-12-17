@@ -14,6 +14,7 @@ import {
   computeNodeSummaries,
   type StoredUiAck,
 } from './runner.js';
+import { PUBLIC_PROBE_LIMITATION } from './publicExposureCheck.js';
 
 const demoUiAcks = new Map<string, StoredUiAck>();
 let demoCustomHistory: AuditHistoryEntry[] | null = null;
@@ -58,8 +59,8 @@ function buildBaseDemoFindings(config: HomelabConfig, now: string): AuditFinding
       layer: 'public-internet',
       severity: 'pass',
       title: 'Public port :22 unreachable (timeout)',
-      summary: 'External TCP probe to 198.51.100.10:22 timed out after 3000ms as expected.',
-      evidence: 'TCP connect to 198.51.100.10:22 timed out after 3000ms (edge security policy)',
+      summary: 'TCP probe to 198.51.100.10:22 timed out after 3000ms, as expected for a closed port.',
+      evidence: `TCP connect to 198.51.100.10:22 timed out after 3000ms (edge security policy)\n${PUBLIC_PROBE_LIMITATION}`,
       checkedAt: now,
     },
     {
@@ -71,7 +72,7 @@ function buildBaseDemoFindings(config: HomelabConfig, now: string): AuditFinding
       severity: 'pass',
       title: 'Expected public ingress :443 reachable',
       summary: 'Public TCP 198.51.100.10:443 responded in 11ms (TLS 1.3 reverse proxy).',
-      evidence: 'TCP handshake to 198.51.100.10:443 succeeded in 11ms',
+      evidence: `TCP handshake to 198.51.100.10:443 succeeded in 11ms\n${PUBLIC_PROBE_LIMITATION}`,
       checkedAt: now,
     },
 

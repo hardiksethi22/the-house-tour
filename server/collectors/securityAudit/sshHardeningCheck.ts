@@ -349,8 +349,9 @@ export async function runSshHardeningCheck(
   try {
     const res = await execReadOnlyOnNode(server, cmd, 5500);
     raw = res.stdout;
-  } catch {
-    // fallback to /hostfs below
+  } catch (err) {
+    // Only local-linux nodes have a /hostfs fallback; elsewhere surface the transport failure.
+    if (!(server.metricsMode === 'local-linux' && process.platform === 'linux')) throw err;
   }
 
   let sshdTRaw = '';
