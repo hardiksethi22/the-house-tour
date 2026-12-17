@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Background,
@@ -11,11 +11,23 @@ import {
   useReactFlow,
   useStore,
   type Edge,
+  type EdgeMouseHandler,
   type EdgeProps,
   type Node,
   type NodeProps,
 } from '@xyflow/react';
-import { Compass, Expand, Globe, KeyRound, Network, Shield, ShieldOff, Shrink, Waypoints } from 'lucide-react';
+import {
+  Compass,
+  Expand,
+  Globe,
+  KeyRound,
+  Network,
+  Shield,
+  ShieldOff,
+  ShieldQuestion,
+  Shrink,
+  Waypoints,
+} from 'lucide-react';
 import type {
   TailmeshEdge,
   TailmeshPeer,
@@ -23,58 +35,39 @@ import type {
   TailmeshSubnetZone,
 } from '../../../../shared/types';
 import { usePrivacy } from '../../utils/privacy';
-import {
-  bezierPeak,
-  canvasAspectRatio,
-  compactEdgeLabel,
-  edgeLabelHalfWidth,
-  emptyBounds,
-  includeRect,
-  type GraphBounds,
-} from './graphLayout';
-
-// Approximate rendered sizes, used only to size the canvas around the content.
-const PEER_W = 224;
-const PEER_H = 104;
-const SUBNET_W = 224;
-const SUBNET_H = 88;
-const HEADER_H = 24;
-const LABEL_HALF_H = 14;
-const COL_STEP = 344;
+import { canvasAspectRatio } from './graphLayout';
+import { CARD_H, CARD_W, layoutMesh, type MeshEdgeLabel } from './meshLayout';
 
 interface PeerNodeData extends Record<string, unknown> {
   peer: TailmeshPeer;
   isOrigin: boolean;
   isSelected: boolean;
+  dimmed: boolean;
   onSelect: (peer: TailmeshPeer) => void;
 }
 
 interface SubnetNodeData extends Record<string, unknown> {
   zone: TailmeshSubnetZone;
+  dimmed: boolean;
 }
 
 interface ZoneHeaderData extends Record<string, unknown> {
   title: string;
-  countLabel: string;
+  online: number;
+  total: number;
   toneClass: string;
 }
 
 interface MeshEdgeData extends Record<string, unknown> {
   meshEdge: TailmeshEdge;
-  showAclPorts: boolean;
+  path: string;
+  label?: MeshEdgeLabel;
+  dimmed: boolean;
   isSelected: boolean;
-  routeMode:
-    | 'forward'
-    | 'top-arch'
-    | 'bottom-arch'
-    | 'same-col-left'
-    | 'same-col-right'
-    | 'side-gutter-right';
-  laneOffset: number;
-  labelT: number;
-  labelOffsetY: number;
   onSelect?: (edge: TailmeshEdge) => void;
 }
+
+const HIDDEN_HANDLE = '!h-1.5 !w-1.5 !border-0 !bg-transparent !opacity-0 !pointer-events-none';
 
 function isKeyExpiringSoon(keyExpiry?: string): boolean {
   if (!keyExpiry) return false;
@@ -83,38 +76,28 @@ function isKeyExpiringSoon(keyExpiry?: string): boolean {
   return ts - Date.now() < 14 * 86400_000;
 }
 
-function cubicBezierPoint(
-  t: number,
-  p0x: number,
-  p0y: number,
-  p1x: number,
-  p1y: number,
-  p2x: number,
-  p2y: number,
-  p3x: number,
-  p3y: number,
-): { x: number; y: number } {
-  const mt = 1 - t;
-  const mt2 = mt * mt;
-  const t2 = t * t;
-  return {
-    x: mt2 * mt * p0x + 3 * mt2 * t * p1x + 3 * mt * t2 * p2x + t2 * t * p3x,
-    y: mt2 * mt * p0y + 3 * mt2 * t * p1y + 3 * mt * t2 * p2y + t2 * t * p3y,
-  };
-}
-
 const ZoneHeaderNode: React.FC<NodeProps<Node<ZoneHeaderData>>> = ({ data }) => (
-  <div className="pointer-events-none w-[224px] flex items-center justify-between gap-2 px-1 pb-1 border-b border-white/[0.08]">
-    <span className={`truncate text-[11px] font-semibold uppercase tracking-wider ${data.toneClass}`}>
+  <div
+    style={{ width: CARD_W }}
+    className="pointer-events-none flex h-6 items-center justify-between gap-3 border-b border-white/[0.08] px-1 pb-1"
+  >
+    <span className={`truncate text-[11px] font-semibold uppercase tracking-wide ${data.toneClass}`}>
       {data.title}
     </span>
-    <span className="shrink-0 whitespace-nowrap font-mono text-[11px] ink-3">{data.countLabel}</span>
+    <span className="inline-flex shrink-0 items-center gap-1.5 font-mono text-[11px] ink-3">
+      <span
+        aria-hidden="true"
+        className={`h-1.5 w-1.5 rounded-full ${data.online > 0 ? 'bg-emerald-400' : 'bg-zinc-600'}`}
+      />
+      {data.online}/{data.total}
+      <span className="sr-only"> online</span>
+    </span>
   </div>
 );
 
 const TailmeshPeerNode: React.FC<NodeProps<Node<PeerNodeData>>> = ({ data }) => {
   const privacy = usePrivacy();
-  const { peer, isOrigin, isSelected, onSelect } = data;
+  const { peer, isOrigin, isSelected, dimmed, onSelect } = data;
   const dispName = privacy.redactHostName(peer.nodeId || peer.id, peer.hostName);
   const dispIp = privacy.redactIp(peer.tailscaleIp);
   const expiringSoon = !peer.expiryDisabled && isKeyExpiringSoon(peer.keyExpiry);
@@ -124,8 +107,8 @@ const TailmeshPeerNode: React.FC<NodeProps<Node<PeerNodeData>>> = ({ data }) => 
     : peer.connectionType === 'self'
       ? 'Self'
       : peer.connectionType === 'derp'
-        ? `DERP${peer.relay ? ` · ${privacy.redactRelay(peer.relay)}` : ''}${peer.latencyMs !== undefined ? ` · ${peer.latencyMs}ms` : ''}`
-        : `Direct${peer.latencyMs !== undefined ? ` · ${peer.latencyMs}ms` : ''}`;
+        ? `DERP${peer.relay ? ` · ${privacy.redactRelay(peer.relay)}` : ''}`
+        : 'Direct';
 
   const transportClass = !peer.online
     ? 'surface-chip ink-3'
@@ -135,92 +118,93 @@ const TailmeshPeerNode: React.FC<NodeProps<Node<PeerNodeData>>> = ({ data }) => 
         ? 'pill-ok'
         : 'badge-sky';
 
+  const [firstTag, ...moreTags] = peer.tags;
+  const routesSubnets = peer.approvedRoutes.length > 0;
+
   return (
     <div
+      role="button"
+      tabIndex={0}
+      aria-pressed={isSelected}
       onClick={() => onSelect(peer)}
-      className={`liquid-glass group relative w-[224px] cursor-pointer rounded-2xl p-3 transition-all duration-200 hover:border-[var(--surface-border-strong)] ${
-        !peer.online ? 'opacity-65' : ''
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onSelect(peer);
+        }
+      }}
+      style={{ width: CARD_W, height: CARD_H }}
+      className={`liquid-glass group relative flex cursor-pointer flex-col rounded-2xl p-3 transition-[opacity,border-color,box-shadow] duration-200 hover:border-[var(--surface-border-strong)] ${
+        dimmed ? 'opacity-35' : !peer.online ? 'opacity-70' : ''
       } ${isSelected ? 'ring-2 ring-[var(--focus-ring)] border-[var(--surface-border-strong)]' : ''}`}
     >
-      {/* Distributed Left Handles */}
-      <Handle id="left-top" type="target" position={Position.Left} style={{ top: '28%' }} className="!h-1.5 !w-1.5 !border-0 !bg-transparent !opacity-0 !pointer-events-none" />
-      <Handle id="left" type="target" position={Position.Left} className="!h-1.5 !w-1.5 !border-0 !bg-transparent !opacity-0 !pointer-events-none" />
-      <Handle id="left-bottom" type="target" position={Position.Left} style={{ top: '72%' }} className="!h-1.5 !w-1.5 !border-0 !bg-transparent !opacity-0 !pointer-events-none" />
-      <Handle id="left-src-top" type="source" position={Position.Left} style={{ top: '28%' }} className="!h-1.5 !w-1.5 !border-0 !bg-transparent !opacity-0 !pointer-events-none" />
-      <Handle id="left-src" type="source" position={Position.Left} className="!h-1.5 !w-1.5 !border-0 !bg-transparent !opacity-0 !pointer-events-none" />
-      <Handle id="left-src-bottom" type="source" position={Position.Left} style={{ top: '72%' }} className="!h-1.5 !w-1.5 !border-0 !bg-transparent !opacity-0 !pointer-events-none" />
+      <Handle type="target" position={Position.Left} className={HIDDEN_HANDLE} />
+      <Handle type="source" position={Position.Right} className={HIDDEN_HANDLE} />
 
-      {/* Distributed Right Handles */}
-      <Handle id="right-top" type="source" position={Position.Right} style={{ top: '28%' }} className="!h-1.5 !w-1.5 !border-0 !bg-transparent !opacity-0 !pointer-events-none" />
-      <Handle id="right" type="source" position={Position.Right} className="!h-1.5 !w-1.5 !border-0 !bg-transparent !opacity-0 !pointer-events-none" />
-      <Handle id="right-bottom" type="source" position={Position.Right} style={{ top: '72%' }} className="!h-1.5 !w-1.5 !border-0 !bg-transparent !opacity-0 !pointer-events-none" />
-      <Handle id="right-tgt-top" type="target" position={Position.Right} style={{ top: '28%' }} className="!h-1.5 !w-1.5 !border-0 !bg-transparent !opacity-0 !pointer-events-none" />
-      <Handle id="right-tgt" type="target" position={Position.Right} className="!h-1.5 !w-1.5 !border-0 !bg-transparent !opacity-0 !pointer-events-none" />
-      <Handle id="right-tgt-bottom" type="target" position={Position.Right} style={{ top: '72%' }} className="!h-1.5 !w-1.5 !border-0 !bg-transparent !opacity-0 !pointer-events-none" />
-
-      {/* Top & Bottom Skip-Lane Handles */}
-      <Handle id="top" type="source" position={Position.Top} className="!h-1.5 !w-1.5 !border-0 !bg-transparent !opacity-0 !pointer-events-none" />
-      <Handle id="top-tgt" type="target" position={Position.Top} className="!h-1.5 !w-1.5 !border-0 !bg-transparent !opacity-0 !pointer-events-none" />
-      <Handle id="bottom" type="source" position={Position.Bottom} className="!h-1.5 !w-1.5 !border-0 !bg-transparent !opacity-0 !pointer-events-none" />
-      <Handle id="bottom-tgt" type="target" position={Position.Bottom} className="!h-1.5 !w-1.5 !border-0 !bg-transparent !opacity-0 !pointer-events-none" />
-
-      <div className="min-w-0">
-        <div className="flex items-center gap-1.5">
-          <span
-            aria-hidden="true"
-            className={`h-2 w-2 shrink-0 rounded-full ${peer.online ? 'bg-emerald-400' : 'bg-zinc-600'}`}
-          />
-          <span className="truncate text-[13px] font-semibold ink-1" title={dispName}>
-            {dispName}
+      <div className="flex min-w-0 items-center gap-1.5">
+        <span
+          aria-hidden="true"
+          className={`h-2 w-2 shrink-0 rounded-full ${peer.online ? 'bg-emerald-400' : 'bg-zinc-600'}`}
+        />
+        <span className="truncate text-[13px] font-semibold leading-[18px] ink-1" title={dispName}>
+          {dispName}
+        </span>
+        {peer.online && peer.connectionType !== 'self' && peer.latencyMs !== undefined && (
+          <span className="ml-auto shrink-0 font-mono text-[11px] tabular-nums ink-3">
+            {Math.round(peer.latencyMs)} ms
           </span>
-        </div>
-        <div className="mt-0.5 flex items-center gap-1.5 font-mono text-[11px] ink-3">
-          <span className="truncate">{dispIp}</span>
-          <span aria-hidden="true">·</span>
-          <span className="shrink-0 uppercase">{peer.os}</span>
-        </div>
+        )}
+      </div>
+      <div className="mt-0.5 flex min-w-0 items-center gap-1.5 font-mono text-[11px] leading-4 ink-3">
+        <span className="truncate">{dispIp}</span>
+        <span aria-hidden="true">·</span>
+        <span className="shrink-0 uppercase">{peer.os}</span>
       </div>
 
-      {/* Transport, Tags & Role Capabilities */}
-      <div className="mt-2 flex flex-wrap items-center gap-1.5">
-        <span className={`rounded-full border px-2 py-0.5 font-mono text-[11px] font-medium ${transportClass}`}>
+      <div className="mt-2 flex min-w-0 items-center gap-1.5 overflow-hidden whitespace-nowrap">
+        <span className={`shrink-0 rounded-full border px-2 py-0.5 font-mono text-[11px] font-medium ${transportClass}`}>
           {transportLabel}
         </span>
+        {firstTag && (
+          <span className="badge-lavender min-w-0 truncate rounded-md border px-1.5 py-0.5 font-mono text-[11px]" title={peer.tags.join(', ')}>
+            {firstTag}
+          </span>
+        )}
+        {moreTags.length > 0 && (
+          <span className="shrink-0 font-mono text-[11px] ink-3" title={moreTags.join(', ')}>
+            +{moreTags.length}
+          </span>
+        )}
+      </div>
+
+      <div className="mt-auto flex min-w-0 items-center gap-2.5 overflow-hidden whitespace-nowrap text-[11px] leading-4">
         {isOrigin && (
-          <span className="badge-mint inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-semibold">
-            <Compass className="w-3 h-3" />
+          <span className="inline-flex shrink-0 items-center gap-1 font-medium text-emerald-200">
+            <Compass aria-hidden="true" className="h-3 w-3" />
             Origin
           </span>
         )}
-        {peer.tags.map((tag) => (
-          <span
-            key={tag}
-            className="badge-lavender rounded-md border px-1.5 py-0.5 font-mono text-[11px]"
-          >
-            {tag}
-          </span>
-        ))}
-        {peer.approvedRoutes.length > 0 && (
-          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-200">
-            <Waypoints className="w-3 h-3" />
-            Subnet Router
+        {routesSubnets && (
+          <span className="inline-flex shrink-0 items-center gap-1 font-medium text-amber-200">
+            <Waypoints aria-hidden="true" className="h-3 w-3" />
+            Subnet router
           </span>
         )}
         {peer.exitNodeOption && (
-          <span className="inline-flex items-center gap-1 text-[11px] font-medium text-sky-200">
-            <Globe className="w-3 h-3" />
-            Exit Node
+          <span className="inline-flex shrink-0 items-center gap-1 font-medium text-sky-200">
+            <Globe aria-hidden="true" className="h-3 w-3" />
+            Exit node
           </span>
         )}
-        {peer.expiryDisabled ? (
-          <span className="inline-flex items-center gap-1 text-[11px] ink-3">
-            <KeyRound className="w-3 h-3" />
-            No expiry
-          </span>
-        ) : expiringSoon ? (
-          <span className="pill-warn inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px]">
-            <KeyRound className="w-3 h-3" />
+        {expiringSoon ? (
+          <span className="inline-flex shrink-0 items-center gap-1 font-medium text-amber-300">
+            <KeyRound aria-hidden="true" className="h-3 w-3" />
             Key expiring
+          </span>
+        ) : peer.expiryDisabled ? (
+          <span className="inline-flex shrink-0 items-center gap-1 ink-3">
+            <KeyRound aria-hidden="true" className="h-3 w-3" />
+            No expiry
           </span>
         ) : null}
       </div>
@@ -230,16 +214,20 @@ const TailmeshPeerNode: React.FC<NodeProps<Node<PeerNodeData>>> = ({ data }) => 
 
 const TailmeshSubnetNode: React.FC<NodeProps<Node<SubnetNodeData>>> = ({ data }) => {
   const privacy = usePrivacy();
-  const { zone } = data;
+  const { zone, dimmed } = data;
   return (
-    <div className="liquid-glass-subtle w-[224px] rounded-2xl border border-dashed border-amber-400/35 p-3">
-      <Handle id="left" type="target" position={Position.Left} className="!h-1.5 !w-1.5 !border-0 !bg-transparent !opacity-0 !pointer-events-none" />
-      <Handle id="right-tgt" type="target" position={Position.Right} className="!h-1.5 !w-1.5 !border-0 !bg-transparent !opacity-0 !pointer-events-none" />
-      <Handle id="top-tgt" type="target" position={Position.Top} className="!h-1.5 !w-1.5 !border-0 !bg-transparent !opacity-0 !pointer-events-none" />
+    <div
+      style={{ width: CARD_W, height: CARD_H }}
+      className={`liquid-glass-subtle flex flex-col rounded-2xl border border-dashed border-amber-400/35 p-3 transition-opacity duration-200 ${
+        dimmed ? 'opacity-35' : ''
+      }`}
+    >
+      <Handle type="target" position={Position.Left} className={HIDDEN_HANDLE} />
+      <Handle type="source" position={Position.Right} className={HIDDEN_HANDLE} />
       <div className="flex items-center justify-between gap-2">
-        <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold ink-2">
-          <Network className="w-3.5 h-3.5 text-amber-300" />
-          LAN Subnet Zone
+        <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold leading-[18px] ink-2">
+          <Network aria-hidden="true" className="h-3.5 w-3.5 text-amber-300" />
+          LAN subnet
         </span>
         <span
           className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${
@@ -249,111 +237,29 @@ const TailmeshSubnetNode: React.FC<NodeProps<Node<SubnetNodeData>>> = ({ data })
           {zone.approved ? 'Approved' : 'Pending'}
         </span>
       </div>
-      <div className="mt-1.5 font-mono text-xs font-semibold ink-1">
+      <div className="mt-2 truncate font-mono text-[13px] font-semibold ink-1">
         {privacy.redactText(zone.cidr)}
       </div>
-      <div className="mt-0.5 truncate text-[11px] ink-3">
-        via {privacy.redactHostName(zone.routerNodeId || zone.routerPeerId, zone.routerName)}
+      <div className="mt-auto flex min-w-0 items-center gap-1 text-[11px] leading-4 ink-3">
+        <Waypoints aria-hidden="true" className="h-3 w-3 shrink-0 text-amber-300/80" />
+        <span className="truncate">
+          via {privacy.redactHostName(zone.routerNodeId || zone.routerPeerId, zone.routerName)}
+        </span>
       </div>
     </div>
   );
 };
 
-const TailmeshEdgeRenderer: React.FC<EdgeProps<Edge<MeshEdgeData>>> = ({
-  id,
-  sourceX,
-  sourceY,
-  targetX,
-  targetY,
-  sourcePosition,
-  targetPosition,
-  data,
-}) => {
+const TailmeshEdgeRenderer: React.FC<EdgeProps<Edge<MeshEdgeData>>> = ({ id, data }) => {
   const privacy = usePrivacy();
   const meshEdge = data?.meshEdge;
-  const isBlocked = meshEdge?.kind === 'isolation-blocked';
-  const isSubnet = meshEdge?.kind === 'subnet';
-  const isDerp = meshEdge?.connectionType === 'derp';
-  const routeMode = data?.routeMode ?? 'forward';
-  const laneOffset = data?.laneOffset ?? 0;
-  const labelT = data?.labelT ?? 0.5;
+  if (!meshEdge || !data) return null;
+  const isBlocked = meshEdge.kind === 'isolation-blocked';
+  const isSubnet = meshEdge.kind === 'subnet';
+  const isDerp = meshEdge.connectionType === 'derp';
+  const label = data.label;
 
-  let edgePath: string;
-  let labelX: number;
-  let labelY: number;
-
-  if (routeMode === 'top-arch') {
-    const archY = Math.min(-72, Math.min(sourceY, targetY) - 86) - laneOffset;
-    const c1x = sourceX + (targetX - sourceX) * 0.16;
-    const c2x = targetX - (targetX - sourceX) * 0.16;
-    edgePath = `M ${sourceX} ${sourceY} C ${c1x} ${archY}, ${c2x} ${archY}, ${targetX} ${targetY}`;
-    const pt = cubicBezierPoint(labelT, sourceX, sourceY, c1x, archY, c2x, archY, targetX, targetY);
-    labelX = pt.x;
-    labelY = pt.y + (data?.labelOffsetY ?? 0);
-  } else if (routeMode === 'bottom-arch') {
-    const archY = Math.max(sourceY, targetY) + 96 + laneOffset;
-    const c1x = sourceX + (targetX - sourceX) * 0.16;
-    const c2x = targetX - (targetX - sourceX) * 0.16;
-    edgePath = `M ${sourceX} ${sourceY} C ${c1x} ${archY}, ${c2x} ${archY}, ${targetX} ${targetY}`;
-    const pt = cubicBezierPoint(labelT, sourceX, sourceY, c1x, archY, c2x, archY, targetX, targetY);
-    labelX = pt.x;
-    labelY = pt.y + (data?.labelOffsetY ?? 0);
-  } else if (routeMode === 'same-col-left') {
-    const gutterX = Math.min(sourceX, targetX) - 56 - laneOffset;
-    edgePath = `M ${sourceX} ${sourceY} C ${gutterX} ${sourceY}, ${gutterX} ${targetY}, ${targetX} ${targetY}`;
-    const pt = cubicBezierPoint(labelT, sourceX, sourceY, gutterX, sourceY, gutterX, targetY, targetX, targetY);
-    labelX = pt.x;
-    labelY = pt.y + (data?.labelOffsetY ?? 0);
-  } else if (routeMode === 'same-col-right' || routeMode === 'side-gutter-right') {
-    const gutterX = Math.max(sourceX, targetX) + 56 + laneOffset;
-    edgePath = `M ${sourceX} ${sourceY} C ${gutterX} ${sourceY}, ${gutterX} ${targetY}, ${targetX} ${targetY}`;
-    const pt = cubicBezierPoint(labelT, sourceX, sourceY, gutterX, sourceY, gutterX, targetY, targetX, targetY);
-    labelX = pt.x;
-    labelY = pt.y + (data?.labelOffsetY ?? 0);
-  } else {
-    const isVertical = sourcePosition === Position.Top || sourcePosition === Position.Bottom;
-    const span = isVertical ? Math.abs(targetY - sourceY) : Math.abs(targetX - sourceX);
-    const dist = Math.max(36, span * 0.44);
-
-    const cpFor = (x: number, y: number, pos: Position) => {
-      switch (pos) {
-        case Position.Left:
-          return { x: x - dist, y };
-        case Position.Right:
-          return { x: x + dist, y };
-        case Position.Top:
-          return { x, y: y - dist };
-        case Position.Bottom:
-        default:
-          return { x, y: y + dist };
-      }
-    };
-
-    const cp1 = cpFor(sourceX, sourceY, sourcePosition);
-    const cp2 = cpFor(targetX, targetY, targetPosition);
-    if (laneOffset !== 0) {
-      if (isVertical) {
-        cp1.x += laneOffset;
-        cp2.x += laneOffset;
-      } else {
-        cp1.y += laneOffset;
-        cp2.y += laneOffset;
-      }
-    }
-
-    edgePath = `M ${sourceX} ${sourceY} C ${cp1.x} ${cp1.y}, ${cp2.x} ${cp2.y}, ${targetX} ${targetY}`;
-    const pt = cubicBezierPoint(labelT, sourceX, sourceY, cp1.x, cp1.y, cp2.x, cp2.y, targetX, targetY);
-    labelX = pt.x;
-    labelY = pt.y + (data?.labelOffsetY ?? 0);
-  }
-
-  const stroke = isBlocked
-    ? '#fb7185'
-    : isSubnet
-      ? '#e5b95c'
-      : isDerp
-        ? '#fbbf24'
-        : '#34d399';
+  const stroke = isBlocked ? '#fb7185' : isSubnet ? '#e5b95c' : isDerp ? '#fbbf24' : '#34d399';
   const markerKey = isBlocked
     ? 'tm-arrow-blocked'
     : isSubnet
@@ -361,57 +267,57 @@ const TailmeshEdgeRenderer: React.FC<EdgeProps<Edge<MeshEdgeData>>> = ({
       : isDerp
         ? 'tm-arrow-derp'
         : 'tm-arrow-direct';
-
   const dash = isBlocked ? '5 4' : isDerp ? '6 4' : isSubnet ? '3 4' : undefined;
-  const showLabel =
-    isBlocked ||
-    isSubnet ||
-    (data?.showAclPorts && Boolean(meshEdge?.label));
+  const fullLabel = privacy.redactText(meshEdge.label);
+  const chipText = label ? privacy.redactText(label.text) : '';
+  // The accessible name must contain the visible (possibly shortened) chip text.
+  const chipName = fullLabel.includes(chipText) ? fullLabel : `${chipText} (${fullLabel})`;
 
   return (
     <>
       <BaseEdge
-        key={`${id}-${meshEdge?.connectionType || 'direct'}-${isBlocked ? 'blk' : 'ok'}`}
         id={id}
-        path={edgePath}
+        path={data.path}
         markerEnd={`url(#${markerKey})`}
+        interactionWidth={14}
         style={{
           stroke,
-          strokeWidth: data?.isSelected ? 3.1 : 2.25,
+          strokeWidth: data.isSelected ? 3 : 2,
           strokeDasharray: dash,
-          opacity: isBlocked ? 0.95 : 0.92,
+          opacity: data.dimmed ? 0.12 : data.isSelected ? 1 : 0.85,
+          transition: 'opacity 200ms ease',
         }}
       />
-      {showLabel && meshEdge?.label && (
+      {label && (
         <EdgeLabelRenderer>
           <button
             type="button"
-            onClick={() => data?.onSelect?.(meshEdge)}
-            aria-label={`${privacy.redactText(meshEdge.label)}${meshEdge.conditional ? ', conditional' : ''}. Show connection details`}
+            onClick={() => data.onSelect?.(meshEdge)}
+            aria-label={`${chipName}${meshEdge.conditional ? ', conditional' : ''}. Show connection details`}
             title={
               meshEdge.conditional
-                ? `${privacy.redactText(meshEdge.label)} — allowed only when runtime conditions are met (for example a device posture check)`
-                : privacy.redactText(meshEdge.label)
+                ? `${fullLabel} — allowed only when runtime conditions are met (for example a device posture check)`
+                : fullLabel
             }
             style={{
               position: 'absolute',
-              transform: `translate(-50%, -50%) translate(${labelX}px,${labelY}px)`,
+              transform: `translate(-50%, -50%) translate(${label.x}px,${label.y}px)`,
               pointerEvents: 'all',
             }}
-            className={`inline-flex min-h-6 items-center whitespace-nowrap rounded-full px-2.5 py-0.5 font-mono text-[11px] font-medium shadow-sm cursor-pointer transition border ${
+            className={`mesh-chip nodrag nopan inline-flex h-6 items-center whitespace-nowrap rounded-full border px-2.5 font-mono text-[11px] font-medium shadow-sm cursor-pointer transition ${
               isBlocked
                 ? 'pill-err'
                 : isDerp
                   ? 'pill-warn'
                   : 'edge-label-pill hover:border-[var(--surface-border-strong)]'
-            }`}
+            } ${data.isSelected ? 'ring-2 ring-[var(--focus-ring)]' : ''}`}
           >
-            {isBlocked && <ShieldOff className="inline w-2.5 h-2.5 mr-1 -mt-0.5" />}
+            {isBlocked && <ShieldOff aria-hidden="true" className="mr-1 h-2.5 w-2.5" />}
             {!isBlocked && meshEdge.ruleType === 'grant' && (
-              <Shield className="inline w-2.5 h-2.5 mr-1 -mt-0.5 text-emerald-300" />
+              <Shield aria-hidden="true" className="mr-1 h-2.5 w-2.5 text-emerald-300" />
             )}
-            {compactEdgeLabel(privacy.redactText(meshEdge.label))}
-            {meshEdge.conditional && <span className="ml-1 opacity-80">· conditional</span>}
+            {chipText}
+            {meshEdge.conditional && <ShieldQuestion aria-hidden="true" className="ml-1 h-3 w-3 text-amber-300" />}
           </button>
         </EdgeLabelRenderer>
       )}
@@ -444,6 +350,7 @@ interface TailmeshGraphProps {
   selectedEdgeId: string | null;
   onSelectPeer: (peer: TailmeshPeer) => void;
   onSelectEdge: (edge: TailmeshEdge) => void;
+  onClearSelection?: () => void;
 }
 
 const ZONE_META: Record<
@@ -455,19 +362,75 @@ const ZONE_META: Record<
   homeserver: { title: 'Home Vault & Routers', toneClass: 'text-[#dda171]' },
 };
 
-const AutoFitOnLayoutChange: React.FC<{ layoutKey: string; padding: number }> = ({
-  layoutKey,
-  padding,
-}) => {
-  const { fitView } = useReactFlow();
+// Width of the details panel, which docks to the right edge on sm+ screens.
+const INSPECTOR_WIDTH = 448;
+// Below this zoom card text stops being comfortably readable.
+const MIN_FOCUS_ZOOM = 0.8;
+const FOCUS_PAD_X = 56;
+const FOCUS_PAD_Y = 40;
+
+// Fits the whole drawing. While something is selected it instead brings the
+// lit devices into the part of the canvas the details panel leaves uncovered,
+// or, when they would only fit at an unreadable zoom, centres the selection.
+const AutoFitView: React.FC<{
+  layoutKey: string;
+  padding: number;
+  /** Comma-separated ids of the lit devices; empty when nothing is selected. */
+  focusKey: string;
+  /** Device to centre when the lit devices don't fit legibly. */
+  anchorId: string;
+  panToFocus: boolean;
+}> = ({ layoutKey, padding, focusKey, anchorId, panToFocus }) => {
+  const { fitView, setCenter, getZoom, getNodesBounds } = useReactFlow();
   const width = useStore((s) => s.width);
   const height = useStore((s) => s.height);
+  const domNode = useStore((s) => s.domNode);
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      void fitView({ padding, maxZoom: 1, duration: 180 });
+      const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const duration = reduceMotion ? 0 : 240;
+      if (focusKey && panToFocus && domNode && window.matchMedia('(min-width: 640px)').matches) {
+        const rect = domNode.getBoundingClientRect();
+        const panelLeft = window.innerWidth - Math.min(INSPECTOR_WIDTH, window.innerWidth);
+        const covered = Math.max(0, Math.min(rect.width, rect.right - panelLeft));
+        const visibleW = rect.width - covered;
+        if (visibleW >= 320) {
+          const ids = focusKey.split(',');
+          const lit = getNodesBounds(ids);
+          const fitZoom = Math.min(
+            1,
+            (visibleW - 2 * FOCUS_PAD_X) / Math.max(1, lit.width),
+            (rect.height - 2 * FOCUS_PAD_Y) / Math.max(1, lit.height),
+          );
+          if (fitZoom >= MIN_FOCUS_ZOOM) {
+            void fitView({
+              nodes: ids.map((id) => ({ id })),
+              padding: {
+                top: `${FOCUS_PAD_Y}px`,
+                bottom: `${FOCUS_PAD_Y}px`,
+                left: `${FOCUS_PAD_X}px`,
+                right: `${covered + FOCUS_PAD_X}px`,
+              },
+              maxZoom: 1,
+              duration,
+            });
+          } else {
+            const anchor = getNodesBounds([anchorId || ids[0]]);
+            const zoom = Math.min(1, Math.max(MIN_FOCUS_ZOOM, getZoom()));
+            // setCenter centres on the whole canvas; shift so the anchor lands
+            // in the middle of the uncovered part instead.
+            void setCenter(anchor.x + anchor.width / 2 + covered / 2 / zoom, anchor.y + anchor.height / 2, {
+              zoom,
+              duration,
+            });
+          }
+          return;
+        }
+      }
+      void fitView({ padding, maxZoom: 1, duration });
     }, 30);
     return () => window.clearTimeout(timer);
-  }, [fitView, layoutKey, padding, width, height]);
+  }, [fitView, setCenter, getZoom, getNodesBounds, layoutKey, padding, width, height, focusKey, anchorId, panToFocus, domNode]);
   return null;
 };
 
@@ -481,6 +444,7 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
   selectedEdgeId,
   onSelectPeer,
   onSelectEdge,
+  onClearSelection,
 }) => {
   const [isNarrow, setIsNarrow] = useState(() =>
     typeof window !== 'undefined' ? window.matchMedia('(max-width: 767px)').matches : false,
@@ -507,453 +471,78 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
 
   const verticalLayout = isNarrow;
 
-  const { nodes, edges, bounds } = useMemo(() => {
-    const visiblePeerIds = new Set(peers.map((p) => p.id));
-    const originId = snapshot.self?.id ?? peers.find((p) => p.connectionType === 'self')?.id;
+  const layout = useMemo(
+    () =>
+      layoutMesh({
+        peers,
+        subnetZones: snapshot.subnetZones,
+        edges: snapshot.edges,
+        originId: snapshot.self?.id ?? peers.find((p) => p.connectionType === 'self')?.id,
+        vertical: verticalLayout,
+        showSubnetZones,
+        showAclPorts,
+        showBlocked: showBlockedBoundaries,
+        focusPeerId: selectedPeerId,
+        focusEdgeId: selectedEdgeId,
+      }),
+    [
+      peers,
+      snapshot.subnetZones,
+      snapshot.edges,
+      snapshot.self?.id,
+      verticalLayout,
+      showSubnetZones,
+      showAclPorts,
+      showBlockedBoundaries,
+      selectedPeerId,
+      selectedEdgeId,
+    ],
+  );
+  const { bounds } = layout;
+  const originId = snapshot.self?.id ?? peers.find((p) => p.connectionType === 'self')?.id;
 
-    const cols: Record<TailmeshPeer['zone'], TailmeshPeer[]> = {
-      admin: [],
-      'cloud-edge': [],
-      homeserver: [],
-    };
-    for (const p of peers) {
-      cols[p.zone].push(p);
-    }
-
-    // Sort online + origin first, offline last so active lines stay in upper clear space
-    for (const z of ['admin', 'cloud-edge', 'homeserver'] as const) {
-      cols[z].sort((a, b) => {
-        if ((a.id === originId) !== (b.id === originId)) return a.id === originId ? -1 : 1;
-        if (a.online !== b.online) return a.online ? -1 : 1;
-        return a.hostName.localeCompare(b.hostName);
-      });
-    }
-
-    const visibleZones = showSubnetZones
-      ? snapshot.subnetZones.filter((z) => visiblePeerIds.has(z.routerPeerId))
-      : [];
-
-    // Collapse empty bands/columns cleanly
-    const activeColumns: Array<{
-      key: TailmeshPeer['zone'] | 'subnets';
-      count: number;
-    }> = [];
-    for (const z of ['admin', 'cloud-edge', 'homeserver'] as const) {
-      if (cols[z].length > 0) activeColumns.push({ key: z, count: cols[z].length });
-    }
-    if (visibleZones.length > 0) {
-      activeColumns.push({ key: 'subnets', count: visibleZones.length });
-    }
-
-    const colIndexByKey = new Map<string, number>();
-    activeColumns.forEach((c, idx) => {
-      colIndexByKey.set(c.key, idx);
-    });
-
+  const nodes = useMemo(() => {
     const rfNodes: Array<
       Node<PeerNodeData> | Node<SubnetNodeData> | Node<ZoneHeaderData> | Node<Record<string, unknown>>
     > = [];
-    const nodePosById = new Map<string, { colIdx: number; rowIdx: number; vIdx: number; y: number }>();
-    const visibleZoneIds = new Set<string>();
-    let nextVIdx = 0;
-
-    if (verticalLayout) {
-      let cursorY = 16;
-      const V_NODE_STEP = 138;
-      const V_BAND_GAP = 54;
-
-      for (const z of ['admin', 'cloud-edge', 'homeserver'] as const) {
-        const list = cols[z];
-        if (list.length === 0) continue;
-        const colIdx = colIndexByKey.get(z)!;
-        const onlineCnt = list.filter((p) => p.online).length;
-
-        rfNodes.push({
-          id: `header-${z}`,
-          type: 'tailmeshZoneHeader',
-          position: { x: 24, y: cursorY },
-          draggable: false,
-          selectable: false,
-          data: {
-            title: ZONE_META[z].title,
-            countLabel: `${onlineCnt}/${list.length} online`,
-            toneClass: ZONE_META[z].toneClass,
-          },
-        });
-        cursorY += 36;
-
-        list.forEach((peer, idx) => {
-          const y = cursorY + idx * V_NODE_STEP;
-          nodePosById.set(peer.id, { colIdx, rowIdx: idx, vIdx: nextVIdx++, y });
-          rfNodes.push({
-            id: peer.id,
-            type: 'tailmeshPeer',
-            position: { x: 24, y },
-            data: {
-              peer,
-              isOrigin: peer.id === originId,
-              isSelected: selectedPeerId === peer.id,
-              onSelect: onSelectPeer,
-            },
-          });
-        });
-
-        cursorY += list.length * V_NODE_STEP + V_BAND_GAP;
-      }
-
-      if (visibleZones.length > 0) {
-        const colIdx = colIndexByKey.get('subnets')!;
-        rfNodes.push({
-          id: 'header-subnets',
-          type: 'tailmeshZoneHeader',
-          position: { x: 24, y: cursorY },
-          draggable: false,
-          selectable: false,
-          data: {
-            title: 'LAN Subnets',
-            countLabel: `${visibleZones.length} CIDR`,
-            toneClass: 'text-[#d8b56b]',
-          },
-        });
-        cursorY += 36;
-
-        visibleZones.forEach((zone, idx) => {
-          visibleZoneIds.add(zone.id);
-          const y = cursorY + idx * V_NODE_STEP;
-          nodePosById.set(zone.id, { colIdx, rowIdx: idx, vIdx: nextVIdx++, y });
-          rfNodes.push({
-            id: zone.id,
-            type: 'tailmeshSubnet',
-            position: { x: 34, y },
-            data: { zone },
-          });
-        });
-      }
-    } else {
-      const colXByKey = new Map<string, number>();
-      activeColumns.forEach((c, idx) => {
-        colXByKey.set(c.key, 24 + idx * COL_STEP);
+    for (const h of layout.headers) {
+      rfNodes.push({
+        id: h.id,
+        type: 'tailmeshZoneHeader',
+        position: { x: h.x, y: h.y },
+        draggable: false,
+        selectable: false,
+        focusable: false,
+        data: { title: ZONE_META[h.zone].title, online: h.online, total: h.total, toneClass: ZONE_META[h.zone].toneClass },
       });
-
-      const ROW_GAP = 140;
-      const maxColCount = Math.max(1, ...activeColumns.map((c) => c.count));
-      const totalHeight = maxColCount * ROW_GAP;
-
-      for (const z of ['admin', 'cloud-edge', 'homeserver'] as const) {
-        const list = cols[z];
-        if (list.length === 0) continue;
-        const x = colXByKey.get(z)!;
-        const colIdx = colIndexByKey.get(z)!;
-        const onlineCnt = list.filter((p) => p.online).length;
-
+    }
+    for (const c of layout.cards) {
+      const dimmed = layout.dimmedCardIds.has(c.id);
+      if (c.peer) {
         rfNodes.push({
-          id: `header-${z}`,
-          type: 'tailmeshZoneHeader',
-          position: { x, y: -36 },
-          draggable: false,
-          selectable: false,
+          id: c.id,
+          type: 'tailmeshPeer',
+          position: { x: c.x, y: c.y },
+          // The card itself is the keyboard target; skip React Flow's wrapper tab stop.
+          focusable: false,
           data: {
-            title: ZONE_META[z].title,
-            countLabel: `${onlineCnt}/${list.length} online`,
-            toneClass: ZONE_META[z].toneClass,
+            peer: c.peer,
+            isOrigin: c.peer.id === originId,
+            isSelected: selectedPeerId === c.peer.id,
+            dimmed,
+            onSelect: onSelectPeer,
           },
         });
-
-        const colHeight = list.length * ROW_GAP;
-        const startY = Math.max(8, (totalHeight - colHeight) / 2);
-        list.forEach((peer, idx) => {
-          const y = startY + idx * ROW_GAP;
-          nodePosById.set(peer.id, { colIdx, rowIdx: idx, vIdx: nextVIdx++, y });
-          rfNodes.push({
-            id: peer.id,
-            type: 'tailmeshPeer',
-            position: { x, y },
-            data: {
-              peer,
-              isOrigin: peer.id === originId,
-              isSelected: selectedPeerId === peer.id,
-              onSelect: onSelectPeer,
-            },
-          });
-        });
-      }
-
-      if (visibleZones.length > 0) {
-        const x = colXByKey.get('subnets')!;
-        const colIdx = colIndexByKey.get('subnets')!;
+      } else if (c.subnet) {
         rfNodes.push({
-          id: 'header-subnets',
-          type: 'tailmeshZoneHeader',
-          position: { x, y: -36 },
-          draggable: false,
-          selectable: false,
-          data: {
-            title: 'LAN Subnets',
-            countLabel: `${visibleZones.length} CIDR`,
-            toneClass: 'text-[#d8b56b]',
-          },
-        });
-
-        const zHeight = visibleZones.length * ROW_GAP;
-        const startY = Math.max(8, (totalHeight - zHeight) / 2);
-        visibleZones.forEach((zone, idx) => {
-          visibleZoneIds.add(zone.id);
-          const y = startY + idx * ROW_GAP;
-          nodePosById.set(zone.id, { colIdx, rowIdx: idx, vIdx: nextVIdx++, y });
-          rfNodes.push({
-            id: zone.id,
-            type: 'tailmeshSubnet',
-            position: { x, y },
-            data: { zone },
-          });
+          id: c.id,
+          type: 'tailmeshSubnet',
+          position: { x: c.x, y: c.y },
+          data: { zone: c.subnet, dimmed },
         });
       }
     }
-
-    const candidateEdges = snapshot.edges.filter((e) => {
-      if (e.kind === 'isolation-blocked' && !showBlockedBoundaries) return false;
-      if (e.kind === 'subnet' && !showSubnetZones) return false;
-      const srcOk = visiblePeerIds.has(e.sourcePeerId);
-      const dstOk = visiblePeerIds.has(e.targetPeerId) || visibleZoneIds.has(e.targetPeerId);
-      return srcOk && dstOk;
-    });
-
-    // Separate directional groups cleanly per source node
-    const forwardGroups = new Map<string, TailmeshEdge[]>();
-    const leftwardGroups = new Map<string, TailmeshEdge[]>();
-    const pairGroups = new Map<string, TailmeshEdge[]>();
-    for (const e of candidateEdges) {
-      const sPos = nodePosById.get(e.sourcePeerId) ?? { colIdx: 0, rowIdx: 0, vIdx: 0, y: 0 };
-      const dPos = nodePosById.get(e.targetPeerId) ?? { colIdx: 1, rowIdx: 0, vIdx: 1, y: 0 };
-      const delta = dPos.colIdx - sPos.colIdx;
-      if (delta === -1) {
-        const lg = leftwardGroups.get(e.sourcePeerId) || [];
-        lg.push(e);
-        leftwardGroups.set(e.sourcePeerId, lg);
-      } else if (delta === 1) {
-        const fg = forwardGroups.get(e.sourcePeerId) || [];
-        fg.push(e);
-        forwardGroups.set(e.sourcePeerId, fg);
-      }
-
-      const pk = `${e.sourcePeerId}->${e.targetPeerId}`;
-      const pg = pairGroups.get(pk) || [];
-      pg.push(e);
-      pairGroups.set(pk, pg);
-    }
-
-    for (const fg of forwardGroups.values()) {
-      fg.sort((a, b) => (nodePosById.get(a.targetPeerId)?.y ?? 0) - (nodePosById.get(b.targetPeerId)?.y ?? 0));
-    }
-    for (const lg of leftwardGroups.values()) {
-      lg.sort((a, b) => (nodePosById.get(a.targetPeerId)?.y ?? 0) - (nodePosById.get(b.targetPeerId)?.y ?? 0));
-    }
-
-    // Sort gutter/arch edges by span ascending so shorter paths nest inside longer arcs cleanly
-    const orderedEdges = [...candidateEdges].sort((a, b) => {
-      const aSrc = nodePosById.get(a.sourcePeerId);
-      const aDst = nodePosById.get(a.targetPeerId);
-      const bSrc = nodePosById.get(b.sourcePeerId);
-      const bDst = nodePosById.get(b.targetPeerId);
-      const aSpan = verticalLayout
-        ? Math.abs((aDst?.vIdx ?? 0) - (aSrc?.vIdx ?? 0))
-        : Math.abs((aDst?.colIdx ?? 0) - (aSrc?.colIdx ?? 0)) * 1000 + Math.abs((aDst?.y ?? 0) - (aSrc?.y ?? 0));
-      const bSpan = verticalLayout
-        ? Math.abs((bDst?.vIdx ?? 0) - (bSrc?.vIdx ?? 0))
-        : Math.abs((bDst?.colIdx ?? 0) - (bSrc?.colIdx ?? 0)) * 1000 + Math.abs((bDst?.y ?? 0) - (bSrc?.y ?? 0));
-      return aSpan - bSpan;
-    });
-
-    let topArchCounter = 0;
-    let bottomArchCounter = 0;
-    let sameColCounter = 0;
-    let rightGutterCounter = 0;
-    const FORWARD_T_SLOTS = [0.42, 0.58, 0.34, 0.66];
-    const GUTTER_T_SLOTS = [0.36, 0.64, 0.5, 0.28, 0.72];
-
-    const rfEdges: Edge<MeshEdgeData>[] = orderedEdges.map((e) => {
-      const srcPos = nodePosById.get(e.sourcePeerId) ?? { colIdx: 0, rowIdx: 0, vIdx: 0, y: 0 };
-      const dstPos = nodePosById.get(e.targetPeerId) ?? { colIdx: 1, rowIdx: 0, vIdx: 1, y: 0 };
-      const colDelta = dstPos.colIdx - srcPos.colIdx;
-
-      const fwdList = forwardGroups.get(e.sourcePeerId) || [];
-      const fwdIdx = Math.max(0, fwdList.indexOf(e));
-      const leftList = leftwardGroups.get(e.sourcePeerId) || [];
-      const leftIdx = Math.max(0, leftList.indexOf(e));
-      const pairList = pairGroups.get(`${e.sourcePeerId}->${e.targetPeerId}`) || [e];
-      const pairIdx = pairList.indexOf(e);
-
-      let sourceHandle: string;
-      let targetHandle = 'left';
-      let routeMode: MeshEdgeData['routeMode'] = 'forward';
-      let laneOffset = 0;
-      let labelT = 0.5;
-      let labelOffsetY = 0;
-
-      if (verticalLayout) {
-        if (dstPos.vIdx === srcPos.vIdx + 1) {
-          // Immediately adjacent card below with zero cards in between
-          routeMode = 'forward';
-          sourceHandle = 'bottom';
-          targetHandle = 'top-tgt';
-          if (pairList.length > 1) {
-            laneOffset = pairIdx === 0 ? -24 : 26;
-            labelT = pairIdx === 0 ? 0.36 : 0.66;
-          }
-        } else if (dstPos.vIdx < srcPos.vIdx || colDelta === 1) {
-          // Upward edges or adjacent-band downward skips route cleanly along right gutter lanes
-          routeMode = 'side-gutter-right';
-          sourceHandle = 'right';
-          targetHandle = 'right-tgt';
-          laneOffset = 10 + rightGutterCounter * 24;
-          labelT = GUTTER_T_SLOTS[rightGutterCounter % GUTTER_T_SLOTS.length];
-          rightGutterCounter += 1;
-        } else {
-          // Longer downward skips (same-band or colDelta >= 2) route along left gutter lanes
-          routeMode = 'same-col-left';
-          sourceHandle = 'left-src';
-          targetHandle = 'left';
-          laneOffset = 10 + sameColCounter * 24;
-          labelT = GUTTER_T_SLOTS[sameColCounter % GUTTER_T_SLOTS.length];
-          sameColCounter += 1;
-        }
-      } else if (colDelta >= 2) {
-        // Multi-column forward jump cleanly arches OVER middle columns
-        routeMode = 'top-arch';
-        sourceHandle = 'top';
-        targetHandle = 'top-tgt';
-        laneOffset = topArchCounter * 44;
-        labelT = GUTTER_T_SLOTS[topArchCounter % GUTTER_T_SLOTS.length];
-        topArchCounter += 1;
-        labelOffsetY = -2;
-      } else if (colDelta <= -2) {
-        // Multi-column reverse jump cleanly arches UNDER middle columns
-        routeMode = 'bottom-arch';
-        sourceHandle = 'bottom';
-        targetHandle = 'bottom-tgt';
-        laneOffset = bottomArchCounter * 36;
-        labelT = GUTTER_T_SLOTS[bottomArchCounter % GUTTER_T_SLOTS.length];
-        bottomArchCounter += 1;
-        labelOffsetY = 2;
-      } else if (colDelta === -1) {
-        // Adjacent leftward column connects cleanly left<-right across inter-column gap
-        routeMode = 'forward';
-        const leftSlots = leftList.length >= 3 ? ['left-src-top', 'left-src', 'left-src-bottom'] : ['left-src-top', 'left-src-bottom'];
-        sourceHandle = leftList.length <= 1 ? 'left-src' : leftSlots[Math.min(leftSlots.length - 1, Math.floor((leftIdx / Math.max(1, leftList.length - 1)) * (leftSlots.length - 1)))];
-        targetHandle = dstPos.y < srcPos.y - 35 ? 'right-tgt-bottom' : dstPos.y > srcPos.y + 35 ? 'right-tgt-top' : 'right-tgt';
-        labelT = leftList.length <= 1 ? 0.5 : FORWARD_T_SLOTS[leftIdx % FORWARD_T_SLOTS.length];
-
-        if (pairList.length > 1) {
-          if (pairIdx === 0) {
-            sourceHandle = 'left-src-top';
-            targetHandle = 'right-tgt-top';
-            laneOffset = -26;
-            labelT = 0.38;
-            labelOffsetY = -8;
-          } else {
-            sourceHandle = 'left-src-bottom';
-            targetHandle = 'right-tgt-bottom';
-            laneOffset = 28;
-            labelT = 0.64;
-            labelOffsetY = 10;
-          }
-        }
-      } else if (colDelta === 0) {
-        // Directly stacked vertical neighbor connects down cleanly; non-adjacent uses clear side gutter
-        if (dstPos.rowIdx === srcPos.rowIdx + 1) {
-          routeMode = 'forward';
-          sourceHandle = 'bottom';
-          targetHandle = 'top-tgt';
-        } else {
-          const useRightGutter = leftList.length > 0 && fwdList.length === 0;
-          routeMode = useRightGutter ? 'same-col-right' : 'same-col-left';
-          sourceHandle = useRightGutter ? 'right' : 'left-src';
-          targetHandle = useRightGutter ? 'right-tgt' : 'left';
-          laneOffset = sameColCounter * 34;
-          labelT = GUTTER_T_SLOTS[sameColCounter % GUTTER_T_SLOTS.length];
-          sameColCounter += 1;
-        }
-      } else {
-        // Adjacent forward column (colDelta === 1)
-        const rightSlots = fwdList.length >= 3 ? ['right-top', 'right', 'right-bottom'] : ['right-top', 'right-bottom'];
-        sourceHandle = fwdList.length <= 1 ? 'right' : rightSlots[Math.min(rightSlots.length - 1, Math.floor((fwdIdx / Math.max(1, fwdList.length - 1)) * (rightSlots.length - 1)))];
-        labelT = fwdList.length <= 1 ? 0.5 : FORWARD_T_SLOTS[fwdIdx % FORWARD_T_SLOTS.length];
-
-        if (pairList.length > 1) {
-          if (pairIdx === 0) {
-            sourceHandle = 'right-top';
-            targetHandle = 'left-top';
-            laneOffset = -26;
-            labelT = 0.38;
-            labelOffsetY = -8;
-          } else {
-            sourceHandle = 'right-bottom';
-            targetHandle = 'left-bottom';
-            laneOffset = 28;
-            labelT = 0.64;
-            labelOffsetY = 10;
-          }
-        } else if (dstPos.y < srcPos.y - 35) {
-          targetHandle = 'left-bottom';
-        } else if (dstPos.y > srcPos.y + 35) {
-          targetHandle = 'left-top';
-        }
-      }
-
-      return {
-        id: e.id,
-        source: e.sourcePeerId,
-        target: e.targetPeerId,
-        sourceHandle,
-        targetHandle,
-        type: 'tailmeshEdge',
-        data: {
-          meshEdge: e,
-          showAclPorts,
-          isSelected: selectedEdgeId === e.id,
-          routeMode,
-          laneOffset,
-          labelT,
-          labelOffsetY,
-          onSelect: onSelectEdge,
-        },
-      };
-    });
-
-    // Measure the drawing, including arcs and gutter lanes that leave the node grid.
-    const bounds: GraphBounds = emptyBounds();
-    const rectById = new Map<string, { x: number; y: number; w: number; h: number }>();
-    for (const n of rfNodes) {
-      const w = n.type === 'tailmeshSubnet' ? SUBNET_W : PEER_W;
-      const h =
-        n.type === 'tailmeshSubnet' ? SUBNET_H : n.type === 'tailmeshZoneHeader' ? HEADER_H : PEER_H;
-      rectById.set(n.id, { x: n.position.x, y: n.position.y, w, h });
-      includeRect(bounds, n.position.x, n.position.y, w, h);
-    }
-    for (const e of rfEdges) {
-      const src = rectById.get(e.source);
-      const dst = rectById.get(e.target);
-      const d = e.data;
-      if (!src || !dst || !d) continue;
-      const lane = d.laneOffset;
-      const me = d.meshEdge;
-      const labelShown =
-        Boolean(me.label) && (me.kind === 'isolation-blocked' || me.kind === 'subnet' || d.showAclPorts);
-      const labelHalfW = labelShown ? edgeLabelHalfWidth(me.label ?? '', Boolean(me.conditional)) : 6;
-      if (d.routeMode === 'top-arch') {
-        const endY = Math.min(src.y, dst.y);
-        includeRect(bounds, src.x, bezierPeak(endY, Math.min(-72, endY - 86) - lane) - LABEL_HALF_H);
-      } else if (d.routeMode === 'bottom-arch') {
-        const endY = Math.max(src.y + src.h, dst.y + dst.h);
-        includeRect(bounds, src.x, bezierPeak(endY, endY + 96 + lane) + LABEL_HALF_H);
-      } else if (d.routeMode === 'same-col-left') {
-        const endX = Math.min(src.x, dst.x);
-        includeRect(bounds, bezierPeak(endX, endX - 56 - lane) - labelHalfW, src.y);
-      } else if (d.routeMode === 'same-col-right' || d.routeMode === 'side-gutter-right') {
-        const endX = Math.max(src.x + src.w, dst.x + dst.w);
-        includeRect(bounds, bezierPeak(endX, endX + 56 + lane) + labelHalfW, src.y);
-      }
-    }
+    // Invisible corner nodes so fitView, which only measures nodes, keeps every line in view.
     if (Number.isFinite(bounds.minX)) {
       const corners = [
         ['spacer-top-left', bounds.minX, bounds.minY],
@@ -971,22 +560,35 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
         });
       }
     }
+    return rfNodes;
+  }, [layout, bounds, originId, selectedPeerId, onSelectPeer]);
 
-    return { nodes: rfNodes, edges: rfEdges, bounds };
-  }, [
-    peers,
-    snapshot.self?.id,
-    snapshot.subnetZones,
-    snapshot.edges,
-    showSubnetZones,
-    showAclPorts,
-    showBlockedBoundaries,
-    selectedPeerId,
-    selectedEdgeId,
-    onSelectPeer,
-    onSelectEdge,
-    verticalLayout,
-  ]);
+  const edges = useMemo(() => {
+    const rfEdges: Edge<MeshEdgeData>[] = layout.edges.map((e) => ({
+      id: e.id,
+      source: e.edge.sourcePeerId,
+      target: e.edge.targetPeerId,
+      type: 'tailmeshEdge',
+      zIndex: selectedEdgeId === e.id ? 2 : e.dimmed ? 0 : 1,
+      data: {
+        meshEdge: e.edge,
+        path: e.path,
+        label: e.label,
+        dimmed: e.dimmed,
+        isSelected: selectedEdgeId === e.id,
+        onSelect: onSelectEdge,
+      },
+    }));
+    // Faded lines first so lit ones are drawn on top.
+    return rfEdges.sort((a, b) => (a.zIndex ?? 0) - (b.zIndex ?? 0));
+  }, [layout, selectedEdgeId, onSelectEdge]);
+
+  const handleEdgeClick = useCallback<EdgeMouseHandler<Edge<MeshEdgeData>>>(
+    (_event, edge) => {
+      if (edge.data?.meshEdge) onSelectEdge(edge.data.meshEdge);
+    },
+    [onSelectEdge],
+  );
 
   const nodeIdsSig = nodes.map((n) => n.id).join(',');
   const boundsSig = `${Math.round(bounds.maxX - bounds.minX)}x${Math.round(bounds.maxY - bounds.minY)}`;
@@ -995,6 +597,13 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
   // On phones the inline graph is a tall, static diagram so the page scrolls
   // normally; fullscreen keeps pan and zoom.
   const staticCanvas = verticalLayout && !isFullscreen;
+  const focusKey =
+    selectedPeerId || selectedEdgeId
+      ? layout.cards
+          .filter((c) => !layout.dimmedCardIds.has(c.id))
+          .map((c) => c.id)
+          .join(',')
+      : '';
   const aspectRatio = canvasAspectRatio(bounds, verticalLayout ? 300 : 960);
 
   const canvasNode = (
@@ -1031,8 +640,18 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
             <span className="h-[2.5px] w-3.5 border-t-2 border-dotted border-amber-500" />
             Subnet
           </span>
+          <span className="inline-flex items-center gap-1.5">
+            <ShieldQuestion aria-hidden="true" className="h-3 w-3 text-amber-300" />
+            Conditional
+          </span>
         </div>
 
+        <div className="flex items-center gap-3">
+        <span className="hidden text-[11px] ink-3 md:inline">
+          {selectedPeerId || selectedEdgeId
+            ? 'Showing the selected links · click empty space or press Esc to see all'
+            : 'Select a device or line to trace its links'}
+        </span>
         <button
           type="button"
           onClick={() => setIsFullscreen((v) => !v)}
@@ -1053,6 +672,7 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
             </>
           )}
         </button>
+        </div>
       </div>
 
       {/* Interactive Canvas: sized to the drawing's aspect ratio so it opens readable, without dead space */}
@@ -1098,6 +718,10 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
           nodeTypes={nodeTypes}
           edgeTypes={edgeTypes}
           nodesConnectable={false}
+          nodesDraggable={false}
+          onEdgeClick={handleEdgeClick}
+          onPaneClick={onClearSelection}
+          className="tailmesh-flow"
           preventScrolling={isFullscreen}
           panOnDrag={!staticCanvas}
           zoomOnScroll={!staticCanvas}
@@ -1109,7 +733,13 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
           maxZoom={1.5}
           proOptions={{ hideAttribution: true }}
         >
-          <AutoFitOnLayoutChange layoutKey={layoutKey} padding={fitPadding} />
+          <AutoFitView
+            layoutKey={layoutKey}
+            padding={fitPadding}
+            focusKey={focusKey}
+            anchorId={selectedPeerId ?? ''}
+            panToFocus={!staticCanvas}
+          />
           <Background color="rgba(255,255,255,0.06)" gap={24} size={1} />
           {!staticCanvas && <Controls showInteractive={false} />}
         </ReactFlow>

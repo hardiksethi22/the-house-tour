@@ -40,6 +40,31 @@ test.describe('desktop journeys', () => {
     }
   });
 
+  test('Tailmesh graph traces a selection while the inspector stays non-modal', async ({ page }) => {
+    await page.goto('/#/tailmesh');
+    const graph = page.locator('.tailmesh-flow');
+    const card = (name: string) => graph.getByRole('button', { name: new RegExp(`^${escapeRegExp(name)}\\b`) });
+
+    // Selecting one link lights only its two ends; everything else fades.
+    await graph.getByRole('button', { name: /^:22000\b.*conditional/ }).click();
+    const linkPanel = page.getByRole('dialog', { name: ':22000' });
+    await expect(linkPanel).toHaveAttribute('aria-modal', 'false');
+    await expect(card(VISIBLE_HOST)).not.toHaveClass(/opacity-35/);
+    await expect(card('workstation')).toHaveClass(/opacity-35/);
+
+    // The graph stays interactive behind the panel, including from the keyboard.
+    await card('workstation').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('dialog', { name: 'workstation' })).toBeVisible();
+    await expect(card('workstation')).toHaveAttribute('aria-pressed', 'true');
+
+    // Clicking empty canvas clears the trace.
+    await graph.locator('.react-flow__pane').click({ position: { x: 8, y: 8 } });
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(graph.locator('.opacity-35')).toHaveCount(0);
+    await expectViewSettled(page);
+  });
+
   test('Tailmesh matrix distinguishes conditional (posture-gated) access', async ({ page }) => {
     await page.goto('/#/tailmesh');
     const modes = page.getByRole('group', { name: 'Tailmesh view mode' });

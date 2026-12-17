@@ -70,8 +70,21 @@ releases may contain behaviour changes; they are always listed under **Changed**
   (YAML errors include line and column) and link to the configuration
   reference; port-in-use and permission errors are explained instead of
   crashing with a stack trace. Polling starts only after the port is bound.
+- Glass surfaces (navigation rail, toolbars, detail panels) regained their
+  backdrop blur in Chromium-based browsers: the CSS minifier had dropped the
+  unprefixed `backdrop-filter` and shipped only the `-webkit-` form.
+- Tailmesh link chips are drawn above the lines they label and stay legible.
 
 ### Changed
+
+- The Tailmesh graph was redesigned for readability. Devices sit on an even
+  grid with uniform gaps, and subnets hang under their router. Lines are
+  routed through the gaps and never cross a device. Allow-everything (`*:*`)
+  links are unlabelled until traced. Selecting a device or a link dims
+  everything else and pans the selection into view beside the details panel.
+  On tablet and desktop that panel no longer blurs the page, so the graph
+  stays interactive; click empty canvas or press Esc to clear. Device cards
+  are keyboard-operable.
 
 - Views and the terminal are code-split: entry JavaScript dropped from 1,218 kB
   to 491 kB (119 kB brotli). Hashed assets are served precompressed with
