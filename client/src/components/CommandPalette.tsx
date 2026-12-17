@@ -419,6 +419,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               }
             }}
             placeholder="Jump to view, flow, SSH, app, theme..."
+            aria-label="Search commands and destinations"
             className="w-full bg-transparent text-base sm:text-sm ink-1 placeholder:text-zinc-500 focus:outline-none"
           />
           <button

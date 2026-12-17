@@ -725,6 +725,7 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search findings..."
+                aria-label="Search findings"
                 className="w-full sm:w-44 bg-transparent text-xs ink-1 placeholder:text-zinc-500 focus:outline-none"
               />
             </div>
@@ -947,6 +948,7 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
                     value={ackReason}
                     onChange={(e) => setAckReason(e.target.value)}
                     placeholder="Justification (e.g. Protected by cloud VCN security list)"
+                    aria-label="Acceptance justification"
                     className="w-full rounded-xl bg-black/35 border border-white/10 px-3 py-2 text-xs ink-1 focus:outline-none focus:border-white/30"
                   />
                   <label className="flex items-center justify-between gap-2 text-[11px] ink-3">

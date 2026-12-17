@@ -1685,6 +1685,8 @@ export const App: React.FC = () => {
                 value={passwordInput}
                 onChange={(e) => setPasswordInput(e.target.value)}
                 placeholder="Admin password"
+                aria-label="Admin password"
+                autoComplete="current-password"
                 className="surface-chip w-full rounded-xl px-3 py-2 text-sm ink-1 placeholder:text-zinc-500 focus:outline-none focus:border-white/35"
               />
               {loginError && <p className="text-xs text-rose-300">{loginError}</p>}
