@@ -282,6 +282,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   // Tailmesh & Security Audit Workspace Sync
   const [tailmeshViewMode, setTailmeshViewMode] = useState<TailmeshViewMode>('graph');
   const [auditNodeFilter, setAuditNodeFilter] = useState<string | null>(null);
+  const [tailmeshFocusNode, setTailmeshFocusNode] = useState<string | null>(null);
   const [auditCriticalCount, setAuditCriticalCount] = useState(0);
   const [auditWarningCount, setAuditWarningCount] = useState(0);
   const [pendingAuditRun, setPendingAuditRun] = useState(false);
@@ -458,6 +459,21 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     },
     [navigate],
   );
+
+  // A host deep link filters the audit once; leaving the page consumes it.
+  useEffect(() => {
+    if (page !== 'audit') setAuditNodeFilter(null);
+  }, [page]);
+
+  const showInTailmesh = useCallback(
+    (serverId: string) => {
+      setTailmeshFocusNode(serverId);
+      setTailmeshViewMode('graph');
+      navigate('tailmesh');
+    },
+    [navigate],
+  );
+  const clearTailmeshFocus = useCallback(() => setTailmeshFocusNode(null), []);
 
   const handleBrandIconClick = useCallback(() => {
     navigate('overview');
@@ -864,6 +880,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                             }}
                             onDiagnoseHost={(id) => openDoctor('all', id)}
                             onViewSecurityFindings={viewSecurityFindings}
+                            onShowInTailmesh={showInTailmesh}
                           />
                         ))}
                       </div>
@@ -947,6 +964,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                     refreshIntervalMs={appearance.refreshIntervalSec * 1000}
                     overviewTimestamp={overview?.timestamp}
                     onChangeViewMode={setTailmeshViewMode}
+                    focusNodeId={tailmeshFocusNode}
+                    onFocusConsumed={clearTailmeshFocus}
                     onViewHost={(serverId) => {
                       setServersHostFilter(serverId);
                       setServersSectionTab('nodes');
@@ -993,6 +1012,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                     onCheckUpdates={onCheckUpdates}
                     onDiagnoseHost={(id) => openDoctor('all', id)}
                     onViewSecurityFindings={viewSecurityFindings}
+                    onShowInTailmesh={showInTailmesh}
                   />
                 )}
 
