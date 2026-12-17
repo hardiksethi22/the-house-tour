@@ -186,15 +186,15 @@
   /* Apple frosted window chrome (Sidebars, Topbar, Inspector) */
   .glass-rail {
     background: var(--surface-rail);
-    backdrop-filter: blur(28px) saturate(165%);
     -webkit-backdrop-filter: blur(28px) saturate(165%);
+    backdrop-filter: blur(28px) saturate(165%);
   }
 
   /* High-opacity sticky/fixed navigation chrome to prevent scroll bleed-through */
   .glass-chrome {
     background: var(--surface-chrome);
-    backdrop-filter: blur(22px) saturate(165%);
     -webkit-backdrop-filter: blur(22px) saturate(165%);
+    backdrop-filter: blur(22px) saturate(165%);
   }
 
   .glass-terminal-chrome {
@@ -237,8 +237,8 @@
     background:
       linear-gradient(180deg, rgba(255, 255, 255, 0.048) 0%, rgba(255, 255, 255, 0.008) 100%),
       var(--surface-card);
-    backdrop-filter: blur(24px) saturate(160%);
     -webkit-backdrop-filter: blur(24px) saturate(160%);
+    backdrop-filter: blur(24px) saturate(160%);
     border: 1px solid var(--surface-border);
     box-shadow:
       0 1px 2px rgba(0, 0, 0, 0.36),
@@ -464,6 +464,24 @@
     color: #be123c;
     border-color: rgba(225, 29, 72, 0.26);
   }
+
+  /* Tailmesh chips sit on top of the lines they label, so they need a solid fill
+     and a layer above the edge SVGs (which React Flow lifts to z-index 1+). */
+  .tailmesh-flow .react-flow__edgelabel-renderer {
+    z-index: 4;
+  }
+  .mesh-chip.pill-err {
+    background: linear-gradient(rgba(244, 63, 94, 0.16), rgba(244, 63, 94, 0.16)), var(--edge-label-bg);
+  }
+  .mesh-chip.pill-warn {
+    background: linear-gradient(rgba(245, 158, 11, 0.15), rgba(245, 158, 11, 0.15)), var(--edge-label-bg);
+  }
+  [data-theme="white"] .mesh-chip.pill-err {
+    background: linear-gradient(rgba(225, 29, 72, 0.10), rgba(225, 29, 72, 0.10)), #ffffff;
+  }
+  [data-theme="white"] .mesh-chip.pill-warn {
+    background: linear-gradient(rgba(217, 119, 6, 0.11), rgba(217, 119, 6, 0.11)), #ffffff;
+  }
 }
 
 @keyframes dashFlow {
@@ -574,8 +592,8 @@
   .glass-rail,
   .glass-chrome,
   .liquid-glass {
-    backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
     background: var(--bg-canvas) !important;
   }
 }

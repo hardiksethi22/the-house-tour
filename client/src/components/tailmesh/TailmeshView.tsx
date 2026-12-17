@@ -100,6 +100,7 @@ export const TailmeshView: React.FC<TailmeshViewProps> = ({
   const [pingingIps, setPingingIps] = useState<Set<string>>(new Set());
   const [pingingAll, setPingingAll] = useState(false);
   const [selection, setSelection] = useState<TailmeshSelection | null>(null);
+  const clearSelection = useCallback(() => setSelection(null), []);
   const [pingResultsByIp, setPingResultsByIp] = useState<Record<string, TailmeshPingResult>>({});
   const lastOverviewTsRef = useRef<string | undefined>(overviewTimestamp);
   const lastSseAtRef = useRef<number>(0);
@@ -832,6 +833,7 @@ export const TailmeshView: React.FC<TailmeshViewProps> = ({
           selectedEdgeId={selection?.edge?.id ?? null}
           onSelectPeer={(peer) => setSelection({ kind: 'peer', peer })}
           onSelectEdge={(edge) => setSelection({ kind: 'edge', edge })}
+          onClearSelection={clearSelection}
         />
       ) : viewMode === 'policies' ? (
         <TailmeshPolicyDiagrams snapshot={snapshot} />
@@ -857,6 +859,7 @@ export const TailmeshView: React.FC<TailmeshViewProps> = ({
 
       {/* Slide-over Detail Card from Right Side */}
       <DetailSideCard
+        inspector
         open={Boolean(selection && sideCardMeta)}
         title={sideCardMeta?.title || 'Mesh Details'}
         subtitle={sideCardMeta?.subtitle}

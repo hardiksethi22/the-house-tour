@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-  bezierPeak,
   canvasAspectRatio,
   compactEdgeLabel,
   edgeLabelHalfWidth,
@@ -22,7 +21,7 @@ describe('Tailmesh graph layout helpers', () => {
     const long = edgeLabelHalfWidth(':443, :3100');
     expect(long).toBeGreaterThan(short);
     expect(edgeLabelHalfWidth(':443, :3100, :8080, :9090')).toBe(edgeLabelHalfWidth(':443, :3100 +2'));
-    expect(edgeLabelHalfWidth(':443', true) - short).toBeCloseTo(42);
+    expect(edgeLabelHalfWidth(':443', true) - short).toBeCloseTo(8);
   });
 
   it('includeRect expands bounds to cover every rectangle and point', () => {
@@ -31,11 +30,6 @@ describe('Tailmesh graph layout helpers', () => {
     includeRect(b, -30, 40);
     includeRect(b, 200, -15, 24, 24);
     expect(b).toEqual({ minX: -30, minY: -15, maxX: 224, maxY: 70 });
-  });
-
-  it('bezierPeak returns the 3/4 point between end and shared control coordinate', () => {
-    expect(bezierPeak(0, -100)).toBe(-75);
-    expect(bezierPeak(200, 400)).toBe(350);
   });
 
   it('canvasAspectRatio matches drawing bounds with sane minimums and fallbacks', () => {

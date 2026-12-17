@@ -7,9 +7,9 @@ export function compactEdgeLabel(label: string, maxItems = 2): string {
   return `${parts.slice(0, maxItems).join(', ')} +${parts.length - maxItems}`;
 }
 
-/** Approximate half-width of an edge chip (11px monospace text plus padding and icon). */
+/** Approximate half-width of an edge chip (11px monospace text plus padding, icon and conditional marker). */
 export function edgeLabelHalfWidth(label: string, conditional = false): number {
-  return (compactEdgeLabel(label).length * 6.7 + 30 + (conditional ? 84 : 0)) / 2;
+  return (compactEdgeLabel(label).length * 6.7 + 30 + (conditional ? 16 : 0)) / 2;
 }
 
 export interface GraphBounds {
@@ -28,14 +28,6 @@ export function includeRect(b: GraphBounds, x: number, y: number, w = 0, h = 0):
   b.minY = Math.min(b.minY, y);
   b.maxX = Math.max(b.maxX, x + w);
   b.maxY = Math.max(b.maxY, y + h);
-}
-
-/**
- * Peak offset of a cubic Bézier whose two control points share one coordinate
- * (`control`) while its end points sit at `end`: the curve reaches 3/4 of the way.
- */
-export function bezierPeak(end: number, control: number): number {
-  return end + (control - end) * 0.75;
 }
 
 /**

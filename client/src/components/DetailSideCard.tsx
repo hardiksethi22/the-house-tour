@@ -9,7 +9,15 @@ interface DetailSideCardProps {
   onClose: () => void;
   children: React.ReactNode;
   footer?: React.ReactNode;
+  /**
+   * On tablet and desktop, render as a non-modal inspector: no dimmed backdrop,
+   * and the page behind stays interactive so the user can see what the panel
+   * describes and pick another item. Phones keep the modal bottom sheet.
+   */
+  inspector?: boolean;
 }
+
+const WIDE_QUERY = '(min-width: 640px)';
 
 export const DetailSideCard: React.FC<DetailSideCardProps> = ({
   open,
@@ -18,8 +26,12 @@ export const DetailSideCard: React.FC<DetailSideCardProps> = ({
   onClose,
   children,
   footer,
+  inspector = false,
 }) => {
   const scrollBodyRef = useRef<HTMLDivElement | null>(null);
+  const [isWide, setIsWide] = useState(() =>
+    typeof window !== 'undefined' ? window.matchMedia(WIDE_QUERY).matches : false,
+  );
   const [dragY, setDragY] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
   const dragStartRef = useRef<{ y: number; time: number; pointerId: number } | null>(null);
@@ -40,7 +52,17 @@ export const DetailSideCard: React.FC<DetailSideCardProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, title, onClose]);
 
+  useEffect(() => {
+    if (!inspector || typeof window === 'undefined') return;
+    const mq = window.matchMedia(WIDE_QUERY);
+    const onChange = () => setIsWide(mq.matches);
+    onChange();
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, [inspector]);
+
   if (!open || typeof document === 'undefined') return null;
+  const nonModal = inspector && isWide;
 
   const handleDragStart = (e: React.PointerEvent<HTMLDivElement>) => {
     if (typeof window !== 'undefined' && window.innerWidth >= 640) return;
@@ -78,10 +100,12 @@ export const DetailSideCard: React.FC<DetailSideCardProps> = ({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[90] flex items-end sm:items-stretch sm:justify-end bg-black/55 backdrop-blur-sm"
+      className={`fixed inset-0 z-[90] flex items-end sm:items-stretch sm:justify-end bg-black/55 backdrop-blur-sm ${
+        inspector ? 'sm:pointer-events-none sm:bg-transparent sm:backdrop-blur-none' : ''
+      }`}
       onClick={onClose}
       role="dialog"
-      aria-modal="true"
+      aria-modal={!nonModal}
       aria-label={title}
     >
       <aside
@@ -94,7 +118,7 @@ export const DetailSideCard: React.FC<DetailSideCardProps> = ({
               }
             : undefined
         }
-        className="glass-rail animate-sheet-in sm:animate-drawer-in flex max-h-[90dvh] sm:max-h-none sm:h-dvh w-full sm:max-w-md flex-col rounded-t-3xl sm:rounded-none border-t sm:border-t-0 sm:border-l border-white/[0.12] shadow-2xl shadow-black/70 overflow-hidden"
+        className="pointer-events-auto glass-rail animate-sheet-in sm:animate-drawer-in flex max-h-[90dvh] sm:max-h-none sm:h-dvh w-full sm:max-w-md flex-col rounded-t-3xl sm:rounded-none border-t sm:border-t-0 sm:border-l border-white/[0.12] shadow-2xl shadow-black/70 overflow-hidden"
       >
         <div
           onPointerDown={handleDragStart}
