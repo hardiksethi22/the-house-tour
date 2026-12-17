@@ -31,6 +31,7 @@ import {
   getDisplayTailmeshPing,
   getFreshTailmeshProbe,
   latestPingByTarget,
+  recordTailmeshPing,
 } from './pingState.js';
 import {
   evaluateTailscalePolicy,
@@ -161,7 +162,7 @@ async function probeOnlinePeerPaths(
         localExecTimeoutMs: 3500,
       });
       for (const [ip, parsed] of probed) {
-        latestPingByTarget.set(ip, parsed);
+        recordTailmeshPing(ip, parsed);
       }
       if (probed.size > 0) {
         tailmeshCache = null;
@@ -448,7 +449,7 @@ export async function collectTailmeshSnapshot(
     if (matchedConfigPeerIds.has(cp.id)) continue;
     const srv = config.servers.find((s) => s.id === cp.id || s.tailscaleIp === cp.tailscaleIp);
     if (srv) matchedServerIds.add(srv.id);
-    const cachedPing = latestPingByTarget.get(cp.tailscaleIp);
+    const cachedPing = getDisplayTailmeshPing(cp.tailscaleIp);
     const online = source === 'config-fallback';
     const advertisedRoutes = srv?.lanIp ? [`${srv.lanIp.split('.').slice(0, 3).join('.')}.0/24`] : [];
     const peerId = buildPeerId(srv?.id || cp.id, seenPeerIds);
@@ -479,7 +480,7 @@ export async function collectTailmeshSnapshot(
 
   for (const srv of config.servers) {
     if (matchedServerIds.has(srv.id)) continue;
-    const cachedPing = latestPingByTarget.get(srv.tailscaleIp);
+    const cachedPing = getDisplayTailmeshPing(srv.tailscaleIp);
     const online = source === 'config-fallback';
     const advertisedRoutes = srv.lanIp ? [`${srv.lanIp.split('.').slice(0, 3).join('.')}.0/24`] : [];
     const peerId = buildPeerId(srv.id, seenPeerIds);
@@ -726,7 +727,7 @@ export async function pingAllTailmeshPeers(
       localExecTimeoutMs: 6000,
     });
     for (const [ip, res] of probed) {
-      latestPingByTarget.set(ip, res);
+      recordTailmeshPing(ip, res);
     }
     lastPathProbeAt = Date.now();
   }
@@ -793,7 +794,7 @@ export async function pingTailmeshPeer(
     }
 
     const result = parseTailscalePingOutput(raw, ip, executedFromNodeId);
-    latestPingByTarget.set(ip, result);
+    recordTailmeshPing(ip, result);
     tailmeshCache = null; // invalidate cached snapshot so next read reflects fresh RTT
     invalidateTailscaleOverviewCache();
     return result;
@@ -808,7 +809,7 @@ export async function pingTailmeshPeer(
       error: err instanceof Error ? err.message : String(err),
       checkedAt: new Date().toISOString(),
     };
-    latestPingByTarget.set(ip, result);
+    recordTailmeshPing(ip, result);
     return result;
   }
 }

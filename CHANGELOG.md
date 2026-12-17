@@ -56,6 +56,11 @@ releases may contain behaviour changes; they are always listed under **Changed**
 
 ### Fixed
 
+- The Tailmesh ping cache is bounded. Results past the 60-second display TTL
+  are evicted and at most 512 targets are kept, so repeated manual pings of
+  arbitrary IPs no longer grow server memory without limit. When peers come
+  from config fallback, a ping older than the TTL no longer shows as the
+  current latency or path.
 - Host, disk and container metrics use one precision everywhere. Percentages
   are whole numbers (light usage shows `<1%`, not `0%`) and sizes have at most
   one decimal, so the Servers page no longer shows `9.96%` and `3.87/12G` next
