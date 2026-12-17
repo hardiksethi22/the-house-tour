@@ -23,7 +23,8 @@ import type {
   HostTelemetry,
   SanitizedHomelabConfig,
 } from '../../../shared/types';
-import { normalizeDisplayMountPath } from '../utils/format';
+import { formatGbUsage, normalizeDisplayMountPath } from '../utils/format';
+import { formatPercent } from '../utils/hostMetrics';
 import { usePrivacy } from '../utils/privacy';
 
 interface GoblinDiagramModalProps {
@@ -548,7 +549,7 @@ const LiveMeshBlueprint: React.FC<{
                     telemetry?.online ? 'bg-emerald-500/15 text-emerald-300' : 'bg-rose-500/15 text-rose-300'
                   }`}
                 >
-                  {telemetry?.online ? `${telemetry.cpuPercent}% CPU` : 'offline'}
+                  {telemetry?.online ? `${formatPercent(telemetry.cpuPercent)} CPU` : 'offline'}
                 </span>
               </div>
 
@@ -558,7 +559,7 @@ const LiveMeshBlueprint: React.FC<{
                   <span className="truncate">{srv.specs.cpuModel} ({srv.specs.cores}C)</span>
                 </div>
                 <div className="rounded bg-[#0d1117] px-2 py-1.5 font-mono">
-                  RAM: {telemetry ? `${telemetry.memoryUsedGb}/${telemetry.memoryTotalGb}G` : `${srv.specs.memoryGb}G`}
+                  RAM: {telemetry ? formatGbUsage(telemetry.memoryUsedGb, telemetry.memoryTotalGb) : `${srv.specs.memoryGb}G`}
                 </div>
               </div>
 
@@ -571,7 +572,7 @@ const LiveMeshBlueprint: React.FC<{
                     <div key={d.mountpoint} className="flex items-center justify-between font-mono text-[10px]">
                       <span className="truncate text-[#c9d1d9]">{privacy.redactPath(normalizeDisplayMountPath(d.mountpoint, config.hostFsPrefix))}</span>
                       <span className="text-[#8b949e]">
-                        {d.usedGb}/{d.totalGb} GB ({d.usedPercent}%)
+                        {formatGbUsage(d.usedGb, d.totalGb, ' GB')} ({formatPercent(d.usedPercent)})
                       </span>
                     </div>
                   ))}

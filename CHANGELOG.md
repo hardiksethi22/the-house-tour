@@ -56,6 +56,11 @@ releases may contain behaviour changes; they are always listed under **Changed**
 
 ### Fixed
 
+- Host, disk and container metrics use one precision everywhere. Percentages
+  are whole numbers (light usage shows `<1%`, not `0%`) and sizes have at most
+  one decimal, so the Servers page no longer shows `9.96%` and `3.87/12G` next
+  to an Overview that says `10%` and `3.9/12G`. Informational audit findings
+  use an info icon instead of the warning triangle.
 - Security Audit findings are always listed problems-first (critical, warning,
   info, pass, then accepted risks). Demo results were unsorted, and a live
   result kept a finding in place after its risk was accepted or restored.

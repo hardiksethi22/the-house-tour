@@ -28,6 +28,7 @@ import type {
 import { ACCENT_STYLES, AppIcon } from './AppIcon';
 import { DetailSideCard } from './DetailSideCard';
 import { formatMemoryMb } from '../utils/format';
+import { formatPercent } from '../utils/hostMetrics';
 import { usePrivacy } from '../utils/privacy';
 
 interface FlowNodeData extends Record<string, unknown> {
@@ -137,7 +138,7 @@ const FlowGlassNode: React.FC<NodeProps<Node<FlowNodeData>>> = ({ data }) => {
             </>
           ) : (
             <>
-              <span>{container?.cpuPercent !== null ? `${container?.cpuPercent}% CPU` : container?.state}</span>
+              <span>{container?.cpuPercent !== null && container?.cpuPercent !== undefined ? `${formatPercent(container.cpuPercent)} CPU` : container?.state}</span>
               <span>{container?.memoryUsedMb !== null ? formatMemoryMb(container?.memoryUsedMb) : nodeCfg.serverId}</span>
             </>
           )}
@@ -504,7 +505,7 @@ export const FlowTopology: React.FC<FlowTopologyProps> = ({
                           </>
                         ) : (
                           <>
-                            <span>{container?.cpuPercent !== null ? `${container?.cpuPercent}% CPU` : container?.state}</span>
+                            <span>{container?.cpuPercent !== null && container?.cpuPercent !== undefined ? `${formatPercent(container.cpuPercent)} CPU` : container?.state}</span>
                             <span>{container?.memoryUsedMb !== null ? formatMemoryMb(container?.memoryUsedMb) : ''}</span>
                           </>
                         )}

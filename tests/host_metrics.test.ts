@@ -6,6 +6,7 @@ import {
   isHostProbeFailure,
   summarizeClusterResources,
 } from '../client/src/utils/hostMetrics.js';
+import { formatGb, formatGbUsage } from '../client/src/utils/format.js';
 
 function host(overrides: Partial<HostTelemetry>): HostTelemetry {
   return {
@@ -100,5 +101,44 @@ describe('formatPercent', () => {
     expect(formatPercent(null)).toBe('—');
     expect(formatPercent(undefined)).toBe('—');
     expect(formatPercent(Number.NaN)).toBe('—');
+  });
+
+  it('renders every source at the same whole-number precision', () => {
+    expect(formatPercent(9.96)).toBe('10%');
+    expect(formatPercent(22.22)).toBe('22%');
+    expect(formatPercent(17.5)).toBe('18%');
+    expect(formatPercent(100)).toBe('100%');
+  });
+
+  it('never rounds light but real usage down to an idle-looking 0%', () => {
+    expect(formatPercent(0.04)).toBe('<1%');
+    expect(formatPercent(0.49)).toBe('<1%');
+    expect(formatPercent(0.5)).toBe('1%');
+  });
+});
+
+describe('formatGb / formatGbUsage', () => {
+  it('uses at most one decimal and drops a trailing .0', () => {
+    expect(formatGb(3.87)).toBe('3.9');
+    expect(formatGb(12)).toBe('12');
+    expect(formatGb(11.96)).toBe('12');
+    expect(formatGb(0)).toBe('0');
+  });
+
+  it('drops decimals from 100 upwards', () => {
+    expect(formatGb(412.4)).toBe('412');
+    expect(formatGb(931.51)).toBe('932');
+  });
+
+  it('renders missing values as an em dash', () => {
+    expect(formatGb(undefined)).toBe('—');
+    expect(formatGb(null)).toBe('—');
+    expect(formatGb(Number.POSITIVE_INFINITY)).toBe('—');
+  });
+
+  it('formats used/total pairs with a unit suffix', () => {
+    expect(formatGbUsage(3.87, 12)).toBe('3.9/12G');
+    expect(formatGbUsage(412.4, 931.5, ' GB')).toBe('412/932 GB');
+    expect(formatGbUsage(undefined, 16)).toBe('—/16G');
   });
 });

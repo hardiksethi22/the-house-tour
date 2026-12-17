@@ -26,7 +26,7 @@ import type { AppConfig, ContainerInfo, HostTelemetry, SanitizedServerConfig } f
 import { AppIcon } from './AppIcon';
 import { DetailSideCard } from './DetailSideCard';
 import { HostDetailDrawer } from './HostDetailDrawer';
-import { formatImageUpdateLabel, formatMemoryMb, normalizeDisplayMountPath } from '../utils/format';
+import { formatGbUsage, formatImageUpdateLabel, formatMemoryMb, normalizeDisplayMountPath } from '../utils/format';
 import { formatConnectionPathLabel, formatRelativeTimestamp } from '../utils/health';
 import { hasLiveHostMetrics as hasLiveHostMetricsFor, formatPercent, isHostProbeFailure } from '../utils/hostMetrics';
 import { copyToClipboard } from '../utils/clipboard';
@@ -371,7 +371,7 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                       <span className="font-mono">{srv.specs.cores}C</span>
                     </div>
                     <div className="font-mono text-sm font-semibold ink-1 tabular-nums">
-                      {hasLiveHostMetrics && telemetry ? `${telemetry.cpuPercent}%` : '—'}
+                      {hasLiveHostMetrics && telemetry ? formatPercent(telemetry.cpuPercent) : '—'}
                     </div>
                     <div className="h-1 w-full overflow-hidden rounded-full bg-white/[0.06]">
                       <div
@@ -387,12 +387,12 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                     <div className="flex items-center justify-between text-xs ink-3">
                       <span className="font-medium">Memory</span>
                       <span className="font-mono tabular-nums">
-                        {hasLiveHostMetrics && telemetry ? `${telemetry.memoryPercent}%` : `${srv.specs.memoryGb}G`}
+                        {hasLiveHostMetrics && telemetry ? formatPercent(telemetry.memoryPercent) : `${srv.specs.memoryGb}G`}
                       </span>
                     </div>
                     <div className="font-mono text-sm font-semibold ink-1 tabular-nums">
                       {hasLiveHostMetrics && telemetry
-                        ? `${telemetry.memoryUsedGb}/${telemetry.memoryTotalGb}G`
+                        ? formatGbUsage(telemetry.memoryUsedGb, telemetry.memoryTotalGb)
                         : '—'}
                     </div>
                     <div className="h-1 w-full overflow-hidden rounded-full bg-white/[0.06]">
@@ -434,9 +434,9 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                     </div>
                     <div className="font-mono text-sm font-semibold ink-1 tabular-nums">
                       {totalLocalCap > 0
-                        ? `${totalLocalUsed.toFixed(1)}/${totalLocalCap.toFixed(0)} GB`
+                        ? formatGbUsage(totalLocalUsed, totalLocalCap, ' GB')
                         : telemetry?.diskTotalGb !== undefined
-                          ? `${telemetry.diskUsedGb}/${telemetry.diskTotalGb} GB`
+                          ? formatGbUsage(telemetry.diskUsedGb, telemetry.diskTotalGb, ' GB')
                           : `${disks.length} mounts`}
                     </div>
                     <div className="flex items-center justify-between gap-2 font-mono text-xs ink-3">
@@ -582,7 +582,7 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                           <div className="flex items-center justify-between gap-2 text-xs font-mono ink-3">
                             <span className="truncate">{privacy.redactText(disk.filesystem)}</span>
                             <span className="shrink-0 ink-2">
-                              {disk.usedGb}/{disk.totalGb} GB ({disk.usedPercent}%)
+                              {formatGbUsage(disk.usedGb, disk.totalGb, ' GB')} ({formatPercent(disk.usedPercent)})
                             </span>
                           </div>
                         </div>

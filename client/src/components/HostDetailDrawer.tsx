@@ -2,9 +2,9 @@ import React from 'react';
 import { ArrowUpRight, FolderOpen, Network, ShieldCheck, Stethoscope, Terminal } from 'lucide-react';
 import type { HostTelemetry, SanitizedServerConfig } from '../../../shared/types';
 import { DetailSideCard } from './DetailSideCard';
-import { normalizeDisplayMountPath } from '../utils/format';
+import { formatGb, formatGbUsage, normalizeDisplayMountPath } from '../utils/format';
 import { formatConnectionPathLabel, formatRelativeTimestamp } from '../utils/health';
-import { hasLiveHostMetrics as hasLiveHostMetricsFor, isHostProbeFailure } from '../utils/hostMetrics';
+import { hasLiveHostMetrics as hasLiveHostMetricsFor, formatPercent, isHostProbeFailure } from '../utils/hostMetrics';
 import { usePrivacy } from '../utils/privacy';
 
 export interface HostDetailDrawerProps {
@@ -167,7 +167,7 @@ export const HostDetailDrawer: React.FC<HostDetailDrawerProps> = ({
         <div className="flex items-center justify-between gap-2 px-4 py-2.5">
           <span className="ink-3">CPU & Load</span>
           <span className="font-mono font-medium ink-1 text-right tabular-nums">
-            {hasLiveHostMetrics && telemetry ? `${telemetry.cpuPercent}%` : '—'} · {server.specs.cores} cores
+            {hasLiveHostMetrics && telemetry ? formatPercent(telemetry.cpuPercent) : '—'} · {server.specs.cores} cores
             {telemetry?.loadAvg ? ` (${telemetry.loadAvg.map((v) => v.toFixed(2)).join(' ')})` : ''}
           </span>
         </div>
@@ -175,9 +175,9 @@ export const HostDetailDrawer: React.FC<HostDetailDrawerProps> = ({
           <span className="ink-3">Memory & Swap</span>
           <span className="font-mono font-medium ink-1 text-right tabular-nums">
             {hasLiveHostMetrics && telemetry
-              ? `${telemetry.memoryUsedGb} / ${telemetry.memoryTotalGb} GiB`
+              ? `${formatGb(telemetry.memoryUsedGb)} / ${formatGb(telemetry.memoryTotalGb)} GiB`
               : `${server.specs.memoryGb} GiB`}
-            {telemetry?.swapTotalGb ? ` · Swap ${telemetry.swapUsedGb ?? 0}/${telemetry.swapTotalGb}G` : ''}
+            {telemetry?.swapTotalGb ? ` · Swap ${formatGbUsage(telemetry.swapUsedGb ?? 0, telemetry.swapTotalGb)}` : ''}
           </span>
         </div>
         <div className="flex items-center justify-between gap-2 px-4 py-2.5">
@@ -342,7 +342,7 @@ export const HostDetailDrawer: React.FC<HostDetailDrawerProps> = ({
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-mono font-semibold ink-1 truncate">{displayMount}</span>
                     <span className="font-mono ink-2 tabular-nums shrink-0">
-                      {d.usedGb}/{d.totalGb} GB ({d.usedPercent}%)
+                      {formatGbUsage(d.usedGb, d.totalGb, ' GB')} ({formatPercent(d.usedPercent)})
                     </span>
                   </div>
                   <div className="flex items-center justify-between gap-2 ink-3">

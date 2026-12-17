@@ -58,7 +58,14 @@ export function summarizeClusterResources(
   };
 }
 
-/** Formats a percentage, rendering missing data as an em dash rather than "0%". */
+/**
+ * Formats a percentage as a whole number so every view shows the same
+ * precision regardless of the source (Docker stats, probes, Beszel, demo).
+ * Missing data renders as an em dash rather than "0%", and small non-zero
+ * values render as "<1%" so a busy-but-light container never reads as idle.
+ */
 export function formatPercent(value: number | null | undefined): string {
-  return typeof value === 'number' && Number.isFinite(value) ? `${value}%` : '—';
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
+  if (value > 0 && value < 0.5) return '<1%';
+  return `${Math.round(value)}%`;
 }
