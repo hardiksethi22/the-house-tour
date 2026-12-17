@@ -9,7 +9,7 @@ export default defineConfig({
       // Unit/integration coverage targets server logic, shared contracts and client
       // utilities. React components are exercised by the Playwright journeys instead.
       include: ['server/**/*.ts', 'shared/**/*.ts', 'client/src/utils/**/*.{ts,tsx}'],
-      exclude: ['**/*.d.ts', 'server/index.ts'],
+      exclude: ['**/*.d.ts'],
       reporter: ['text-summary', 'text', 'json-summary', 'html'],
       reportsDirectory: 'coverage',
     },
