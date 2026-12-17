@@ -6,6 +6,7 @@ import type {
   AuditRunResult,
   HomelabConfig,
 } from '../../../shared/types.js';
+import { sortAuditFindings } from '../../../shared/audit.js';
 import {
   applyAcceptedRisks,
   computeAuditCounts,
@@ -403,7 +404,7 @@ export function buildDemoAuditHistory(config: HomelabConfig): AuditHistoryEntry[
 
 export function buildDemoAuditLatest(config: HomelabConfig, includeDiff = true): AuditRunResult {
   const now = new Date().toISOString();
-  const findings = buildBaseDemoFindings(config, now);
+  const findings = sortAuditFindings(buildBaseDemoFindings(config, now));
   const counts = computeAuditCounts(findings);
   const layers = computeAuditLayers(findings);
   const nodeSummaries = computeNodeSummaries(config, findings, new Set(), now);
