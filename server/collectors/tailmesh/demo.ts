@@ -11,11 +11,25 @@ import type {
 import { evaluateTailscalePolicy, parseTailscalePolicyHujson } from './policyParser.js';
 
 const DEMO_POLICY_HUJSON = `{
-  // Demo Tailscale ACL & Grants policy
+  // Demo Tailscale Zero-Trust Policy: Groups, Tags, Grants, SSH & Assertions
+  "groups": {
+    "group:admins": ["ops@example.com"],
+    "group:operators": ["ops@example.com", "oncall@example.com"],
+  },
+  "hosts": {
+    "home-lan": "192.168.1.0/24",
+    "nas-vault": "100.64.0.20",
+  },
   "tagOwners": {
-    "tag:cloud": ["autogroup:admin"],
+    "tag:cloud": ["autogroup:admin", "group:admins"],
     "tag:homeserver": ["autogroup:admin"],
-    "tag:edge": ["autogroup:admin"],
+    "tag:edge": ["group:admins"],
+  },
+  "postures": {
+    "posture:latestMac": [
+      "node:os == 'macos'",
+      "node:tsReleaseTrack == 'stable'",
+    ],
   },
   "acls": [
     {
@@ -39,6 +53,52 @@ const DEMO_POLICY_HUJSON = `{
       "src": ["tag:cloud"],
       "dst": ["tag:homeserver"],
       "ip": ["tcp:443", "tcp:8080", "tcp:9090", "tcp:3100"],
+      "app": {
+        "tailscale.com/cap/drive": [{ "shares": ["media-ro"], "access": "ro" }],
+      },
+    },
+  ],
+  "ssh": [
+    {
+      "action": "check",
+      "src": ["group:admins"],
+      "dst": ["tag:homeserver", "tag:cloud"],
+      "users": ["autogroup:nonroot", "root"],
+      "checkPeriod": "12h",
+    },
+    {
+      "action": "accept",
+      "src": ["autogroup:member"],
+      "dst": ["tag:edge"],
+      "users": ["autogroup:nonroot"],
+    },
+  ],
+  "autoApprovers": {
+    "routes": {
+      "192.168.1.0/24": ["tag:homeserver"],
+    },
+    "exitNode": ["tag:cloud", "tag:homeserver"],
+  },
+  "nodeAttrs": [
+    {
+      "target": ["tag:cloud"],
+      "attr": ["funnel"],
+    },
+    {
+      "target": ["autogroup:member"],
+      "attr": ["taildrop"],
+    },
+  ],
+  "tests": [
+    {
+      "src": "tag:cloud",
+      "accept": ["tag:homeserver:443", "tag:homeserver:9090"],
+      "deny": ["tag:homeserver:22", "home-lan:22"],
+    },
+    {
+      "src": "tag:edge",
+      "accept": ["tag:cloud:443", "tag:cloud:8384"],
+      "deny": ["tag:homeserver:443", "tag:homeserver:22"],
     },
   ],
 }`;

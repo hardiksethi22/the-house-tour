@@ -26,6 +26,7 @@ import type {
   ServiceHealthState,
 } from '../../../shared/types';
 import { ACCENT_STYLES, AppIcon } from './AppIcon';
+import { DetailSideCard } from './DetailSideCard';
 import { formatMemoryMb } from '../utils/format';
 import { usePrivacy } from '../utils/privacy';
 
@@ -260,14 +261,25 @@ export const FlowTopology: React.FC<FlowTopologyProps> = ({
   const [isMobileViewport, setIsMobileViewport] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth < 640 : false,
   );
+  const [isCompactInspector, setIsCompactInspector] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 1024 : false,
+  );
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
-    const mq = window.matchMedia('(max-width: 639px)');
-    const onChange = () => setIsMobileViewport(mq.matches);
+    const mqMobile = window.matchMedia('(max-width: 639px)');
+    const mqCompact = window.matchMedia('(max-width: 1023px)');
+    const onChange = () => {
+      setIsMobileViewport(mqMobile.matches);
+      setIsCompactInspector(mqCompact.matches);
+    };
     onChange();
-    mq.addEventListener('change', onChange);
-    return () => mq.removeEventListener('change', onChange);
+    mqMobile.addEventListener('change', onChange);
+    mqCompact.addEventListener('change', onChange);
+    return () => {
+      mqMobile.removeEventListener('change', onChange);
+      mqCompact.removeEventListener('change', onChange);
+    };
   }, []);
 
   const isPipelineView = viewMode === 'pipeline' || (viewMode === 'auto' && isMobileViewport);
@@ -367,8 +379,8 @@ export const FlowTopology: React.FC<FlowTopologyProps> = ({
           <p className="text-xs ink-2 line-clamp-2">{privacy.redactText(activeFlow.description)}</p>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2">
-          <div className="surface-chip flex flex-wrap items-center gap-1 rounded-2xl p-1 max-w-full overflow-x-auto">
+        <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2 w-full sm:w-auto">
+          <div className="surface-chip flex flex-nowrap sm:flex-wrap items-center gap-1 rounded-2xl p-1 max-w-full overflow-x-auto scrollbar-none">
             {flows.map((flow) => {
               const active = flow.id === activeFlow.id;
               return (
@@ -376,7 +388,7 @@ export const FlowTopology: React.FC<FlowTopologyProps> = ({
                   key={flow.id}
                   type="button"
                   onClick={() => selectFlow(flow.id)}
-                  className={`rounded-xl px-2.5 sm:px-3 py-1.5 text-xs font-medium transition cursor-pointer whitespace-nowrap ${
+                  className={`rounded-xl px-2.5 sm:px-3 py-1.5 min-h-[32px] text-xs font-medium transition cursor-pointer whitespace-nowrap shrink-0 ${
                     active ? 'liquid-pill ink-1' : 'ink-2 hover:ink-1'
                   }`}
                 >
@@ -386,28 +398,28 @@ export const FlowTopology: React.FC<FlowTopologyProps> = ({
             })}
           </div>
 
-          <div className="surface-chip flex items-center gap-0.5 rounded-xl p-0.5">
+          <div className="surface-chip flex items-center gap-0.5 rounded-xl p-0.5 shrink-0">
             <button
               type="button"
               onClick={() => setViewMode('graph')}
               title="Interactive Graph Canvas"
-              className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium cursor-pointer transition ${
+              className={`inline-flex min-h-[30px] items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium cursor-pointer transition ${
                 !isPipelineView ? 'liquid-pill ink-1' : 'ink-3 hover:ink-1'
               }`}
             >
               <LayoutGrid className="w-3 h-3" />
-              <span className="hidden xs:inline sm:inline">Graph</span>
+              <span>Graph</span>
             </button>
             <button
               type="button"
               onClick={() => setViewMode('pipeline')}
               title="Mobile-Friendly Pipeline List"
-              className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium cursor-pointer transition ${
+              className={`inline-flex min-h-[30px] items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium cursor-pointer transition ${
                 isPipelineView ? 'liquid-pill ink-1' : 'ink-3 hover:ink-1'
               }`}
             >
               <List className="w-3 h-3" />
-              <span className="hidden xs:inline sm:inline">Pipeline</span>
+              <span>Pipeline</span>
             </button>
           </div>
 
@@ -453,8 +465,10 @@ export const FlowTopology: React.FC<FlowTopologyProps> = ({
                     key={node.id}
                     type="button"
                     onClick={() => setSelectedNode((cur) => (cur?.id === node.id ? null : node))}
-                    className={`liquid-glass-subtle w-full rounded-2xl p-3 text-left transition cursor-pointer space-y-2 ${
-                      selectedNode?.id === node.id ? 'ring-1 ring-white/50 border-white/35' : 'hover:border-white/20'
+                    className={`liquid-glass-subtle card-interactive w-full rounded-2xl p-3.5 text-left cursor-pointer space-y-2 ${
+                      selectedNode?.id === node.id
+                        ? 'ring-1 ring-[#4f8ee8]/55 border-[var(--surface-border-strong)]'
+                        : ''
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
@@ -548,6 +562,7 @@ export const FlowTopology: React.FC<FlowTopologyProps> = ({
               nodeTypes={nodeTypes}
               edgeTypes={edgeTypes}
               nodesConnectable={false}
+              preventScrolling={false}
               fitView
               fitViewOptions={{ padding: 0.14 }}
               minZoom={0.3}
@@ -560,8 +575,8 @@ export const FlowTopology: React.FC<FlowTopologyProps> = ({
           </div>
         )}
 
-        {selectedNode && (
-          <aside className="liquid-glass-subtle w-full lg:w-[270px] shrink-0 rounded-2xl p-4 flex flex-col justify-between">
+        {selectedNode && !isCompactInspector && (
+          <aside className="hidden lg:flex liquid-glass-subtle w-[270px] shrink-0 rounded-2xl p-4 flex-col justify-between">
             <div className="space-y-3">
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
@@ -607,7 +622,7 @@ export const FlowTopology: React.FC<FlowTopologyProps> = ({
               )}
             </div>
 
-            <div className="mt-4 flex flex-wrap gap-1.5 pt-3 border-t border-white/10">
+            <div className="mt-4 flex flex-wrap gap-1.5 pt-3 border-t border-[var(--surface-border)]">
               {selectedNode.url && (
                 <a
                   {...privacy.linkProps(selectedNode.url)}
@@ -648,6 +663,92 @@ export const FlowTopology: React.FC<FlowTopologyProps> = ({
           </aside>
         )}
       </div>
+
+      <DetailSideCard
+        open={Boolean(selectedNode && isCompactInspector)}
+        title={selectedNode ? privacy.redactText(selectedNode.label) : ''}
+        subtitle={
+          selectedNode
+            ? `${
+                selectedNode.serverId
+                  ? `${privacy.redactHostName(selectedNode.serverId, selectedNode.serverId)} · `
+                  : ''
+              }${selectedNode.sublabel ? privacy.redactText(selectedNode.sublabel) : selectedNode.kind}`
+            : undefined
+        }
+        onClose={() => setSelectedNode(null)}
+        footer={
+          selectedNode && (
+            <div className="flex flex-wrap gap-2">
+              {selectedNode.url && (
+                <a
+                  {...privacy.linkProps(selectedNode.url)}
+                  title={privacy.enabled ? privacy.redactUrl(selectedNode.url) : selectedNode.url}
+                  className="liquid-pill inline-flex min-h-[36px] items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium"
+                >
+                  Open App <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              )}
+              {selectedNode.serverId && selectedCName && (
+                <button
+                  type="button"
+                  onClick={() => onOpenLogs(selectedNode.serverId!, selectedCName)}
+                  className="surface-chip inline-flex min-h-[36px] items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium ink-1 cursor-pointer"
+                >
+                  <ScrollText className="w-3.5 h-3.5" /> Logs
+                </button>
+              )}
+              {dozzleUrl && selectedCName && (
+                <a
+                  {...privacy.linkProps(dozzleUrl)}
+                  title={privacy.enabled ? privacy.redactUrl(dozzleUrl) : dozzleUrl}
+                  className="surface-chip inline-flex min-h-[36px] items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs ink-2 hover:ink-1"
+                >
+                  Dozzle <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              )}
+              {selectedServer?.sshEnabled && !readOnly && (
+                <button
+                  type="button"
+                  onClick={() => onOpenTerminal(selectedServer)}
+                  className="liquid-pill inline-flex min-h-[36px] items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium cursor-pointer"
+                >
+                  <Terminal className="w-3.5 h-3.5" /> SSH
+                </button>
+              )}
+            </div>
+          )
+        }
+      >
+        {selectedNode && (
+          <div className="space-y-3">
+            {selectedInsight && (
+              <div className="surface-chip rounded-2xl p-3 text-xs leading-relaxed ink-1">
+                {privacy.redactText(selectedInsight.summary)}
+              </div>
+            )}
+
+            {selectedContainer && (
+              <div className="surface-chip rounded-2xl px-3.5 py-2.5 text-xs font-mono ink-1 space-y-1.5">
+                <div className="flex justify-between">
+                  <span className="ink-3">Container</span>
+                  <span className="truncate max-w-[180px]">{selectedCName}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="ink-3">Status</span>
+                  <span>{selectedContainer.status}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="ink-3">CPU / RAM</span>
+                  <span>
+                    {selectedContainer.cpuPercent ?? '—'}% · {formatMemoryMb(selectedContainer.memoryUsedMb)}
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </DetailSideCard>
     </section>
   );
 };

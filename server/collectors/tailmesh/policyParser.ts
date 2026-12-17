@@ -1,12 +1,16 @@
 import net from 'node:net';
 import type {
+  TailmeshAutoApproversSummary,
   TailmeshEdge,
   TailmeshIsolationSummary,
+  TailmeshNodeAttrSummary,
   TailmeshPeer,
   TailmeshPolicyRuleSummary,
   TailmeshPolicySummary,
+  TailmeshPolicyTestCase,
   TailmeshPolicyWarning,
   TailmeshReachabilityCell,
+  TailmeshSshRuleSummary,
 } from '../../../shared/types.js';
 
 interface RawTailscaleAclEntry {
@@ -21,6 +25,29 @@ interface RawTailscaleGrantEntry {
   dst?: string[];
   ip?: string[];
   app?: Record<string, unknown>;
+  srcPosture?: string[];
+}
+
+interface RawTailscaleSshEntry {
+  action?: string;
+  src?: string[];
+  dst?: string[];
+  users?: string[];
+  checkPeriod?: string;
+  recorder?: string[];
+}
+
+interface RawTailscaleTestEntry {
+  src?: string;
+  accept?: string[];
+  deny?: string[];
+  srcPosture?: string[];
+}
+
+interface RawTailscaleNodeAttrEntry {
+  target?: string[];
+  attr?: string[];
+  app?: Record<string, unknown>;
 }
 
 interface RawTailscalePolicy {
@@ -29,6 +56,11 @@ interface RawTailscalePolicy {
   tagOwners?: Record<string, string[]>;
   acls?: RawTailscaleAclEntry[];
   grants?: RawTailscaleGrantEntry[];
+  ssh?: RawTailscaleSshEntry[];
+  tests?: RawTailscaleTestEntry[];
+  autoApprovers?: TailmeshAutoApproversSummary;
+  nodeAttrs?: RawTailscaleNodeAttrEntry[];
+  postures?: Record<string, string[]>;
 }
 
 export interface ParsedTailscalePolicy {
@@ -36,6 +68,11 @@ export interface ParsedTailscalePolicy {
   hosts: Record<string, string>;
   tagOwners: Record<string, string[]>;
   rules: TailmeshPolicyRuleSummary[];
+  sshRules: TailmeshSshRuleSummary[];
+  autoApprovers?: TailmeshAutoApproversSummary;
+  nodeAttrs: TailmeshNodeAttrSummary[];
+  postures: Record<string, string[]>;
+  policyTests: TailmeshPolicyTestCase[];
   warnings: TailmeshPolicyWarning[];
   aclsCount: number;
   grantsCount: number;
@@ -354,8 +391,35 @@ export function parseTailscalePolicyHujson(rawHujson: string): ParsedTailscalePo
       src,
       dst,
       ports,
+      ...(grant.app && Object.keys(grant.app).length > 0 ? { grantApps: grant.app } : {}),
+      ...(grant.srcPosture && grant.srcPosture.length > 0 ? { srcPosture: grant.srcPosture } : {}),
     });
   }
+
+  const sshRules: TailmeshSshRuleSummary[] = (parsed.ssh || []).map((entry, idx) => ({
+    index: idx,
+    action: entry.action === 'check' ? 'check' : 'accept',
+    src: entry.src || [],
+    dst: entry.dst || [],
+    users: entry.users || [],
+    ...(entry.checkPeriod ? { checkPeriod: entry.checkPeriod } : {}),
+    ...(entry.recorder ? { recorder: entry.recorder } : {}),
+  }));
+
+  const nodeAttrs: TailmeshNodeAttrSummary[] = (parsed.nodeAttrs || []).map((entry) => ({
+    target: entry.target || [],
+    attr: entry.attr || [],
+    ...(entry.app && Object.keys(entry.app).length > 0 ? { app: entry.app } : {}),
+  }));
+
+  const postures = parsed.postures || {};
+  const policyTests: TailmeshPolicyTestCase[] = (parsed.tests || []).map((t, idx) => ({
+    index: idx,
+    src: t.src || '*',
+    ...(t.accept ? { accept: t.accept } : {}),
+    ...(t.deny ? { deny: t.deny } : {}),
+    ...(t.srcPosture ? { srcPosture: t.srcPosture } : {}),
+  }));
 
   // Static policy hygiene checks
   for (const [tag, owners] of Object.entries(tagOwners)) {
@@ -407,6 +471,11 @@ export function parseTailscalePolicyHujson(rawHujson: string): ParsedTailscalePo
     hosts,
     tagOwners,
     rules,
+    sshRules,
+    ...(parsed.autoApprovers ? { autoApprovers: parsed.autoApprovers } : {}),
+    nodeAttrs,
+    postures,
+    policyTests,
     warnings,
     aclsCount: (parsed.acls || []).length,
     grantsCount: (parsed.grants || []).length,
@@ -589,9 +658,18 @@ export function evaluateTailscalePolicy(
       tagOwnersCount: Object.keys(policy?.tagOwners || {}).length,
       aclsCount: policy?.aclsCount || 0,
       grantsCount: policy?.grantsCount || 0,
+      sshCount: policy?.sshRules.length || 0,
+      testsCount: policy?.policyTests.length || 0,
       tags: allTags,
       tagOwners: policy?.tagOwners || {},
+      groups: policy?.groups || {},
+      hosts: policy?.hosts || {},
       rules: policy?.rules || [],
+      sshRules: policy?.sshRules || [],
+      autoApprovers: policy?.autoApprovers,
+      nodeAttrs: policy?.nodeAttrs || [],
+      postures: policy?.postures || {},
+      policyTests: policy?.policyTests || [],
       warnings,
     },
     reachabilityMatrix: {

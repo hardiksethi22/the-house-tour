@@ -118,7 +118,11 @@ export const LeftNavRail: React.FC<LeftNavRailProps> = ({
     return (
       <div className="flex h-full flex-col justify-between">
         {/* Top Brand + Collapse */}
-        <div className="shrink-0 px-3.5 pt-4 pb-3 border-b border-white/[0.06]">
+        <div
+          className={`shrink-0 px-3.5 pb-3 border-b border-white/[0.06] ${
+            isMobileDrawer ? 'pt-[max(1rem,env(safe-area-inset-top,0px))]' : 'pt-4'
+          }`}
+        >
           <div className={`flex items-center ${slim ? 'flex-col gap-2.5' : 'justify-between gap-2'}`}>
             <button
               type="button"
@@ -143,7 +147,7 @@ export const LeftNavRail: React.FC<LeftNavRailProps> = ({
               <button
                 type="button"
                 onClick={onCloseMobile}
-                className="rounded-xl p-1.5 ink-3 hover:bg-white/[0.06] hover:ink-1 cursor-pointer shrink-0 transition"
+                className="surface-chip flex h-9 w-9 items-center justify-center rounded-xl ink-2 hover:ink-1 cursor-pointer shrink-0 transition"
                 aria-label="Close navigation"
               >
                 <X className="w-4 h-4" />
@@ -182,7 +186,7 @@ export const LeftNavRail: React.FC<LeftNavRailProps> = ({
         </div>
 
         {/* Workspace Navigation */}
-        <div className="flex-1 min-h-0 overflow-y-auto px-2.5 py-3.5">
+        <div className="scroll-pane flex-1 min-h-0 overflow-y-auto px-2.5 py-3.5">
           <nav
             className={slim ? 'space-y-3' : 'space-y-4'}
             aria-label="Primary navigation"
@@ -260,10 +264,17 @@ export const LeftNavRail: React.FC<LeftNavRailProps> = ({
         </div>
 
         {/* Bottom Tools Dock */}
-        <div className="shrink-0 p-2.5 border-t border-white/[0.06]">
+        <div
+          className={`shrink-0 p-2.5 border-t border-white/[0.06] ${
+            isMobileDrawer ? 'pb-[max(0.75rem,env(safe-area-inset-bottom,0px))]' : ''
+          }`}
+        >
           <button
             type="button"
-            onClick={onOpenGoblin}
+            onClick={() => {
+              onOpenGoblin();
+              if (isMobileDrawer) onCloseMobile();
+            }}
             title="Hardware Rack Blueprint"
             className={`surface-chip flex w-full items-center ${
               slim ? 'justify-center p-2.5' : 'justify-center gap-1.5 px-3 py-2'
@@ -300,7 +311,7 @@ export const LeftNavRail: React.FC<LeftNavRailProps> = ({
             aria-label="Workspace navigation"
           >
             <aside
-              className="glass-rail h-dvh w-[260px] max-w-[85vw] border-r border-white/[0.1] shadow-2xl"
+              className="glass-rail animate-panel-in h-dvh w-[280px] max-w-[85vw] border-r border-white/[0.1] shadow-2xl"
               onClick={(e) => e.stopPropagation()}
             >
               {renderBody(true)}

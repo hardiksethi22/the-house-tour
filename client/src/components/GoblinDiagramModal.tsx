@@ -626,10 +626,24 @@ export const GoblinDiagramModal: React.FC<GoblinDiagramModalProps> = ({
   appHealth,
 }) => {
   const [mode, setMode] = useState<'goblin' | 'live'>('goblin');
-  const [zoom, setZoom] = useState(0.78);
-  const [pan, setPan] = useState({ x: 24, y: 16 });
-  const dragRef = useRef<{ active: boolean; startX: number; startY: number; origX: number; origY: number }>({
+  const getInitialZoom = (nextMode: 'goblin' | 'live') => {
+    if (typeof window !== 'undefined' && window.innerWidth < 640) {
+      return nextMode === 'goblin' ? 0.36 : 0.45;
+    }
+    return nextMode === 'goblin' ? 0.78 : 0.92;
+  };
+  const [zoom, setZoom] = useState(() => getInitialZoom('goblin'));
+  const [pan, setPan] = useState({ x: 16, y: 16 });
+  const dragRef = useRef<{
+    active: boolean;
+    pointerId: number | null;
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+  }>({
     active: false,
+    pointerId: null,
     startX: 0,
     startY: 0,
     origX: 0,
@@ -650,8 +664,8 @@ export const GoblinDiagramModal: React.FC<GoblinDiagramModalProps> = ({
 
   const resetView = useMemo(
     () => () => {
-      setZoom(mode === 'goblin' ? 0.78 : 0.92);
-      setPan({ x: 24, y: 16 });
+      setZoom(getInitialZoom(mode));
+      setPan({ x: 16, y: 16 });
     },
     [mode],
   );
@@ -666,7 +680,7 @@ export const GoblinDiagramModal: React.FC<GoblinDiagramModalProps> = ({
       aria-label="Goblinmine Homelab Diagram Easter Egg"
     >
       {/* Top Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#21262d] bg-[#0d1117] px-4 py-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[#21262d] bg-[#0d1117] px-3 sm:px-4 pt-[max(0.625rem,env(safe-area-inset-top,0px))] pb-2.5">
         <div className="flex items-center gap-2.5">
           <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/30 bg-emerald-400/10 px-2.5 py-0.5 text-[10.5px] font-medium text-emerald-300">
             <Sparkles className="w-3 h-3" /> Easter Egg
@@ -688,8 +702,8 @@ export const GoblinDiagramModal: React.FC<GoblinDiagramModalProps> = ({
               type="button"
               onClick={() => {
                 setMode('goblin');
-                setZoom(0.78);
-                setPan({ x: 24, y: 16 });
+                setZoom(getInitialZoom('goblin'));
+                setPan({ x: 16, y: 16 });
               }}
               className={`rounded-lg px-2.5 py-1 font-medium cursor-pointer transition ${
                 mode === 'goblin' ? 'bg-white/12 text-white' : 'text-[#8b949e] hover:text-white'
@@ -701,8 +715,8 @@ export const GoblinDiagramModal: React.FC<GoblinDiagramModalProps> = ({
               type="button"
               onClick={() => {
                 setMode('live');
-                setZoom(0.95);
-                setPan({ x: 24, y: 16 });
+                setZoom(getInitialZoom('live'));
+                setPan({ x: 16, y: 16 });
               }}
               className={`rounded-lg px-2.5 py-1 font-medium cursor-pointer transition ${
                 mode === 'live' ? 'bg-white/12 text-white' : 'text-[#8b949e] hover:text-white'
@@ -752,36 +766,43 @@ export const GoblinDiagramModal: React.FC<GoblinDiagramModalProps> = ({
 
       {/* Pannable & Zoomable Blueprint Canvas */}
       <div
-        className="relative flex-1 overflow-hidden cursor-grab active:cursor-grabbing"
+        className="relative flex-1 overflow-hidden cursor-grab active:cursor-grabbing pb-[env(safe-area-inset-bottom,0px)]"
         style={{
           backgroundImage: 'radial-gradient(rgba(255,255,255,0.06) 1px, transparent 1px)',
           backgroundSize: '24px 24px',
+          touchAction: 'none',
         }}
-        onMouseDown={(e) => {
+        onPointerDown={(e) => {
+          e.currentTarget.setPointerCapture(e.pointerId);
           dragRef.current = {
             active: true,
+            pointerId: e.pointerId,
             startX: e.clientX,
             startY: e.clientY,
             origX: pan.x,
             origY: pan.y,
           };
         }}
-        onMouseMove={(e) => {
-          if (!dragRef.current.active) return;
+        onPointerMove={(e) => {
+          if (!dragRef.current.active || dragRef.current.pointerId !== e.pointerId) return;
           setPan({
             x: dragRef.current.origX + (e.clientX - dragRef.current.startX),
             y: dragRef.current.origY + (e.clientY - dragRef.current.startY),
           });
         }}
-        onMouseUp={() => {
-          dragRef.current.active = false;
+        onPointerUp={(e) => {
+          if (dragRef.current.pointerId === e.pointerId) {
+            dragRef.current.active = false;
+            dragRef.current.pointerId = null;
+          }
         }}
-        onMouseLeave={() => {
+        onPointerCancel={() => {
           dragRef.current.active = false;
+          dragRef.current.pointerId = null;
         }}
         onWheel={(e) => {
           const delta = e.deltaY > 0 ? -0.06 : 0.06;
-          setZoom((z) => Math.max(0.35, Math.min(1.8, Number((z + delta).toFixed(2)))));
+          setZoom((z) => Math.max(0.25, Math.min(1.8, Number((z + delta).toFixed(2)))));
         }}
       >
         <div

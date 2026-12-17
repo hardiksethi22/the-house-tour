@@ -35,9 +35,9 @@ const QuerySeriesMiniChart: React.FC<{
 
   return (
     <div className="space-y-1.5">
-      <div className="flex items-center justify-between text-[11px] ink-3">
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] ink-3">
         <span>Recent Query Volume vs Blocked</span>
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-3 shrink-0">
           <span className="inline-flex items-center gap-1">
             <span className="h-2 w-2 rounded-xs bg-sky-400/70" /> Allowed
           </span>
@@ -95,11 +95,11 @@ export const NetworkSyncWidgets: React.FC<NetworkSyncWidgetsProps> = ({
   return (
     <>
       <section className="@container space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex items-baseline justify-between gap-2">
           <h2 className="text-sm font-semibold tracking-tight ink-1">
             DNS & Sync Engines
           </h2>
-          <span className="text-[11px] ink-3">
+          <span className="hidden sm:inline text-[11px] ink-3">
             Click either card for breakdown & top domains
           </span>
         </div>
@@ -108,7 +108,7 @@ export const NetworkSyncWidgets: React.FC<NetworkSyncWidgetsProps> = ({
           {adguard && (
             <article
               onClick={() => setAdguardOpen(true)}
-              className="liquid-glass rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-3 cursor-pointer transition hover:-translate-y-0.5 hover:border-white/20"
+              className="liquid-glass card-interactive rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-3 cursor-pointer"
             >
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-center gap-3 min-w-0">
@@ -181,30 +181,30 @@ export const NetworkSyncWidgets: React.FC<NetworkSyncWidgetsProps> = ({
                 </div>
               ) : (
                 <div className="grid grid-cols-3 gap-2 border-t border-white/[0.06] pt-3">
-                  <div>
-                    <span className="block text-[11px] ink-3">Total Queries</span>
-                    <span className="font-mono text-sm font-semibold ink-1 tabular-nums">
+                  <div className="min-w-0">
+                    <span className="block truncate text-[11px] ink-3">Total Queries</span>
+                    <span className="block truncate font-mono text-[13px] sm:text-sm font-semibold ink-1 tabular-nums">
                       {adguard.totalQueries !== undefined
                         ? adguard.totalQueries.toLocaleString()
                         : '—'}
                     </span>
                   </div>
-                  <div>
-                    <span className="block text-[11px] ink-3">Blocked Filtering</span>
-                    <span className="font-mono text-sm font-semibold text-emerald-400 tabular-nums">
+                  <div className="min-w-0">
+                    <span className="block truncate text-[11px] ink-3">Blocked</span>
+                    <span className="block truncate font-mono text-[13px] sm:text-sm font-semibold text-emerald-400 tabular-nums">
                       {adguard.blockedPercent !== undefined
                         ? `${adguard.blockedPercent}%`
                         : '—'}
                       {adguard.blockedFiltering !== undefined && (
-                        <span className="ml-1 text-[11px] ink-3 font-normal">
+                        <span className="hidden sm:inline ml-1 text-[11px] ink-3 font-normal">
                           ({adguard.blockedFiltering.toLocaleString()})
                         </span>
                       )}
                     </span>
                   </div>
-                  <div>
-                    <span className="block text-[11px] ink-3">Avg Latency</span>
-                    <span className="font-mono text-sm font-semibold ink-1 tabular-nums">
+                  <div className="min-w-0">
+                    <span className="block truncate text-[11px] ink-3">Avg Latency</span>
+                    <span className="block truncate font-mono text-[13px] sm:text-sm font-semibold ink-1 tabular-nums">
                       {adguard.avgProcessingMs !== undefined
                         ? `${adguard.avgProcessingMs} ms`
                         : '—'}
@@ -225,7 +225,7 @@ export const NetworkSyncWidgets: React.FC<NetworkSyncWidgetsProps> = ({
           {syncthing && (
             <article
               onClick={() => setSyncthingOpen(true)}
-              className="liquid-glass rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-3 cursor-pointer transition hover:-translate-y-0.5 hover:border-white/20"
+              className="liquid-glass card-interactive rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-3 cursor-pointer"
             >
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-center gap-3 min-w-0">
@@ -285,24 +285,24 @@ export const NetworkSyncWidgets: React.FC<NetworkSyncWidgetsProps> = ({
                 </div>
               ) : (
                 <div className="grid grid-cols-3 gap-2 border-t border-white/[0.06] pt-3">
-                  <div>
-                    <span className="block text-[11px] ink-3">Completion</span>
-                    <span className="font-mono text-sm font-semibold ink-1 tabular-nums">
+                  <div className="min-w-0">
+                    <span className="block truncate text-[11px] ink-3">Completion</span>
+                    <span className="block truncate font-mono text-[13px] sm:text-sm font-semibold ink-1 tabular-nums">
                       {syncthing.overallCompletionPercent !== undefined
                         ? `${syncthing.overallCompletionPercent}%`
                         : '100%'}
                     </span>
                   </div>
-                  <div>
-                    <span className="block text-[11px] ink-3">Peers Online</span>
-                    <span className="font-mono text-sm font-semibold ink-1 tabular-nums">
+                  <div className="min-w-0">
+                    <span className="block truncate text-[11px] ink-3">Peers Online</span>
+                    <span className="block truncate font-mono text-[13px] sm:text-sm font-semibold ink-1 tabular-nums">
                       {syncthing.connectedDevices}/{syncthing.totalDevices}
                     </span>
                   </div>
-                  <div>
-                    <span className="block text-[11px] ink-3">Out-of-Sync</span>
+                  <div className="min-w-0">
+                    <span className="block truncate text-[11px] ink-3">Out-of-Sync</span>
                     <span
-                      className={`font-mono text-sm font-semibold tabular-nums ${
+                      className={`block truncate font-mono text-[13px] sm:text-sm font-semibold tabular-nums ${
                         syncthing.outOfSyncItems > 0 ? 'text-amber-400' : 'text-emerald-400'
                       }`}
                     >

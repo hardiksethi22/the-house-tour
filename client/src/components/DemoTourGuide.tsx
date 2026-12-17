@@ -3,6 +3,10 @@ import {
   Activity,
   ArrowLeft,
   ArrowRight,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
   Compass,
   ExternalLink,
   EyeOff,
@@ -43,7 +47,7 @@ export const TOUR_STEPS: TourStep[] = [
     badge: 'Cluster Pulse',
     title: 'Welcome to The House Tour',
     summary:
-      'A Graphite-dark, config-driven command center unifying multi-host telemetry, apps, mesh networking, security auditing, storage, files, and SSH in one workspace.',
+      'A Liquid Glass, config-driven command center unifying multi-host telemetry, apps, mesh networking, security auditing, storage, files, and SSH in one workspace.',
     highlights: [
       'Unified Cluster Pulse ribbon, Key Services & Control Planes strip',
       'Interactive slide-over Detail Cards for every host, peer, and finding',
@@ -59,7 +63,7 @@ export const TOUR_STEPS: TourStep[] = [
     badge: 'Services',
     title: 'Five-State Health & Inner Widgets',
     summary:
-      'Monitors service reachability separately from API health (`healthy`, `basic`, `degraded`, `unreachable`, `offline`) and auto-discovers unmapped Docker containers.',
+      'Monitors service reachability separately from API health (healthy, basic, degraded, unreachable, offline) and auto-discovers unmapped Docker containers.',
     highlights: [
       'Native adapters for Immich, Jellyfin, Radarr, Sonarr, Prowlarr, Beszel & more',
       'Explicit "No API" pill when an app responds HTTP 200 without an API key',
@@ -85,13 +89,13 @@ export const TOUR_STEPS: TourStep[] = [
     id: 'tailmesh',
     page: 'tailmesh',
     badge: 'WireGuard Overlay',
-    title: 'Tailmesh Topology & Policy Matrix',
+    title: 'Tailmesh Topology, Policies & Matrix',
     summary:
-      'Visualizes your live Tailscale overlay: Self, Direct P2P endpoints, DERP relays, subnet router zones, and declarative zero-trust isolation boundaries.',
+      'Visualizes your live Tailscale overlay: Self, Direct P2P endpoints, DERP relays, subnet router zones, plus interactive ACL, Grant & SSH Policy diagrams.',
     highlights: [
       'Clean zone layout for Users -> Cloud/Edge -> Home Router -> LAN subnets',
-      'HuJSON ACL & Grants parser builds an interactive Reachability Matrix',
-      'Click peers for slide-over details or run on-demand Ping RTT probes',
+      'Interactive Policy & ACL Blueprint mapping tagOwners, Grants, Tailscale SSH & Blocks',
+      'Click peers or policy edges for slide-over details or Ping RTT probes',
     ],
     tryActionLabel: 'Inspect Reachability Matrix',
     tryActionId: 'open-tailmesh-matrix',
@@ -107,7 +111,7 @@ export const TOUR_STEPS: TourStep[] = [
     highlights: [
       'Zero config mutations — copyable remediation & verify commands only',
       '4-layer perimeter health strip + per-node Security Scorecards',
-      'Drift timeline diffing (`New` vs. `Resolved`) & expiring risk acceptance',
+      'Drift timeline diffing (New vs. Resolved) & expiring risk acceptance',
     ],
     tryActionLabel: 'Run Simulated Audit',
     tryActionId: 'run-audit',
@@ -119,7 +123,7 @@ export const TOUR_STEPS: TourStep[] = [
     badge: 'Infrastructure',
     title: 'Servers, SMART Disks & Container Upgrades',
     summary:
-      'Tracks NVMe/HDD utilization, `timeout`-guarded NFS mount probes (zero hung processes), and multi-host Docker image upgrade badges.',
+      'Tracks NVMe/HDD utilization, timeout-guarded NFS mount probes (zero hung processes), and multi-host Docker image upgrade badges.',
     highlights: [
       'Separate Nodes & Storage view vs. cross-cluster Containers table',
       'Upgrade indicators integrated with What’s Up Docker (WUD)',
@@ -135,9 +139,9 @@ export const TOUR_STEPS: TourStep[] = [
     badge: 'Safe SFTP',
     title: 'Hardened Multi-Host File Explorer',
     summary:
-      'Browse configs, Compose stacks, and logs across nodes over SFTP/SSH with strict realpath traversal checks, timeouts, and `.env` reveal confirmation.',
+      'Browse configs, Compose stacks, and logs across nodes over SFTP/SSH with strict realpath traversal checks, timeouts, and .env reveal confirmation.',
     highlights: [
-      'Explicit confirmation before previewing sensitive files (`.env`, keys)',
+      'Explicit confirmation before previewing sensitive files (.env, keys)',
       'Size-capped syntax/image previews with 7s hung-NFS timeout guardrails',
       'Read-only mode cleanly locks uploads while keeping read navigation intact',
     ],
@@ -149,11 +153,11 @@ export const TOUR_STEPS: TourStep[] = [
     badge: 'Operations',
     title: 'In-Browser SSH & Live Container Logs',
     summary:
-      'Multi-tab `xterm.js` SSH terminals and Docker log streaming (`Dozzle`/socket), with deterministic output redaction when Privacy Mode is enabled.',
+      'Multi-tab xterm.js SSH terminals and Docker log streaming (Dozzle / socket), with deterministic output redaction when Privacy Mode is enabled.',
     highlights: [
       'Docked bottom drawer or full-page workspace with fullscreen shortcut',
-      'Live simulated shell ready here — try typing `help` or `tailscale status`',
-      'Honors `READ_ONLY=true`, optional Terminal PIN & `SSH_IDLE_TIMEOUT_MS`',
+      'Live simulated shell ready here — try typing help or tailscale status',
+      'Honors READ_ONLY=true, optional Terminal PIN & idle SSH timeout',
     ],
     tryActionLabel: 'Open Simulated SSH Shell',
     tryActionId: 'open-demo-shell',
@@ -167,8 +171,8 @@ export const TOUR_STEPS: TourStep[] = [
     summary:
       'Screenshot or stream your homelab safely: deterministically masks real IPs into RFC 5737/6598/3849 synthetic ranges, hides DERP codes, hostnames, and links.',
     highlights: [
-      'Redacts every view, Flow tooltip, `<a href>` target, shell & JSON export',
-      '3 dark themes (`Graphite`, `Obsidian`, `Warm Carbon`) via Sliders icon',
+      'Redacts every view, Flow tooltip, link target, shell & JSON export',
+      '4 Liquid Glass themes (Graphite, Obsidian, Warm Carbon, Frost White) via Settings',
       'Self-host via Docker Compose, optional SOPS/age secrets & Socket Proxy',
     ],
     tryActionLabel: 'Toggle Privacy Mode (⌘⇧P)',
@@ -179,25 +183,32 @@ export const TOUR_STEPS: TourStep[] = [
 
 interface DemoTourGuideProps {
   open: boolean;
+  minimized?: boolean;
+  hideMinimizedDock?: boolean;
   stepIndex: number;
   privacyEnabled: boolean;
   repoUrl?: string;
   onSelectStep: (idx: number) => void;
   onTryAction: (actionId: NonNullable<TourStep['tryActionId']>) => void;
+  onToggleMinimize?: () => void;
   onClose: () => void;
 }
 
 export const DemoTourGuide: React.FC<DemoTourGuideProps> = ({
   open,
+  minimized = false,
+  hideMinimizedDock = false,
   stepIndex,
   privacyEnabled,
   repoUrl = 'https://github.com/hardiksethi22/the-house-tour',
   onSelectStep,
   onTryAction,
+  onToggleMinimize,
   onClose,
 }) => {
   const safeIndex = Math.max(0, Math.min(TOUR_STEPS.length - 1, stepIndex));
   const step = useMemo(() => TOUR_STEPS[safeIndex], [safeIndex]);
+  const swipeOriginRef = React.useRef<{ x: number; y: number } | null>(null);
 
   if (!open || !step) return null;
 
@@ -209,40 +220,152 @@ export const DemoTourGuide: React.FC<DemoTourGuideProps> = ({
       ? 'Disable Privacy Mode (Unmask)'
       : step.tryActionLabel;
 
+  const handleTouchStart = (e: React.TouchEvent<HTMLElement>) => {
+    const touch = e.touches[0];
+    if (touch) swipeOriginRef.current = { x: touch.clientX, y: touch.clientY };
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent<HTMLElement>) => {
+    const start = swipeOriginRef.current;
+    swipeOriginRef.current = null;
+    if (!start) return;
+    const touch = e.changedTouches[0];
+    if (!touch) return;
+    const dx = touch.clientX - start.x;
+    const dy = touch.clientY - start.y;
+    if (Math.abs(dx) < 48 || Math.abs(dx) < Math.abs(dy) * 1.4) return;
+    if (dx < 0 && !isLast) onSelectStep(safeIndex + 1);
+    if (dx > 0 && !isFirst) onSelectStep(safeIndex - 1);
+  };
+
+  if (minimized) {
+    return (
+      <aside
+        aria-label="Interactive feature tour (minimized)"
+        onTouchStart={handleTouchStart}
+        onTouchEnd={handleTouchEnd}
+        className={`${
+          hideMinimizedDock ? 'hidden lg:block ' : ''
+        }fixed bottom-[calc(4.35rem+env(safe-area-inset-bottom,0px))] inset-x-3 mx-auto max-w-md lg:inset-x-auto lg:left-auto lg:right-4 lg:bottom-4 lg:w-[392px] z-[45] liquid-glass rounded-2xl px-2.5 py-2 shadow-2xl shadow-black/45 animate-modal-in`}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={onToggleMinimize}
+            aria-label="Expand interactive tour"
+            className="flex flex-1 min-w-0 items-center gap-2.5 text-left rounded-xl py-0.5 pr-1 cursor-pointer active:opacity-80"
+          >
+            <span className="surface-chip flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[var(--surface-border)]">
+              <Icon className="w-4 h-4 ink-1" />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="flex items-center gap-1.5 text-[10.5px] font-mono uppercase tracking-wider ink-3">
+                <span className="badge-sky rounded-md border px-1.5 py-0.5 font-semibold leading-none">
+                  {safeIndex + 1}/{TOUR_STEPS.length}
+                </span>
+                <span className="truncate">{step.badge}</span>
+              </span>
+              <span className="block truncate text-[13px] font-semibold tracking-tight ink-1">
+                {step.title}
+              </span>
+            </span>
+          </button>
+
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              disabled={isFirst}
+              onClick={() => onSelectStep(safeIndex - 1)}
+              aria-label="Previous tour step"
+              className="surface-chip inline-flex h-8 w-8 items-center justify-center rounded-xl ink-2 hover:ink-1 disabled:opacity-35 cursor-pointer disabled:cursor-default"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => (isLast ? onClose() : onSelectStep(safeIndex + 1))}
+              aria-label={isLast ? 'Finish interactive tour' : 'Next tour step'}
+              className="liquid-pill inline-flex h-8 w-8 items-center justify-center rounded-xl ink-1 cursor-pointer"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+            {onToggleMinimize && (
+              <button
+                type="button"
+                onClick={onToggleMinimize}
+                aria-label="Expand tour guide"
+                title="Expand tour details"
+                className="surface-chip inline-flex h-8 w-8 items-center justify-center rounded-xl ink-2 hover:ink-1 cursor-pointer"
+              >
+                <ChevronUp className="w-4 h-4" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close interactive tour"
+              title="Close tour"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-xl ink-3 hover:ink-1 hover:bg-[var(--surface-chip-hover)] cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      </aside>
+    );
+  }
+
   return (
     <aside
       aria-label="Interactive feature tour"
-      className="fixed bottom-16 right-3 lg:bottom-4 lg:right-4 z-40 w-[372px] max-w-[calc(100vw-1.5rem)] liquid-glass rounded-3xl p-4 shadow-2xl shadow-black/70 animate-modal-in"
+      onTouchStart={handleTouchStart}
+      onTouchEnd={handleTouchEnd}
+      className="fixed bottom-[calc(4.35rem+env(safe-area-inset-bottom,0px))] inset-x-3 mx-auto max-w-[400px] lg:inset-x-auto lg:left-auto lg:bottom-4 lg:right-4 lg:w-[388px] z-[45] liquid-glass rounded-3xl p-4 shadow-2xl shadow-black/55 animate-modal-in"
     >
       {/* Top row */}
       <div className="flex items-start justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
-          <div className="surface-chip flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-white/10">
-            <Icon className="w-4 h-4 text-[#8dc7ff]" />
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="surface-chip flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[var(--surface-border)]">
+            <Icon className="w-4 h-4 ink-1" />
           </div>
           <div className="min-w-0">
-            <div className="flex items-center gap-1.5 text-[11px] font-mono uppercase tracking-wider ink-3">
-              <span className="text-[#8dc7ff] font-semibold">
+            <div className="flex items-center gap-1.5 text-[10.5px] font-mono uppercase tracking-wider ink-3">
+              <span className="badge-sky rounded-md border px-1.5 py-0.5 font-semibold leading-none">
                 Tour {safeIndex + 1}/{TOUR_STEPS.length}
               </span>
-              <span>·</span>
+              <span aria-hidden="true">·</span>
               <span className="truncate">{step.badge}</span>
             </div>
-            <h2 className="truncate text-[14px] font-semibold ink-1">{step.title}</h2>
+            <h2 className="mt-0.5 truncate text-[15px] font-semibold tracking-tight ink-1">
+              {step.title}
+            </h2>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          title="Minimize tour (reopen anytime from the top bar)"
-          aria-label="Close interactive tour"
-          className="rounded-lg p-1 ink-3 hover:bg-white/[0.08] hover:ink-1 cursor-pointer shrink-0"
-        >
-          <X className="w-4 h-4" />
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          {onToggleMinimize && (
+            <button
+              type="button"
+              onClick={onToggleMinimize}
+              title="Minimize tour to compact dock"
+              aria-label="Minimize interactive tour"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-xl ink-3 hover:ink-1 hover:bg-[var(--surface-chip-hover)] cursor-pointer"
+            >
+              <ChevronDown className="w-4 h-4" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            title="Close tour (reopen anytime from the top bar or More menu)"
+            aria-label="Close interactive tour"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-xl ink-3 hover:ink-1 hover:bg-[var(--surface-chip-hover)] cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
       </div>
 
-      {/* Step progress dots */}
+      {/* Step progress segmented bar */}
       <div className="mt-3 flex items-center gap-1" role="tablist" aria-label="Tour steps">
         {TOUR_STEPS.map((s, idx) => (
           <button
@@ -251,61 +374,69 @@ export const DemoTourGuide: React.FC<DemoTourGuideProps> = ({
             onClick={() => onSelectStep(idx)}
             title={`${idx + 1}. ${s.title}`}
             aria-label={`Jump to step ${idx + 1}: ${s.title}`}
-            className={`h-1.5 flex-1 rounded-full transition cursor-pointer ${
-              idx === safeIndex
-                ? 'bg-[#8dc7ff]'
-                : idx < safeIndex
-                  ? 'bg-emerald-400/50 hover:bg-emerald-400/80'
-                  : 'bg-white/12 hover:bg-white/25'
-            }`}
-          />
+            className="flex-1 py-1.5 -my-1 cursor-pointer group"
+          >
+            <span
+              className={`block h-1.5 w-full rounded-full transition ${
+                idx === safeIndex
+                  ? 'bg-[#4f8ee8]'
+                  : idx < safeIndex
+                    ? 'bg-emerald-500/65 group-hover:bg-emerald-500/90'
+                    : 'bg-[var(--surface-border-strong)] group-hover:bg-[var(--ink-3)]'
+              }`}
+            />
+          </button>
         ))}
       </div>
 
-      {/* Explanation */}
-      <p className="mt-3 text-xs leading-relaxed ink-2">{step.summary}</p>
+      {/* Scrollable Explanation body on compact mobile screens */}
+      <div className="mt-2.5 max-h-[34dvh] sm:max-h-none overflow-y-auto scroll-pane pr-0.5">
+        <p className="text-[12.5px] leading-relaxed ink-2">{step.summary}</p>
 
-      <ul className="mt-2.5 space-y-1 text-[11px] ink-2">
-        {step.highlights.map((item) => (
-          <li key={item} className="flex items-start gap-1.5 leading-snug">
-            <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-[#7ac4a5]" />
-            <span>{item}</span>
-          </li>
-        ))}
-      </ul>
+        <ul className="mt-2.5 space-y-1.5 text-[11.5px] ink-2">
+          {step.highlights.map((item) => (
+            <li key={item} className="flex items-start gap-2 leading-snug">
+              <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500/80" />
+              <span>{item}</span>
+            </li>
+          ))}
+        </ul>
 
-      {/* Interactive Try-It + Repo CTA */}
-      <div className="mt-3 flex flex-wrap items-center gap-2">
-        {step.tryActionId && actionLabel && (
-          <button
-            type="button"
-            onClick={() => onTryAction(step.tryActionId!)}
-            className="liquid-pill inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] font-medium ink-1 cursor-pointer"
-          >
-            <Sparkles className="w-3 h-3 text-[#8dc7ff]" />
-            {actionLabel}
-          </button>
-        )}
-        {isLast && (
-          <a
-            href={repoUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="surface-chip inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-[11px] font-medium ink-1 hover:border-white/25"
-          >
-            <Compass className="w-3 h-3 text-emerald-300" />
-            Deploy on GitHub
-            <ExternalLink className="w-3 h-3 ink-3" />
-          </a>
+        {/* Interactive Try-It + Repo CTA */}
+        {(step.tryActionId || isLast) && (
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            {step.tryActionId && actionLabel && (
+              <button
+                type="button"
+                onClick={() => onTryAction(step.tryActionId!)}
+                className="liquid-pill inline-flex min-h-[36px] items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold ink-1 cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5 ink-2" />
+                {actionLabel}
+              </button>
+            )}
+            {isLast && (
+              <a
+                href={repoUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="surface-chip inline-flex min-h-[36px] items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium ink-1 cursor-pointer"
+              >
+                <Compass className="w-3.5 h-3.5 text-emerald-500" />
+                Deploy on GitHub
+                <ExternalLink className="w-3 h-3 ink-3" />
+              </a>
+            )}
+          </div>
         )}
       </div>
 
       {/* Navigation Footer */}
-      <div className="mt-3.5 flex items-center justify-between gap-2 border-t border-white/[0.08] pt-2.5">
+      <div className="mt-3 flex items-center justify-between gap-2 border-t border-[var(--surface-border)] pt-2.5">
         <button
           type="button"
           onClick={onClose}
-          className="text-[11px] font-medium ink-3 hover:ink-1 cursor-pointer"
+          className="min-h-[34px] px-1 text-xs font-medium ink-3 hover:ink-1 cursor-pointer"
         >
           {isLast ? 'Finish Tour' : 'Explore Freely'}
         </button>
@@ -315,17 +446,17 @@ export const DemoTourGuide: React.FC<DemoTourGuideProps> = ({
             type="button"
             disabled={isFirst}
             onClick={() => onSelectStep(safeIndex - 1)}
-            className="surface-chip inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-[11px] font-medium ink-2 hover:ink-1 disabled:opacity-35 cursor-pointer disabled:cursor-default"
+            className="surface-chip inline-flex min-h-[36px] items-center gap-1 rounded-xl px-3 py-1.5 text-xs font-medium ink-2 hover:ink-1 disabled:opacity-35 cursor-pointer disabled:cursor-default"
           >
-            <ArrowLeft className="w-3 h-3" /> Prev
+            <ArrowLeft className="w-3.5 h-3.5" /> Prev
           </button>
           <button
             type="button"
             onClick={() => (isLast ? onClose() : onSelectStep(safeIndex + 1))}
-            className="liquid-pill inline-flex items-center gap-1 rounded-xl px-3 py-1 text-[11px] font-semibold ink-1 cursor-pointer"
+            className="liquid-pill inline-flex min-h-[36px] items-center gap-1 rounded-xl px-3.5 py-1.5 text-xs font-semibold ink-1 cursor-pointer"
           >
             {isLast ? 'Done' : 'Next'}
-            {!isLast && <ArrowRight className="w-3 h-3" />}
+            {!isLast && <ArrowRight className="w-3.5 h-3.5" />}
           </button>
         </div>
       </div>

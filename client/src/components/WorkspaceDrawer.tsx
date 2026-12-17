@@ -3,9 +3,12 @@ import { createPortal } from 'react-dom';
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal as XTerm } from '@xterm/xterm';
 import {
+  ArrowDown,
+  ArrowUpRight,
   ChevronDown,
   ChevronUp,
   Download,
+  Eraser,
   Expand,
   ExternalLink,
   Lock,
@@ -17,13 +20,15 @@ import {
   Plus,
   RotateCw,
   ScrollText,
+  Search,
+  Server,
   ShieldAlert,
   Shrink,
   Terminal,
   Trash2,
   X,
 } from 'lucide-react';
-import type { SanitizedServerConfig } from '../../../shared/types';
+import type { HostTelemetry, SanitizedServerConfig } from '../../../shared/types';
 import { usePrivacy } from '../utils/privacy';
 
 export type DrawerTab =
@@ -79,6 +84,7 @@ export const SshTerminalPane: React.FC<{
   const containerRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<XTerm | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
+  const ensureOpenRef = useRef<(() => void) | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const demoInputRef = useRef<((data: string) => void) | null>(null);
   const [status, setStatus] = useState<'connecting' | 'connected' | 'closed' | 'error'>('connecting');
@@ -96,6 +102,35 @@ export const SshTerminalPane: React.FC<{
     let ws: WebSocket | null = null;
     let dataDispose: { dispose: () => void } | null = null;
 
+    let opened = false;
+    const ensureOpenAndFit = () => {
+      if (disposed || !el.isConnected || el.offsetParent === null || el.clientWidth === 0 || el.clientHeight === 0) {
+        return;
+      }
+      if (!opened) {
+        opened = true;
+        try {
+          term.open(el);
+        } catch {
+          opened = false;
+          return;
+        }
+      }
+      try {
+        fitAddon.fit();
+        // Guard against 1-col horizontal wrapping overflow on narrow viewports/fonts
+        const screenEl = el.querySelector('.xterm-screen') as HTMLElement | null;
+        if (screenEl && screenEl.getBoundingClientRect().width > el.clientWidth + 0.5 && term.cols > 20) {
+          term.resize(term.cols - 1, term.rows);
+        }
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+        }
+      } catch {
+        // Ignore fit while renderer settles or element is hidden
+      }
+    };
+
     const term = new XTerm({
       cursorBlink: true,
       allowTransparency: true,
@@ -103,7 +138,7 @@ export const SshTerminalPane: React.FC<{
       lineHeight: 1.25,
       fontFamily: 'SF Mono, JetBrains Mono, Menlo, monospace',
       theme: {
-        background: '#0c0c0e',
+        background: '#0b0c10',
         foreground: '#e4e4e7',
         cursor: '#f4f4f5',
         selectionBackground: 'rgba(255, 255, 255, 0.18)',
@@ -126,27 +161,13 @@ export const SshTerminalPane: React.FC<{
     });
     const fitAddon = new FitAddon();
     term.loadAddon(fitAddon);
-    term.open(el);
 
     termRef.current = term;
     fitRef.current = fitAddon;
+    ensureOpenRef.current = ensureOpenAndFit;
 
-    const safeFit = () => {
-      if (disposed || el.clientWidth === 0 || el.clientHeight === 0) return;
-      try {
-        fitAddon.fit();
-        // Guard against 1-col horizontal wrapping overflow on narrow viewports/fonts
-        const screenEl = el.querySelector('.xterm-screen') as HTMLElement | null;
-        if (screenEl && screenEl.getBoundingClientRect().width > el.clientWidth + 0.5 && term.cols > 20) {
-          term.resize(term.cols - 1, term.rows);
-        }
-        if (ws && ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
-        }
-      } catch {
-        // Ignore fit while hidden
-      }
-    };
+    const safeFit = ensureOpenAndFit;
+    const initRaf = requestAnimationFrame(() => safeFit());
 
     const resizeObserver = new ResizeObserver(() => safeFit());
     resizeObserver.observe(el);
@@ -157,6 +178,21 @@ export const SshTerminalPane: React.FC<{
     void document.fonts?.ready.then(() => {
       if (!disposed) safeFit();
     });
+
+    const disposeTermDeferred = () => {
+      cancelAnimationFrame(initRaf);
+      ensureOpenRef.current = null;
+      // Wait two animation frames so xterm's internal Viewport.syncScrollArea rAF drains before teardown
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          try {
+            term.dispose();
+          } catch {
+            // Ignore disposal race
+          }
+        });
+      });
+    };
 
     const applyCtrlModifier = (raw: string): string => {
       if (!ctrlActiveRef.current || raw.length !== 1) return raw;
@@ -247,11 +283,14 @@ export const SshTerminalPane: React.FC<{
       const demoTimer = setTimeout(() => {
         if (disposed) return;
         safeFit();
+        if (!opened) return;
         setStatus('connected');
         writeLine(`\x1b[38;5;245m[demo] Connected to simulated PTY on ${hostLabel} (100.64.0.10)\x1b[0m`);
         writeLine('\x1b[38;5;245m[demo] Type "help" or "tailscale status", then press Enter.\x1b[0m');
         term.write(promptStr);
-        term.focus();
+        if (typeof window !== 'undefined' && window.matchMedia('(pointer: fine)').matches) {
+          term.focus();
+        }
       }, 80);
 
       const handleDemoInput = (rawData: string) => {
@@ -305,7 +344,7 @@ export const SshTerminalPane: React.FC<{
         window.visualViewport?.removeEventListener('resize', onViewportResize);
         resizeObserver.disconnect();
         dataDispose?.dispose();
-        term.dispose();
+        disposeTermDeferred();
       };
     }
 
@@ -341,7 +380,9 @@ export const SshTerminalPane: React.FC<{
             if (msg.status === 'connected') {
               setStatus('connected');
               safeFit();
-              term.focus();
+              if (typeof window !== 'undefined' && window.matchMedia('(pointer: fine)').matches) {
+                term.focus();
+              }
             }
             if (msg.status === 'closed') setStatus('closed');
           } else if (msg.type === 'error') {
@@ -371,52 +412,26 @@ export const SshTerminalPane: React.FC<{
       resizeObserver.disconnect();
       dataDispose?.dispose();
       ws?.close();
-      term.dispose();
+      disposeTermDeferred();
     };
   }, [tab.serverId, pin, sessionNonce, staticMode]);
 
   // Update xterm font size dynamically without dropping SSH session
   useEffect(() => {
-    if (!termRef.current || !fitRef.current || !containerRef.current) return;
+    const el = containerRef.current;
+    if (!termRef.current || !fitRef.current || !el) return;
     termRef.current.options.fontSize = fontSize;
-    if (containerRef.current.clientHeight > 0) {
-      fitRef.current.fit();
-      if (wsRef.current?.readyState === WebSocket.OPEN) {
-        wsRef.current.send(
-          JSON.stringify({
-            type: 'resize',
-            cols: termRef.current.cols,
-            rows: termRef.current.rows,
-          }),
-        );
-      }
-    }
+    ensureOpenRef.current?.();
   }, [fontSize]);
 
   useEffect(() => {
     if (active && fitRef.current && termRef.current && containerRef.current) {
       const timer = setTimeout(() => {
+        ensureOpenRef.current?.();
         const el = containerRef.current;
-        if (!el || el.clientHeight === 0) return;
-        fitRef.current?.fit();
-        const screenEl = el.querySelector('.xterm-screen') as HTMLElement | null;
-        if (
-          screenEl &&
-          screenEl.getBoundingClientRect().width > el.clientWidth + 0.5 &&
-          termRef.current &&
-          termRef.current.cols > 20
-        ) {
-          termRef.current.resize(termRef.current.cols - 1, termRef.current.rows);
-        }
-        termRef.current?.focus();
-        if (wsRef.current?.readyState === WebSocket.OPEN && termRef.current) {
-          wsRef.current.send(
-            JSON.stringify({
-              type: 'resize',
-              cols: termRef.current.cols,
-              rows: termRef.current.rows,
-            }),
-          );
+        if (!el || el.offsetParent === null || el.clientHeight === 0) return;
+        if (typeof window !== 'undefined' && window.matchMedia('(pointer: fine)').matches) {
+          termRef.current?.focus();
         }
       }, 60);
       return () => clearTimeout(timer);
@@ -429,28 +444,41 @@ export const SshTerminalPane: React.FC<{
     } else if (wsRef.current?.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ type: 'input', data: seq }));
     }
-    termRef.current?.focus();
+    if (typeof window !== 'undefined' && window.matchMedia('(pointer: fine)').matches) {
+      termRef.current?.focus();
+    }
   };
 
   return (
     <div className={active ? 'flex flex-1 min-h-0 flex-col' : 'hidden'}>
-      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 text-[11px] text-zinc-300 border-b border-white/10 bg-[#121215]">
+      {/* Refined SSH Session Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-[11px] border-b border-[var(--surface-border)] bg-[var(--surface-terminal-chrome)]">
         <div className="flex items-center gap-2 min-w-0">
           <span
-            className={`h-2 w-2 rounded-full shrink-0 ${
+            className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 font-mono text-[10px] font-medium shrink-0 ${
               status === 'connected'
-                ? 'bg-emerald-400'
+                ? 'pill-ok'
                 : status === 'connecting'
-                  ? 'bg-amber-300 animate-pulse'
-                  : 'bg-rose-400'
+                  ? 'pill-warn'
+                  : 'pill-err'
             }`}
-          />
-          <span className="font-mono text-white/95 truncate">
+          >
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                status === 'connected'
+                  ? 'bg-emerald-400'
+                  : status === 'connecting'
+                    ? 'bg-amber-400 animate-pulse'
+                    : 'bg-rose-400'
+              }`}
+            />
+            {status}
+          </span>
+          <span className="font-mono font-medium ink-1 truncate">
             {privacy.enabled
               ? privacy.redactText(tab.sshTarget || privacy.redactHostName(tab.serverId, tab.serverName))
               : tab.sshTarget || tab.serverName}
           </span>
-          <span className="text-white/45 shrink-0">({status})</span>
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
@@ -458,39 +486,51 @@ export const SshTerminalPane: React.FC<{
             <button
               type="button"
               onClick={() => setMaskOutput((m) => !m)}
-              className={`inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[10.5px] border cursor-pointer ${
+              className={`inline-flex min-h-[28px] items-center gap-1 rounded-xl px-2 py-0.5 text-[10.5px] border cursor-pointer ${
                 maskOutput
                   ? 'pill-warn'
-                  : 'bg-white/10 border-white/15 text-zinc-300'
+                  : 'surface-chip ink-2 hover:ink-1'
               }`}
               title="Mask IPv4/IPv6 addresses and hostnames in streamed terminal output"
             >
               IP Mask: {maskOutput ? 'On' : 'Off'}
             </button>
           )}
-          <div className="flex items-center gap-0.5 rounded-lg bg-white/8 px-1 py-0.5 border border-white/10">
+          <div className="surface-chip flex items-center gap-0.5 rounded-xl px-1 py-0.5">
             <button
               type="button"
               onClick={() => setFontSize((s) => Math.max(11, s - 1))}
-              className="p-0.5 text-white/70 hover:text-white cursor-pointer"
+              className="inline-flex h-6 w-6 items-center justify-center rounded-lg ink-2 hover:ink-1 cursor-pointer"
               title="Decrease font size"
+              aria-label="Decrease font size"
             >
               <Minus className="w-3 h-3" />
             </button>
-            <span className="px-1 font-mono text-[10px] text-white/75">{fontSize}px</span>
+            <span className="px-1 font-mono text-[10.5px] ink-2 tabular-nums">{fontSize}px</span>
             <button
               type="button"
               onClick={() => setFontSize((s) => Math.min(20, s + 1))}
-              className="p-0.5 text-white/70 hover:text-white cursor-pointer"
+              className="inline-flex h-6 w-6 items-center justify-center rounded-lg ink-2 hover:ink-1 cursor-pointer"
               title="Increase font size"
+              aria-label="Increase font size"
             >
               <Plus className="w-3 h-3" />
             </button>
           </div>
           <button
             type="button"
+            onClick={() => termRef.current?.clear()}
+            className="surface-chip inline-flex min-h-[28px] items-center gap-1 rounded-xl px-2 py-1 ink-2 hover:ink-1 cursor-pointer"
+            title="Clear terminal buffer"
+          >
+            <Eraser className="w-3 h-3" />
+            <span className="hidden sm:inline">Clear</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setSessionNonce((n) => n + 1)}
-            className="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2 py-0.5 text-white/85 hover:bg-white/20 cursor-pointer"
+            className="surface-chip inline-flex min-h-[28px] items-center gap-1 rounded-xl px-2 py-1 ink-1 hover:brightness-110 cursor-pointer"
+            title="Reconnect SSH session"
           >
             <RotateCw className="w-3 h-3" />
             <span className="hidden sm:inline">Reconnect</span>
@@ -499,7 +539,7 @@ export const SshTerminalPane: React.FC<{
             <button
               type="button"
               onClick={onToggleFullscreen}
-              className="inline-flex items-center justify-center rounded-lg bg-white/10 p-1 text-white/85 hover:bg-white/20 cursor-pointer"
+              className="surface-chip inline-flex h-7 w-7 items-center justify-center rounded-xl ink-2 hover:ink-1 cursor-pointer"
               title={isFullscreen ? 'Exit fullscreen (⌘⇧F)' : 'Fullscreen terminal (⌘⇧F)'}
               aria-label={isFullscreen ? 'Exit fullscreen' : 'Fullscreen terminal'}
             >
@@ -509,58 +549,74 @@ export const SshTerminalPane: React.FC<{
         </div>
       </div>
       {privacy.enabled && (
-        <div className="flex items-center gap-2 border-b border-amber-400/20 bg-amber-500/10 px-3 py-1 text-[10.5px] text-amber-200">
+        <div className="flex items-center gap-2 border-b border-amber-400/20 bg-amber-500/10 px-3.5 py-1.5 text-[11px] text-amber-200">
           <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
-          <span>
+          <span className="truncate">
             Privacy Mode active ({maskOutput ? 'IPv4/IPv6 output masking on' : 'IP output masking paused'}): live shell MOTD or command output may still reveal unredacted text.
           </span>
         </div>
       )}
       <div
         ref={wrapperRef}
-        className="flex-1 min-h-0 min-w-0 flex overflow-hidden px-2 py-1.5 bg-[#0c0c0e]"
+        className="flex-1 min-h-0 min-w-0 flex overflow-hidden px-2.5 py-2 bg-[#0b0c10]"
       >
         <div ref={containerRef} className="flex-1 min-w-0 min-h-0 overflow-hidden" />
       </div>
-      {/* Mobile touch ergonomics key bar */}
+      {/* Mobile touch ergonomics key bar (Prompt/Termius style) */}
       <div
         aria-label="Mobile terminal keys"
-        className="md:hidden flex items-center gap-1 overflow-x-auto scrollbar-none border-t border-white/10 bg-[#121215] px-2 py-1.5 shrink-0"
+        className={`md:hidden flex items-center gap-1.5 overflow-x-auto scrollbar-none border-t border-white/10 bg-[#13141a] px-2.5 py-2 shrink-0 ${
+          isFullscreen ? 'pb-[max(0.5rem,env(safe-area-inset-bottom,0px))]' : ''
+        }`}
       >
         <button
           type="button"
-          onMouseDown={(e) => e.preventDefault()}
+          onPointerDown={(e) => e.preventDefault()}
           onClick={() => {
             setCtrlActive(false);
             sendVirtualKey('\x1b');
           }}
-          className="rounded-lg border border-white/15 bg-white/8 px-2.5 py-1 font-mono text-[11px] font-medium text-zinc-200 active:bg-white/20 shrink-0"
+          className="rounded-xl border border-white/15 bg-white/[0.08] px-3 py-1.5 min-h-[34px] font-mono text-xs font-medium text-zinc-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.12)] active:bg-white/20 shrink-0"
         >
           Esc
         </button>
         <button
           type="button"
-          onMouseDown={(e) => e.preventDefault()}
+          onPointerDown={(e) => e.preventDefault()}
           onClick={() => sendVirtualKey('\t')}
-          className="rounded-lg border border-white/15 bg-white/8 px-2.5 py-1 font-mono text-[11px] font-medium text-zinc-200 active:bg-white/20 shrink-0"
+          className="rounded-xl border border-white/15 bg-white/[0.08] px-3 py-1.5 min-h-[34px] font-mono text-xs font-medium text-zinc-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.12)] active:bg-white/20 shrink-0"
         >
           Tab
         </button>
         <button
           type="button"
-          onMouseDown={(e) => e.preventDefault()}
+          onPointerDown={(e) => e.preventDefault()}
           onClick={() => {
             setCtrlActive((v) => !v);
-            termRef.current?.focus();
+            if (typeof window !== 'undefined' && window.matchMedia('(pointer: fine)').matches) {
+              termRef.current?.focus();
+            }
           }}
           aria-pressed={ctrlActive}
-          className={`rounded-lg border px-2.5 py-1 font-mono text-[11px] font-medium shrink-0 transition ${
+          className={`rounded-xl border px-3 py-1.5 min-h-[34px] font-mono text-xs font-medium shrink-0 transition ${
             ctrlActive
-              ? 'border-emerald-400/60 bg-emerald-500/25 text-emerald-200'
-              : 'border-white/15 bg-white/8 text-zinc-200 active:bg-white/20'
+              ? 'border-emerald-400/60 bg-emerald-500/25 text-emerald-200 ring-1 ring-emerald-400/40'
+              : 'border-white/15 bg-white/[0.08] text-zinc-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.12)] active:bg-white/20'
           }`}
         >
           Ctrl
+        </button>
+        <button
+          type="button"
+          onPointerDown={(e) => e.preventDefault()}
+          onClick={() => {
+            setCtrlActive(false);
+            sendVirtualKey('\x03');
+          }}
+          title="Send Ctrl+C interrupt"
+          className="rounded-xl border border-rose-400/30 bg-rose-500/15 px-2.5 py-1.5 min-h-[34px] font-mono text-xs font-medium text-rose-200 active:bg-rose-500/30 shrink-0"
+        >
+          ^C
         </button>
         {[
           { label: '↑', seq: '\x1b[A', title: 'Up arrow' },
@@ -569,14 +625,16 @@ export const SshTerminalPane: React.FC<{
           { label: '→', seq: '\x1b[C', title: 'Right arrow' },
           { label: '|', seq: '|', title: 'Pipe' },
           { label: '/', seq: '/', title: 'Slash' },
+          { label: '~', seq: '~', title: 'Tilde' },
+          { label: '-', seq: '-', title: 'Dash' },
         ].map((k) => (
           <button
             key={k.label}
             type="button"
             title={k.title}
-            onMouseDown={(e) => e.preventDefault()}
+            onPointerDown={(e) => e.preventDefault()}
             onClick={() => sendVirtualKey(k.seq)}
-            className="rounded-lg border border-white/15 bg-white/8 px-2.5 py-1 font-mono text-[11px] font-medium text-zinc-200 active:bg-white/20 shrink-0"
+            className="rounded-xl border border-white/15 bg-white/[0.08] px-3 py-1.5 min-h-[34px] font-mono text-xs font-medium text-zinc-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.12)] active:bg-white/20 shrink-0"
           >
             {k.label}
           </button>
@@ -601,7 +659,8 @@ export const ContainerLogsPane: React.FC<{
   const [source, setSource] = useState('connecting...');
   const [tail, setTail] = useState(200);
   const pausedRef = useRef(false);
-  const bottomRef = useRef<HTMLDivElement | null>(null);
+  const logBodyRef = useRef<HTMLDivElement | null>(null);
+  const [autoFollow, setAutoFollow] = useState(true);
 
   pausedRef.current = paused;
 
@@ -690,10 +749,27 @@ export const ContainerLogsPane: React.FC<{
   }, [lines, filter]);
 
   useEffect(() => {
-    if (active && !paused) {
-      bottomRef.current?.scrollIntoView({ behavior: 'auto' });
+    if (!active || paused || !autoFollow) return;
+    const el = logBodyRef.current;
+    if (!el) return;
+    // Scroll ONLY the internal log pane so the outer page/viewport never jumps on incoming lines
+    el.scrollTop = el.scrollHeight;
+  }, [filteredLines.length, active, paused, autoFollow]);
+
+  const handleLogScroll = () => {
+    const el = logBodyRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    setAutoFollow(distanceFromBottom < 40);
+  };
+
+  const jumpToLatest = () => {
+    setAutoFollow(true);
+    const el = logBodyRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
     }
-  }, [filteredLines.length, active, paused]);
+  };
 
   const downloadLogs = () => {
     const blob = new Blob([filteredLines.join('\n')], { type: 'text/plain;charset=utf-8' });
@@ -707,98 +783,150 @@ export const ContainerLogsPane: React.FC<{
 
   return (
     <div className={active ? 'flex flex-1 min-h-0 flex-col' : 'hidden'}>
-      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 text-[11px] border-b border-white/10 bg-[#121215]">
-        <div className="flex items-center gap-2">
-          <span className="font-mono text-zinc-100">
-            {privacy.redactHostName(tab.serverId, tab.serverId)} / {tab.containerName}
-          </span>
-          <span className="rounded-md bg-white/8 px-1.5 py-0.5 text-[10px] text-zinc-300">{source}</span>
+      {/* Two-row adaptive Logs Header: Identity + Actions, plus Search & Tail filter bar */}
+      <div className="flex flex-col gap-2 px-3 py-2 text-[11px] border-b border-[var(--surface-border)] bg-[var(--surface-terminal-chrome)] shrink-0">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="pill-ok inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 font-mono text-[10px] font-medium shrink-0">
+              <span className={`h-1.5 w-1.5 rounded-full ${paused ? 'bg-amber-400' : 'bg-emerald-400 animate-pulse'}`} />
+              {paused ? 'paused' : source}
+            </span>
+            <span className="font-mono font-semibold ink-1 truncate">
+              {privacy.redactHostName(tab.serverId, tab.serverId)} / {tab.containerName}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setPaused((p) => !p)}
+              className={`inline-flex min-h-[28px] items-center gap-1 rounded-xl px-2.5 py-1 border cursor-pointer ${
+                paused ? 'pill-ok' : 'surface-chip ink-1'
+              }`}
+            >
+              {paused ? <Play className="w-3 h-3" /> : <Pause className="w-3 h-3" />}
+              <span>{paused ? 'Resume' : 'Pause'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setLines([])}
+              className="surface-chip inline-flex min-h-[28px] items-center gap-1 rounded-xl px-2.5 py-1 ink-2 hover:ink-1 cursor-pointer"
+              title="Clear log buffer"
+            >
+              <Trash2 className="w-3 h-3" />
+              <span className="hidden sm:inline">Clear</span>
+            </button>
+            <button
+              type="button"
+              onClick={downloadLogs}
+              className="surface-chip inline-flex h-7 w-7 items-center justify-center rounded-xl ink-2 hover:ink-1 cursor-pointer"
+              title="Download visible logs"
+              aria-label="Download logs"
+            >
+              <Download className="w-3.5 h-3.5" />
+            </button>
+            {dozzleUrl && (
+              <a
+                {...privacy.linkProps(dozzleUrl)}
+                title={privacy.enabled ? privacy.redactUrl(dozzleUrl) : dozzleUrl}
+                className="surface-chip inline-flex min-h-[28px] items-center gap-1 rounded-xl px-2.5 py-1 ink-2 hover:ink-1"
+              >
+                <span className="hidden sm:inline">Dozzle</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            )}
+            {onToggleFullscreen && (
+              <button
+                type="button"
+                onClick={onToggleFullscreen}
+                className="surface-chip inline-flex h-7 w-7 items-center justify-center rounded-xl ink-2 hover:ink-1 cursor-pointer"
+                title={isFullscreen ? 'Exit fullscreen (⌘⇧F)' : 'Fullscreen logs (⌘⇧F)'}
+                aria-label={isFullscreen ? 'Exit fullscreen' : 'Fullscreen logs'}
+              >
+                {isFullscreen ? <Shrink className="w-3.5 h-3.5" /> : <Expand className="w-3.5 h-3.5" />}
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          <input
-            type="text"
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-            placeholder="Filter logs..."
-            className="w-36 sm:w-48 rounded-lg bg-white/8 px-2 py-0.5 text-[11px] text-zinc-100 placeholder:text-zinc-500 border border-white/12 focus:outline-none focus:border-white/30"
-          />
+          <div className="relative flex-1 min-w-[160px]">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 ink-3" />
+            <input
+              type="text"
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              placeholder="Filter log lines..."
+              className="surface-chip w-full rounded-xl pl-8 pr-7 py-1 text-[11.5px] ink-1 placeholder:text-zinc-500 focus:outline-none focus:border-[var(--surface-border-strong)]"
+            />
+            {filter && (
+              <button
+                type="button"
+                onClick={() => setFilter('')}
+                aria-label="Clear log filter"
+                className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-0.5 ink-3 hover:ink-1 cursor-pointer"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            )}
+          </div>
           <select
             value={tail}
             onChange={(e) => setTail(Number(e.target.value))}
-            className="rounded-lg bg-white/8 px-1.5 py-0.5 text-[11px] text-zinc-100 border border-white/12"
+            aria-label="Log tail line count"
+            className="surface-chip min-h-[28px] rounded-xl px-2 py-1 text-[11px] ink-1 focus:outline-none"
           >
-            <option value={100} className="bg-zinc-900">100 lines</option>
-            <option value={200} className="bg-zinc-900">200 lines</option>
-            <option value={500} className="bg-zinc-900">500 lines</option>
+            <option value={100}>100 lines</option>
+            <option value={200}>200 lines</option>
+            <option value={500}>500 lines</option>
           </select>
-          <button
-            type="button"
-            onClick={() => setPaused((p) => !p)}
-            className="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2 py-0.5 text-white/80 hover:bg-white/20 cursor-pointer"
-          >
-            {paused ? <Play className="w-3 h-3 text-emerald-300" /> : <Pause className="w-3 h-3" />}
-            {paused ? 'Resume' : 'Pause'}
-          </button>
-          <button
-            type="button"
-            onClick={() => setLines([])}
-            className="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2 py-0.5 text-white/80 hover:bg-white/20 cursor-pointer"
-          >
-            <Trash2 className="w-3 h-3" /> Clear
-          </button>
-          <button
-            type="button"
-            onClick={downloadLogs}
-            className="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2 py-0.5 text-white/80 hover:bg-white/20 cursor-pointer"
-          >
-            <Download className="w-3 h-3" />
-          </button>
-          {dozzleUrl && (
-            <a
-              {...privacy.linkProps(dozzleUrl)}
-              title={privacy.enabled ? privacy.redactUrl(dozzleUrl) : dozzleUrl}
-              className="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2 py-0.5 text-zinc-200 border border-white/15 hover:bg-white/15"
-            >
-              Dozzle <ExternalLink className="w-3 h-3" />
-            </a>
-          )}
-          {onToggleFullscreen && (
-            <button
-              type="button"
-              onClick={onToggleFullscreen}
-              className="inline-flex items-center justify-center rounded-lg bg-white/10 p-1 text-white/85 hover:bg-white/20 cursor-pointer"
-              title={isFullscreen ? 'Exit fullscreen (⌘⇧F)' : 'Fullscreen logs (⌘⇧F)'}
-              aria-label={isFullscreen ? 'Exit fullscreen' : 'Fullscreen logs'}
-            >
-              {isFullscreen ? <Shrink className="w-3.5 h-3.5" /> : <Expand className="w-3.5 h-3.5" />}
-            </button>
-          )}
+          <span className="surface-chip rounded-xl px-2.5 py-1 font-mono text-[10.5px] ink-3 tabular-nums">
+            {filter ? `${filteredLines.length}/${lines.length}` : `${lines.length} lines`}
+          </span>
         </div>
       </div>
 
-      <div className="flex-1 min-h-0 overflow-y-auto p-3 font-mono text-[11.5px] leading-relaxed bg-[#0c0c0e]">
-        {filteredLines.length === 0 ? (
-          <div className="text-zinc-500">Waiting for log output...</div>
-        ) : (
-          filteredLines.map((line, idx) => {
-            const lower = line.toLowerCase();
-            const colorClass =
-              lower.includes('error') || lower.includes('fatal')
-                ? 'text-rose-300'
-                : lower.includes('warn')
-                  ? 'text-amber-300'
-                  : lower.includes('debug')
-                    ? 'text-zinc-500'
-                    : 'text-zinc-200';
-            return (
-              <div key={idx} className={`whitespace-pre-wrap break-all ${colorClass}`}>
-                {privacy.enabled ? privacy.redactText(line) : line}
-              </div>
-            );
-          })
+      <div className="relative flex-1 min-h-0 flex flex-col">
+        <div
+          ref={logBodyRef}
+          onScroll={handleLogScroll}
+          className={`scroll-pane flex-1 min-h-0 overflow-y-auto p-3 font-mono text-[11.5px] leading-relaxed bg-[#0b0c10] ${
+            isFullscreen ? 'pb-[max(0.75rem,env(safe-area-inset-bottom,0px))]' : ''
+          }`}
+        >
+          {filteredLines.length === 0 ? (
+            <div className="text-zinc-500">
+              {filter ? 'No log lines match your filter.' : 'Waiting for log output...'}
+            </div>
+          ) : (
+            filteredLines.map((line, idx) => {
+              const lower = line.toLowerCase();
+              const colorClass =
+                lower.includes('error') || lower.includes('fatal')
+                  ? 'text-rose-300'
+                  : lower.includes('warn')
+                    ? 'text-amber-300'
+                    : lower.includes('debug')
+                      ? 'text-zinc-500'
+                      : 'text-zinc-200';
+              return (
+                <div key={idx} className={`whitespace-pre-wrap break-all ${colorClass}`}>
+                  {privacy.enabled ? privacy.redactText(line) : line}
+                </div>
+              );
+            })
+          )}
+        </div>
+        {!autoFollow && !paused && filteredLines.length > 0 && (
+          <button
+            type="button"
+            onClick={jumpToLatest}
+            className="liquid-glass absolute bottom-3 right-3 inline-flex min-h-[34px] items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium ink-1 shadow-xl cursor-pointer"
+          >
+            <ArrowDown className="w-3.5 h-3.5 text-emerald-400" />
+            Latest
+          </button>
         )}
-        <div ref={bottomRef} />
       </div>
     </div>
   );
@@ -813,6 +941,7 @@ interface WorkspaceDrawerProps {
   readOnly?: boolean;
   staticMode?: boolean;
   servers: SanitizedServerConfig[];
+  hosts?: Record<string, HostTelemetry>;
   pinRequired: boolean;
   dozzleUrl?: string;
   onSelectTab: (id: string) => void;
@@ -830,6 +959,7 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
   readOnly = false,
   staticMode = false,
   servers,
+  hosts = {},
   pinRequired,
   dozzleUrl,
   onSelectTab,
@@ -888,6 +1018,23 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, fullPage, isFullscreen]);
 
+  const activeTab = tabs.find((t) => t.id === activeTabId) || tabs[0];
+  const needsPin = activeTab?.kind === 'ssh' && pinRequired && !unlocked;
+  const layoutKey = `${open}-${expanded}-${isFullscreen}-${fullPage}-${activeTab?.id}`;
+
+  const bodyDynamicStyle: React.CSSProperties | undefined = useMemo(() => {
+    if (isFullscreen || !fullPage || !viewportMetrics) return undefined;
+    const isDesktop = viewportMetrics.width >= 1024;
+    const chromeOffset = isDesktop
+      ? 156
+      : viewportMetrics.keyboardOpen
+        ? 112
+        : 204;
+    return {
+      height: `${Math.max(200, Math.round(viewportMetrics.height - chromeOffset))}px`,
+    };
+  }, [isFullscreen, fullPage, viewportMetrics]);
+
   if (tabs.length === 0 && !fullPage) return null;
 
   // Viewport CSS fullscreen keeps Escape mapped cleanly to the SSH PTY (vim/htop/less)
@@ -917,30 +1064,15 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
     }
   };
 
-  const activeTab = tabs.find((t) => t.id === activeTabId) || tabs[0];
-  const needsPin = activeTab?.kind === 'ssh' && pinRequired && !unlocked;
-  const layoutKey = `${open}-${expanded}-${isFullscreen}-${fullPage}-${activeTab?.id}`;
-
   const heightClass = isFullscreen
     ? 'flex-1 min-h-0'
     : fullPage
-      ? 'h-[calc(100dvh-188px-env(safe-area-inset-bottom))] lg:h-[calc(100dvh-160px)] min-h-[240px]'
+      ? 'h-[calc(100dvh-204px-env(safe-area-inset-bottom,0px))] lg:h-[calc(100dvh-160px)] min-h-[240px]'
       : expanded
-        ? 'h-[48vh] max-h-[48vh]'
+        ? 'h-[48dvh] max-h-[48dvh]'
         : 'h-[260px] max-h-[260px]';
 
-  const bodyDynamicStyle: React.CSSProperties | undefined = useMemo(() => {
-    if (isFullscreen || !fullPage || !viewportMetrics) return undefined;
-    const isDesktop = viewportMetrics.width >= 1024;
-    const chromeOffset = isDesktop
-      ? 156
-      : viewportMetrics.keyboardOpen
-        ? 112
-        : 188;
-    return {
-      height: `${Math.max(200, Math.round(viewportMetrics.height - chromeOffset))}px`,
-    };
-  }, [isFullscreen, fullPage, viewportMetrics]);
+  const sshServers = servers.filter((s) => s.sshEnabled);
 
   const cardShell = (
     <div
@@ -952,69 +1084,97 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
       }
       className={
         isFullscreen
-          ? 'fixed inset-0 z-[100] flex h-dvh w-screen flex-col overflow-hidden bg-[#0c0c0e]'
+          ? 'fixed inset-0 z-[100] flex h-dvh w-screen flex-col overflow-hidden bg-[var(--bg-canvas)]'
           : `liquid-glass pointer-events-auto flex flex-col overflow-hidden rounded-3xl shadow-2xl ${
-              fullPage ? '' : 'max-h-[75vh]'
+              fullPage ? '' : 'max-h-[75dvh]'
             }`
       }
     >
-      {/* Tab Bar */}
-      <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-white/10 bg-[#121215] shrink-0">
-        <div className="flex flex-1 min-w-0 items-center gap-1.5 overflow-x-auto scrollbar-none">
-          {tabs.map((tab) => {
-            const isActive = (open || fullPage || isFullscreen) && activeTab?.id === tab.id;
-            return (
-              <div
-                key={tab.id}
-                onClick={() => {
-                  onSelectTab(tab.id);
-                  if (!open && !fullPage) onToggleOpen();
-                }}
-                className={`group flex items-center gap-1.5 rounded-xl px-2.5 py-1 text-xs cursor-pointer transition shrink-0 border ${
-                  isActive
-                    ? 'bg-white/12 border-white/25 text-zinc-100'
-                    : 'bg-white/5 border-white/8 text-zinc-400 hover:bg-white/10 hover:text-zinc-100'
-                }`}
-              >
-                {tab.kind === 'ssh' ? (
-                  <Terminal className="w-3.5 h-3.5 text-zinc-200" />
-                ) : (
-                  <ScrollText className="w-3.5 h-3.5 text-zinc-400" />
-                )}
-                <span className="font-medium">
-                  {tab.kind === 'ssh'
-                    ? `ssh:${privacy.redactHostName(tab.serverId, tab.serverName)}`
-                    : `logs:${tab.containerName}`}
-                </span>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onCloseTab(tab.id);
-                  }}
-                  className="rounded-md p-0.5 text-zinc-500 hover:bg-white/15 hover:text-zinc-100"
-                  aria-label="Close tab"
-                >
-                  <X className="w-3 h-3" />
-                </button>
-              </div>
-            );
-          })}
+      {/* Subtle grab handle on docked mobile drawer when open */}
+      {!fullPage && !isFullscreen && open && (
+        <div
+          onClick={onToggleOpen}
+          className="lg:hidden flex justify-center pt-2 pb-0.5 bg-[var(--surface-panel-header)] cursor-pointer"
+        >
+          <div className="h-1 w-9 rounded-full bg-[var(--surface-border-strong)]" />
+        </div>
+      )}
 
-          {(fullPage || isFullscreen) && !readOnly && (
-            <div className="flex items-center gap-1 pl-1 shrink-0">
-              {servers
-                .filter((s) => s.sshEnabled)
-                .map((s) => (
+      {/* Unified Window Chrome & Session Tab Bar */}
+      <div
+        className={`flex items-center justify-between gap-2 px-3 py-2 sm:px-4 border-b border-[var(--surface-border)] bg-[var(--surface-panel-header)] backdrop-blur-md shrink-0 ${
+          isFullscreen ? 'pt-[max(0.5rem,env(safe-area-inset-top,0px))]' : ''
+        }`}
+      >
+        <div className="flex flex-1 min-w-0 items-center gap-1.5 overflow-x-auto scrollbar-none">
+          {tabs.length === 0 ? (
+            <div className="flex items-center gap-2.5 py-0.5">
+              <div className="surface-chip flex h-7 w-7 shrink-0 items-center justify-center rounded-xl border border-[var(--surface-border)]">
+                <Terminal className="w-3.5 h-3.5 ink-1" />
+              </div>
+              <div className="min-w-0">
+                <span className="text-xs sm:text-sm font-semibold tracking-tight ink-1">
+                  Terminals & Operations
+                </span>
+                <span className="ml-2 hidden sm:inline font-mono text-[11px] ink-3">
+                  {sshServers.length} SSH host{sshServers.length === 1 ? '' : 's'} ready
+                </span>
+              </div>
+            </div>
+          ) : (
+            tabs.map((tab) => {
+              const isActive = (open || fullPage || isFullscreen) && activeTab?.id === tab.id;
+              return (
+                <div
+                  key={tab.id}
+                  onClick={() => {
+                    onSelectTab(tab.id);
+                    if (!open && !fullPage) onToggleOpen();
+                  }}
+                  className={`group flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 min-h-[30px] text-xs cursor-pointer transition shrink-0 border ${
+                    isActive
+                      ? 'liquid-pill ink-1'
+                      : 'surface-chip ink-2 hover:ink-1'
+                  }`}
+                >
+                  {tab.kind === 'ssh' ? (
+                    <Terminal className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  ) : (
+                    <ScrollText className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                  )}
+                  <span className="font-medium font-mono text-[11.5px]">
+                    {tab.kind === 'ssh'
+                      ? `ssh:${privacy.redactHostName(tab.serverId, tab.serverName)}`
+                      : `logs:${tab.containerName}`}
+                  </span>
                   <button
-                    key={s.id}
                     type="button"
-                    onClick={() => onOpenTerminal(s)}
-                    className="surface-chip rounded-xl px-2.5 py-1 text-[11px] font-medium ink-2 hover:ink-1 cursor-pointer shrink-0"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onCloseTab(tab.id);
+                    }}
+                    className="rounded-md p-0.5 ink-3 hover:ink-1 cursor-pointer"
+                    aria-label="Close tab"
                   >
-                    + {privacy.redactHostName(s.id, s.name)}
+                    <X className="w-3 h-3" />
                   </button>
-                ))}
+                </div>
+              );
+            })
+          )}
+
+          {(fullPage || isFullscreen) && tabs.length > 0 && !readOnly && sshServers.length > 0 && (
+            <div className="flex items-center gap-1 pl-2 ml-1 border-l border-[var(--surface-border)] shrink-0">
+              {sshServers.map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => onOpenTerminal(s)}
+                  className="surface-chip rounded-xl px-2.5 py-1 min-h-[30px] text-[11px] font-medium ink-2 hover:ink-1 cursor-pointer shrink-0 whitespace-nowrap"
+                >
+                  + {privacy.redactHostName(s.id, s.name)}
+                </button>
+              ))}
             </div>
           )}
         </div>
@@ -1025,7 +1185,7 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
               <button
                 type="button"
                 onClick={toggleFullscreen}
-                className="inline-flex items-center gap-1 rounded-xl px-2 py-1 text-[11px] ink-2 hover:bg-white/10 hover:ink-1 cursor-pointer"
+                className="surface-chip inline-flex h-8 items-center gap-1 rounded-xl px-2.5 text-[11px] ink-2 hover:ink-1 cursor-pointer"
                 title="Toggle fullscreen (⌘⇧F / Ctrl⇧F; Esc stays mapped to terminal)"
               >
                 <Expand className="w-3.5 h-3.5" />
@@ -1036,18 +1196,20 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
               <button
                 type="button"
                 onClick={() => setExpanded((e) => !e)}
-                className="rounded-xl p-1.5 ink-2 hover:bg-white/10 hover:ink-1 cursor-pointer"
+                className="surface-chip inline-flex h-8 w-8 items-center justify-center rounded-xl ink-2 hover:ink-1 cursor-pointer"
                 title={expanded ? 'Compact drawer' : 'Tall drawer'}
+                aria-label={expanded ? 'Compact drawer' : 'Tall drawer'}
               >
-                {expanded ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+                {expanded ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
               </button>
             )}
             {!isFullscreen && (
               <button
                 type="button"
                 onClick={onToggleOpen}
-                className="rounded-xl p-1.5 ink-2 hover:bg-white/10 hover:ink-1 cursor-pointer"
+                className="surface-chip inline-flex h-8 w-8 items-center justify-center rounded-xl ink-2 hover:ink-1 cursor-pointer"
                 title={open ? 'Minimize drawer' : 'Expand drawer'}
+                aria-label={open ? 'Minimize drawer' : 'Expand drawer'}
               >
                 {open ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
               </button>
@@ -1063,50 +1225,103 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
           className={`flex flex-col min-h-0 ${bodyDynamicStyle ? '' : heightClass}`}
         >
           {tabs.length === 0 ? (
-            <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 bg-[#0c0c0e] text-center">
-              <Terminal className="w-9 h-9 text-zinc-400" />
-              <div>
-                <p className="text-sm font-semibold ink-1">
+            <div className="scroll-pane flex flex-1 flex-col items-center justify-start sm:justify-center gap-5 p-4 sm:p-8 overflow-y-auto">
+              <div className="flex flex-col items-center text-center max-w-lg space-y-2 pt-2 sm:pt-0">
+                <div className="surface-chip flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--surface-border)] shadow-lg">
+                  <Terminal className="w-6 h-6 ink-1" />
+                </div>
+                <h2 className="text-base sm:text-lg font-semibold tracking-tight ink-1">
                   {readOnly
                     ? 'Interactive SSH Disabled (Read-Only Mode)'
-                    : servers.some((s) => s.sshEnabled)
-                      ? 'Open an Interactive SSH Session'
+                    : sshServers.length > 0
+                      ? 'Launch an Interactive Shell Session'
                       : 'No SSH Hosts Enabled'}
-                </p>
-                <p className="text-xs ink-2 mt-1">
+                </h2>
+                <p className="text-xs sm:text-[13px] ink-2 leading-relaxed">
                   {readOnly
                     ? 'SSH terminals are disabled by READ_ONLY=true. You can still stream live container logs from Apps or Servers & Disks.'
-                    : servers.some((s) => s.sshEnabled)
-                      ? `Connect directly to any of your ${servers.filter((s) => s.sshEnabled).length} configured SSH hosts, or stream container logs from Apps / Servers & Disks.`
-                      : 'Enable ssh.enabled: true on a server in config.yaml to launch browser SSH sessions, or open container logs from Apps / Servers & Disks.'}
+                    : sshServers.length > 0
+                      ? 'Select any host below to spin up a multi-tab xterm.js PTY session with optional output IP masking and fullscreen focus.'
+                      : 'Enable ssh.enabled: true on a server in config.yaml to launch browser SSH sessions, or open container logs from Apps or Servers.'}
                 </p>
               </div>
-              {!readOnly && (
-                <div className="flex flex-wrap justify-center gap-2 mt-2">
-                  {servers
-                    .filter((s) => s.sshEnabled)
-                    .map((s) => (
+
+              {!readOnly && sshServers.length > 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 w-full max-w-4xl">
+                  {sshServers.map((s) => {
+                    const telemetry = hosts[s.id];
+                    const online = telemetry?.online;
+                    return (
                       <button
                         key={s.id}
                         type="button"
                         onClick={() => onOpenTerminal(s)}
-                        className="liquid-pill inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-medium ink-1 cursor-pointer"
+                        className="liquid-glass-subtle card-interactive rounded-2xl p-4 text-left flex flex-col justify-between gap-3.5 cursor-pointer"
                       >
-                        <Terminal className="w-3.5 h-3.5 ink-2" />
-                        SSH {privacy.redactHostName(s.id, s.name)} ({privacy.redactIp(s.tailscaleIp)})
+                        <div className="space-y-2">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span
+                                className={`h-2 w-2 rounded-full shrink-0 ${
+                                  online ? 'bg-emerald-400' : 'bg-amber-400/70'
+                                }`}
+                              />
+                              <span className="truncate text-sm font-semibold ink-1">
+                                {privacy.redactHostName(s.id, s.name)}
+                              </span>
+                            </div>
+                            <span className="surface-chip rounded-lg px-2 py-0.5 font-mono text-[10px] ink-3 shrink-0">
+                              {s.arch || 'ssh'}
+                            </span>
+                          </div>
+
+                          <div className="flex items-center gap-2 font-mono text-[11px] ink-2">
+                            <Server className="w-3.5 h-3.5 ink-3 shrink-0" />
+                            <span className="truncate">{privacy.redactIp(s.tailscaleIp)}</span>
+                          </div>
+
+                          {telemetry && telemetry.cpuPercent !== undefined && (
+                            <div className="flex items-center gap-2 text-[11px] font-mono ink-3 tabular-nums">
+                              <span>CPU {telemetry.cpuPercent.toFixed(0)}%</span>
+                              <span>·</span>
+                              <span>
+                                RAM{' '}
+                                {telemetry.memoryTotalGb
+                                  ? `${Math.round((telemetry.memoryUsedGb / telemetry.memoryTotalGb) * 100)}%`
+                                  : '—'}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="flex items-center justify-between border-t border-[var(--surface-border)] pt-2.5">
+                          <span className="text-[11px] font-medium ink-3 truncate">{s.os || 'Linux Host'}</span>
+                          <span className="liquid-pill inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-semibold ink-1">
+                            Connect
+                            <ArrowUpRight className="w-3 h-3" />
+                          </span>
+                        </div>
                       </button>
-                    ))}
+                    );
+                  })}
                 </div>
               )}
+
+              <div className="surface-chip hidden sm:inline-flex items-center gap-2 rounded-full px-3.5 py-1.5 text-[11px] ink-3">
+                <span>Tip: Stream container logs anytime from Apps or Servers · Fullscreen via ⌘⇧F</span>
+              </div>
             </div>
           ) : needsPin ? (
             <form
               onSubmit={verifyPin}
-              className="flex flex-1 flex-col items-center justify-center gap-3 p-6 bg-[#0c0c0e]"
+              className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center"
             >
-              <div className="flex items-center gap-2 text-sm font-semibold ink-1">
-                <Lock className="w-4 h-4 ink-2" />
-                Enter Terminal PIN to connect via SSH
+              <div className="surface-chip flex h-11 w-11 items-center justify-center rounded-2xl border border-[var(--surface-border)]">
+                <Lock className="w-5 h-5 ink-1" />
+              </div>
+              <div className="space-y-1">
+                <p className="text-sm font-semibold ink-1">Terminal Access Locked</p>
+                <p className="text-xs ink-3">Enter your Terminal PIN to open an interactive SSH session.</p>
               </div>
               <div className="flex items-center gap-2">
                 <input
@@ -1114,17 +1329,17 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
                   value={pinInput}
                   onChange={(e) => setPinInput(e.target.value)}
                   placeholder="PIN"
-                  autoFocus
-                  className="rounded-xl bg-white/8 px-3 py-1.5 text-sm ink-1 border border-white/15 focus:outline-none focus:border-white/40"
+                  inputMode="numeric"
+                  className="surface-chip w-32 rounded-xl px-3 py-2 text-sm ink-1 text-center focus:outline-none focus:border-[var(--surface-border-strong)]"
                 />
                 <button
                   type="submit"
-                  className="liquid-pill rounded-xl px-4 py-1.5 text-sm font-medium text-white cursor-pointer"
+                  className="liquid-pill min-h-[38px] rounded-xl px-4 py-2 text-xs font-semibold ink-1 cursor-pointer"
                 >
                   Unlock
                 </button>
               </div>
-              {pinError && <p className="text-xs text-rose-300">{pinError}</p>}
+              {pinError && <p className="text-xs text-rose-400">{pinError}</p>}
             </form>
           ) : (
             tabs.map((tab) =>
@@ -1165,7 +1380,11 @@ export const WorkspaceDrawer: React.FC<WorkspaceDrawerProps> = ({
 
   if (embeddedDocked) {
     return (
-      <div className="fixed inset-x-0 bottom-0 z-40 px-3 pb-3 pointer-events-none lg:static lg:z-auto lg:shrink-0 lg:px-6 lg:pb-3 lg:pt-1 lg:pointer-events-auto">
+      <div
+        className={`fixed inset-x-0 bottom-[calc(4.15rem+env(safe-area-inset-bottom,0px))] ${
+          open ? 'z-[55]' : 'z-[35]'
+        } px-3 pb-2 pointer-events-none lg:static lg:z-auto lg:shrink-0 lg:px-6 lg:pb-3 lg:pt-1 lg:pointer-events-auto`}
+      >
         {cardShell}
       </div>
     );

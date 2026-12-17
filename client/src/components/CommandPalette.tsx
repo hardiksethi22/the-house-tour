@@ -383,7 +383,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[100] flex items-start justify-center bg-black/60 backdrop-blur-xs pt-20 px-4"
+      className="fixed inset-0 z-[100] flex items-start justify-center bg-black/60 backdrop-blur-xs pt-[max(3.5rem,env(safe-area-inset-top,0px))] sm:pt-20 px-3 sm:px-4"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
@@ -412,20 +412,20 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                 items[selectedIndex].onRun();
               }
             }}
-            placeholder="Jump to view, flow, SSH, app, theme, or integrations..."
-            className="w-full bg-transparent text-sm ink-1 placeholder:text-zinc-500 focus:outline-none"
+            placeholder="Jump to view, flow, SSH, app, theme..."
+            className="w-full bg-transparent text-base sm:text-sm ink-1 placeholder:text-zinc-500 focus:outline-none"
           />
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1 ink-3 hover:ink-1 surface-chip cursor-pointer"
+            className="flex h-9 w-9 items-center justify-center rounded-xl ink-3 hover:ink-1 surface-chip cursor-pointer shrink-0"
             aria-label="Close search"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="max-h-80 overflow-y-auto p-2 space-y-1">
+        <div className="scroll-pane max-h-[60dvh] sm:max-h-80 overflow-y-auto p-2 space-y-1">
           {items.length === 0 ? (
             <div className="p-6 text-center text-xs ink-3">No matching views, flows, apps, or logs</div>
           ) : (

@@ -278,6 +278,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const wasOpenRef = useRef(false);
   const needsInitialFocusRef = useRef(false);
+  const modalBodyRef = useRef<HTMLDivElement | null>(null);
   const appearanceTabRef = useRef<HTMLButtonElement | null>(null);
   const integrationsTabRef = useRef<HTMLButtonElement | null>(null);
   const groupRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -370,9 +371,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const frame = window.requestAnimationFrame(() => {
       if (activeTab === 'integrations' && highlightedMeta) {
         const card = groupRefs.current[highlightedMeta.group.id];
-        card?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        const scroller = modalBodyRef.current;
+        if (card && scroller) {
+          const cardRect = card.getBoundingClientRect();
+          const scrollerRect = scroller.getBoundingClientRect();
+          const targetTop =
+            scroller.scrollTop +
+            (cardRect.top - scrollerRect.top) -
+            (scrollerRect.height - cardRect.height) / 2;
+          scroller.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' });
+        }
         const input = inputRefs.current[highlightedMeta.field.key];
-        if (input && !input.disabled) {
+        if (
+          input &&
+          !input.disabled &&
+          typeof window !== 'undefined' &&
+          window.matchMedia('(pointer: fine)').matches
+        ) {
           input.focus();
           return;
         }
@@ -710,14 +725,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[100] flex items-center justify-center bg-black/55 backdrop-blur-xs p-3 sm:p-6"
+      className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center bg-black/55 backdrop-blur-xs sm:p-6"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
       aria-labelledby="settings-modal-title"
     >
       <div
-        className="liquid-glass animate-modal-in flex w-full max-w-2xl max-h-[88dvh] flex-col overflow-hidden rounded-3xl shadow-2xl"
+        className="liquid-glass animate-sheet-in sm:animate-modal-in flex w-full max-w-2xl max-h-[90dvh] sm:max-h-[88dvh] flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Modal Header */}
@@ -805,7 +820,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
 
         {/* Scrollable Tab Body */}
-        <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-4">
+        <div
+          ref={modalBodyRef}
+          className="scroll-pane flex-1 min-h-0 overflow-y-auto px-4 sm:px-5 py-4 space-y-4"
+        >
           {activeTab === 'appearance' && (
             <div
               id="settings-panel-appearance"
@@ -1018,7 +1036,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
         {/* Sticky Integrations Action Footer */}
         {activeTab === 'integrations' && (
-          <div className="shrink-0 border-t border-white/[0.08] px-5 py-3 flex flex-wrap items-center justify-between gap-2.5">
+          <div className="shrink-0 border-t border-white/[0.08] px-4 sm:px-5 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))] flex flex-wrap items-center justify-between gap-2.5">
             <div className="min-w-0 flex-1 text-xs">
               {saveError ? (
                 <span className="pill-err inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium">

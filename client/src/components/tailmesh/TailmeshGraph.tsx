@@ -903,7 +903,8 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
     verticalLayout,
   ]);
 
-  const layoutKey = `${verticalLayout ? 'v' : 'h'}-${isFullscreen ? 'fs' : 'inline'}-${nodes.length}`;
+  const nodeIdsSig = nodes.map((n) => n.id).join(',');
+  const layoutKey = `${verticalLayout ? 'v' : 'h'}-${isFullscreen ? 'fs' : 'inline'}-${nodeIdsSig}`;
   const fitPadding = verticalLayout ? 0.08 : 0.14;
 
   const canvasNode = (
@@ -911,37 +912,18 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
       className={
         isFullscreen
           ? 'fixed inset-0 z-[75] flex flex-col h-dvh w-screen bg-[var(--bg-canvas)] overflow-hidden'
-          : 'flow-canvas relative flex flex-col h-[620px] sm:h-[600px] lg:h-[calc(100vh-185px)] lg:min-h-[540px] overflow-hidden rounded-2xl'
+          : 'flow-canvas relative flex flex-col h-[440px] sm:h-[580px] lg:h-[calc(100vh-185px)] lg:min-h-[540px] overflow-hidden rounded-2xl'
       }
     >
-      {/* Interactive Canvas */}
-      <div className="relative flex-1 min-h-0">
-        {/* Compact Floating Fullscreen Toggle */}
-        <button
-          type="button"
-          onClick={() => setIsFullscreen((v) => !v)}
-          aria-pressed={isFullscreen}
-          aria-label={isFullscreen ? 'Exit Fullscreen Graph' : 'Open Fullscreen Graph'}
-          title={isFullscreen ? 'Exit Fullscreen (Esc)' : 'Open Fullscreen Graph'}
-          className="liquid-glass absolute top-3 right-3 z-10 inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium ink-1 hover:border-[var(--surface-border-strong)] cursor-pointer"
-        >
-          {isFullscreen ? (
-            <>
-              <Shrink className="w-3.5 h-3.5" />
-              <span>Exit Fullscreen</span>
-            </>
-          ) : (
-            <>
-              <Expand className="w-3.5 h-3.5" />
-              <span>Fullscreen</span>
-            </>
-          )}
-        </button>
-
-        {/* Compact Floating Frosted Legend Pill */}
+      {/* Frosted Canvas Chrome Bar: Legend + Fullscreen kept clear of mesh nodes */}
+      <div
+        className={`flex flex-wrap items-center justify-between gap-2 border-b border-[var(--surface-border)] bg-[var(--surface-panel-header)] backdrop-blur-md px-3 py-2 ${
+          isFullscreen ? 'pt-[max(0.5rem,env(safe-area-inset-top,0px))]' : ''
+        }`}
+      >
         <div
           aria-label="Mesh connection legend"
-          className="liquid-glass pointer-events-auto absolute bottom-3 right-3 z-10 flex max-w-[calc(100%-3.5rem)] flex-wrap items-center gap-x-3 gap-y-1 rounded-full px-3 py-1.5 text-[11px] font-medium ink-2"
+          className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-medium ink-2"
         >
           <span className="inline-flex items-center gap-1.5">
             <span className="h-[2.5px] w-3.5 rounded bg-emerald-400" />
@@ -960,6 +942,31 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
             Subnet
           </span>
         </div>
+
+        <button
+          type="button"
+          onClick={() => setIsFullscreen((v) => !v)}
+          aria-pressed={isFullscreen}
+          aria-label={isFullscreen ? 'Exit Fullscreen Graph' : 'Open Fullscreen Graph'}
+          title={isFullscreen ? 'Exit Fullscreen (Esc)' : 'Open Fullscreen Graph'}
+          className="surface-chip inline-flex min-h-[30px] items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium ink-1 cursor-pointer shrink-0"
+        >
+          {isFullscreen ? (
+            <>
+              <Shrink className="w-3.5 h-3.5" />
+              <span>Exit</span>
+            </>
+          ) : (
+            <>
+              <Expand className="w-3.5 h-3.5" />
+              <span>Fullscreen</span>
+            </>
+          )}
+        </button>
+      </div>
+
+      {/* Interactive Canvas */}
+      <div className="relative flex-1 min-h-0">
 
         {/* Directional Arrowheads */}
         <svg className="absolute h-0 w-0 pointer-events-none" aria-hidden="true">
@@ -992,6 +999,7 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
           nodeTypes={nodeTypes}
           edgeTypes={edgeTypes}
           nodesConnectable={false}
+          preventScrolling={isFullscreen}
           fitView
           fitViewOptions={{ padding: fitPadding }}
           minZoom={0.28}

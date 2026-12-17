@@ -69,11 +69,11 @@ export const MediaServiceWidgets: React.FC<MediaServiceWidgetsProps> = ({
   return (
     <>
       <section className="@container space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex items-baseline justify-between gap-2">
           <h2 className="text-sm font-semibold tracking-tight ink-1">
             Media Services
           </h2>
-          <span className="text-[11px] ink-3">
+          <span className="hidden sm:inline text-[11px] ink-3">
             Click either card for library stats & links
           </span>
         </div>
@@ -82,7 +82,7 @@ export const MediaServiceWidgets: React.FC<MediaServiceWidgetsProps> = ({
           {immich && immichApp && (
             <article
               onClick={() => setImmichOpen(true)}
-              className="liquid-glass rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-3 cursor-pointer transition hover:-translate-y-0.5 hover:border-white/20"
+              className="liquid-glass card-interactive rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-3 cursor-pointer"
             >
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-center gap-3 min-w-0">
@@ -147,9 +147,9 @@ export const MediaServiceWidgets: React.FC<MediaServiceWidgetsProps> = ({
               ) : (
                 <div className="grid grid-cols-3 gap-2 border-t border-white/[0.06] pt-3">
                   {immich.metrics.slice(0, 3).map((m) => (
-                    <div key={m.label}>
-                      <span className="block text-[11px] ink-3">{m.label}</span>
-                      <span className="font-mono text-sm font-semibold ink-1 tabular-nums">
+                    <div key={m.label} className="min-w-0">
+                      <span className="block truncate text-[11px] ink-3">{m.label}</span>
+                      <span className="block truncate font-mono text-[13px] sm:text-sm font-semibold ink-1 tabular-nums">
                         {privacy.redactText(m.value)}
                       </span>
                     </div>
@@ -162,7 +162,7 @@ export const MediaServiceWidgets: React.FC<MediaServiceWidgetsProps> = ({
           {jellyfin && jellyfinApp && (
             <article
               onClick={() => setJellyfinOpen(true)}
-              className="liquid-glass rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-3 cursor-pointer transition hover:-translate-y-0.5 hover:border-white/20"
+              className="liquid-glass card-interactive rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-3 cursor-pointer"
             >
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-center gap-3 min-w-0">
@@ -227,9 +227,9 @@ export const MediaServiceWidgets: React.FC<MediaServiceWidgetsProps> = ({
               ) : (
                 <div className="grid grid-cols-3 gap-2 border-t border-white/[0.06] pt-3">
                   {jellyfin.metrics.slice(0, 3).map((m) => (
-                    <div key={m.label}>
-                      <span className="block text-[11px] ink-3">{m.label}</span>
-                      <span className="font-mono text-sm font-semibold ink-1 tabular-nums">
+                    <div key={m.label} className="min-w-0">
+                      <span className="block truncate text-[11px] ink-3">{m.label}</span>
+                      <span className="block truncate font-mono text-[13px] sm:text-sm font-semibold ink-1 tabular-nums">
                         {privacy.redactText(m.value)}
                       </span>
                     </div>
