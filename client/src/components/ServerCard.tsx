@@ -12,6 +12,7 @@ import { ACCENT_STYLES, AppIcon } from './AppIcon';
 import { HostDetailDrawer } from './HostDetailDrawer';
 import { copyToClipboard } from '../utils/clipboard';
 import { formatConnectionPathLabel, formatRelativeTimestamp } from '../utils/health';
+import { hasLiveHostMetrics as hasLiveHostMetricsFor, isHostProbeFailure } from '../utils/hostMetrics';
 import { usePrivacy } from '../utils/privacy';
 
 interface ServerCardProps {
@@ -148,10 +149,8 @@ export const ServerCard: React.FC<ServerCardProps> = ({
   const accent = ACCENT_STYLES[server.accent] || ACCENT_STYLES.sky;
   const online = telemetry?.online ?? false;
   const tailnetUp = Boolean(telemetry?.tailnetOnline);
-  const probeUnavailable = Boolean(
-    telemetry?.error && telemetry.memoryUsedGb === 0 && !telemetry.loadAvg,
-  );
-  const hasLiveHostMetrics = Boolean(telemetry && !probeUnavailable);
+  const probeUnavailable = isHostProbeFailure(telemetry);
+  const hasLiveHostMetrics = hasLiveHostMetricsFor(telemetry);
   const worstDisk = telemetry?.disks?.find((d) => d.health !== 'healthy') || telemetry?.disks?.[0];
   const routeBadge = formatConnectionPathLabel(telemetry?.connectionPath, server.sshJumpHost);
   const lastSeenRel = !online ? formatRelativeTimestamp(telemetry?.lastSeen) : null;
@@ -249,9 +248,9 @@ export const ServerCard: React.FC<ServerCardProps> = ({
                           ? 'Demo mode'
                           : 'Online'
                         : online && probeUnavailable
-                          ? telemetry?.error || 'Host probe unavailable'
+                          ? privacy.redactText(telemetry?.error || 'Host probe unavailable')
                           : tailnetUp
-                            ? `Tailnet active${telemetry?.tailnetEndpoint ? ` (${telemetry.tailnetEndpoint})` : ''} · SSH unavailable`
+                            ? `Tailnet active${telemetry?.tailnetEndpoint ? ` (${privacy.redactText(telemetry.tailnetEndpoint)})` : ''} · SSH unavailable`
                             : 'Offline'
                     }
                     className={`h-2 w-2 shrink-0 rounded-full ${
@@ -278,7 +277,7 @@ export const ServerCard: React.FC<ServerCardProps> = ({
                 </div>
                 <p className="mt-0.5 truncate text-xs ink-3">
                   {!online && tailnetUp
-                    ? `Tailnet ${telemetry?.tailnetEndpoint ? telemetry.tailnetEndpoint.toLowerCase() : 'active'}${lastSeenRel ? ` · seen ${lastSeenRel}` : ''}`
+                    ? `Tailnet ${telemetry?.tailnetEndpoint ? privacy.redactText(telemetry.tailnetEndpoint).toLowerCase() : 'active'}${lastSeenRel ? ` · seen ${lastSeenRel}` : ''}`
                     : !online && lastSeenRel
                       ? `Offline · last seen ${lastSeenRel}`
                       : `${telemetry?.uptime || server.os} · ${server.role}`}

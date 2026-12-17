@@ -4,6 +4,7 @@ import type { HostTelemetry, SanitizedServerConfig } from '../../../shared/types
 import { DetailSideCard } from './DetailSideCard';
 import { normalizeDisplayMountPath } from '../utils/format';
 import { formatConnectionPathLabel, formatRelativeTimestamp } from '../utils/health';
+import { hasLiveHostMetrics as hasLiveHostMetricsFor, isHostProbeFailure } from '../utils/hostMetrics';
 import { usePrivacy } from '../utils/privacy';
 
 export interface HostDetailDrawerProps {
@@ -46,10 +47,8 @@ export const HostDetailDrawer: React.FC<HostDetailDrawerProps> = ({
 
   const online = telemetry?.online ?? false;
   const tailnetUp = Boolean(telemetry?.tailnetOnline);
-  const probeUnavailable = Boolean(
-    telemetry?.error && telemetry.memoryUsedGb === 0 && !telemetry.loadAvg,
-  );
-  const hasLiveHostMetrics = Boolean(telemetry && !probeUnavailable);
+  const probeUnavailable = isHostProbeFailure(telemetry);
+  const hasLiveHostMetrics = hasLiveHostMetricsFor(telemetry);
   const displayName = privacy.redactHostName(server.id, server.name);
   const displayIp = privacy.redactIp(server.tailscaleIp);
   const disks = telemetry?.disks || [];
