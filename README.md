@@ -46,15 +46,15 @@ It unifies multi-host telemetry, SMART & NFS disk health, Docker container monit
 - **Strictly Read-Only Security Audit (`Security Audit`)**:
   - Non-mutating multi-node posture engine inspecting UFW/IPv6 firewall exposure, OpenSSH `sshd_config.d` first-match-wins precedence, wildcard listeners (`ss -tulnp`), Docker socket exposure, public port probes, cross-node isolation assertions, drift history diffing, and expiring risk acceptance with copyable remediation commands.
 - **Safe Filesystem Explorer (`Files`)**:
-  - Explicit `7s` backend / `8.5s`–`9s` frontend SFTP/SSH timeouts for hung NFS mounts, actionable root-cause error cards with **Retry**, backend `realpath` traversal guardrails, **2 MB text / 10 MB image preview caps**, and explicit confirmation before revealing sensitive files (`.env`, `*.pem`, `*.key`, `id_ed25519`, `id_rsa`, `*secret*`).
+  - Explicit `7s` backend / `8.5s`–`9s` frontend SFTP/SSH timeouts for hung NFS mounts, actionable root-cause error cards with **Retry**, backend `realpath` traversal guardrails, **2 MB text / 10 MB image preview caps**, and server-side denial of reading or downloading sensitive files (`.env`, private keys, tokens, `*secret*`, or symlinks resolving to them) unless `ALLOW_SENSITIVE_FILE_READ=true`.
 - **One-Click Privacy / Screenshot Mode (`⌘⇧P` / `Ctrl+Shift+P`)**:
   - Persists in `localStorage` and deterministically redacts IPv4/IPv6 addresses (to RFC 5737 / RFC 6598 / RFC 3849 synthetic ranges), workspace brand strings, browser `<a href>` hover targets, private `ghcr.io/<owner>` registries, `DERP` region codes, sequential non-server peers (`peer-01..`), hostnames, SSH usernames inside ANSI terminal prompts, paths, and logs across every view—plus a live-shell warning banner when MOTD output may contain unredacted host text.
 - **Built-In Demo Mode (`DEMO_MODE=true` or `?demo=1`)**:
   - Zero-dependency mock telemetry, sample logs, simulated shell, and read-only sample filesystem (Works both via Node backend `DEMO_MODE=true` and `?demo=1` static fallback).
 - **Security Hardening**:
-  - `READ_ONLY=true` completely blocks SSH WebSocket sessions, secret writes (`POST /api/secrets`), and hides SSH/write controls in the UI.
-  - Built-in optional authentication via Reverse-Proxy ForwardAuth (`TRUST_PROXY_AUTH=true` checking `Tailscale-User-Login` / `Remote-User` / `X-Forwarded-User`, fail-closed) or password session auth (`ADMIN_PASSWORD_HASH` via bcrypt/scrypt + signed `HttpOnly` cookie).
-  - Strict WebSocket `Origin` verification, SSH idle timeouts (`SSH_IDLE_TIMEOUT_MS`), and stripped secrets/Docker socket details from public config responses.
+  - Defaults `HOST=127.0.0.1` and refuses live non-loopback startup without authentication (`TRUST_PROXY_AUTH` or `ADMIN_PASSWORD_HASH`) unless `ALLOW_INSECURE_NO_AUTH=true`. `READ_ONLY=true` is not a substitute for authentication; it disables SSH WebSocket sessions, secret writes, file uploads, and `/api/mode` switching.
+  - Proxy header auth (`TRUST_PROXY_AUTH=true`) checks `Tailscale-User-Login` / `Remote-User` / `X-Forwarded-User` strictly from connecting socket IPs in `TRUSTED_PROXY_IPS` (default `127.0.0.1,::1`, never `X-Forwarded-For`), with optional password session auth (`ADMIN_PASSWORD_HASH` via bcrypt/scrypt + signed `HttpOnly` cookie) and per-IP rate limiting (5 failures / 15 min -> HTTP `429` / closed socket) on logins and `HOMELAB_TERMINAL_PIN` checks.
+  - Strict WebSocket & non-GET HTTP `Origin` verification matching `Host` including port (or exact `ALLOWED_ORIGINS` URLs), DNS rebinding `Host` restrictions when unauthenticated (`ALLOWED_HOSTS`), strict OpenSSH `known_hosts` host-key verification across direct and `ProxyJump` connections (`HOMELAB_KNOWN_HOSTS` / `SSH_STRICT_HOST_KEY=false`), SSH idle timeouts (`SSH_IDLE_TIMEOUT_MS`), and server-side sensitive-file read blocks (`ALLOW_SENSITIVE_FILE_READ=true`).
 
 ---
 
@@ -95,23 +95,27 @@ curl -fsSL https://raw.githubusercontent.com/hardiksethi22/the-house-tour/main/.
 ### 2. Configure `.env`
 
 ```env
+HOST=127.0.0.1
 PORT=3000
 CONFIG_PATH=/app/config/config.yaml
 DEMO_MODE=false
 READ_ONLY=false
 
-# Choose one authentication mode when exposing beyond localhost:
-# TRUST_PROXY_AUTH=true
+# Bind to a specific Tailscale IP (e.g. HOST=100.x.y.z) or keep HOST=127.0.0.1 behind a reverse proxy.
+# Non-loopback live startups require auth:
 # ADMIN_PASSWORD_HASH='$2b$10$...' # generate via: npm run hash-password -- "your-password"
+# or reverse-proxy ForwardAuth:
+# TRUST_PROXY_AUTH=true
+# TRUSTED_PROXY_IPS=127.0.0.1,::1
 
-# Host ~/.ssh folder mounted read-only into /app/keys
+# Host ~/.ssh folder mounted read-only into /app/keys (keys, config, known_hosts)
 HOMELAB_SSH_DIR=~/.ssh
 
 # When using the hardened docker-socket-proxy profile:
 DOCKER_HOST=tcp://127.0.0.1:2375
 ```
 
-> **Note on `network_mode: host`**: `docker-compose.yml` uses host networking so the container can directly reach Tailscale (`100.64.0.0/10`) and LAN (`192.168.x.x`) services, SSH hosts, and `127.0.0.1:2375` (`docker-socket-proxy`). Adjust `PORT` in `.env` if `3000` is in use.
+> **Note on `network_mode: host`**: `docker-compose.yml` uses host networking so the container can directly reach Tailscale (`100.64.0.0/10`) and LAN (`192.168.x.x`) services, SSH hosts, and `127.0.0.1:2375` (`docker-socket-proxy`). Adjust `HOST` and `PORT` in `.env` (for example, `HOST=<tailscale-ip>` with `ADMIN_PASSWORD_HASH`, or `HOST=127.0.0.1` behind Tailscale Serve / Caddy). Ensure remote server fingerprints are present in `~/.ssh/known_hosts` (mounted to `/app/keys/known_hosts`).
 
 ### 3. Pull & start
 
@@ -160,16 +164,23 @@ Supported `widgetType` / `insightConfig.type` adapters: `immich`, `uptime-kuma`,
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
+| `HOST` | `127.0.0.1` | Bind address for HTTP & WebSocket server |
 | `PORT` | `3000` | HTTP & WebSocket server port |
 | `CONFIG_PATH` | `config/config.yaml` | Declarative YAML config path (falls back to `HOMELAB_CONFIG` / `config/homelab.yaml`) |
 | `DEMO_MODE` | `false` | Serves simulated cluster telemetry (`HOMELAB_DEMO` also supported) |
-| `READ_ONLY` | `false` | Disables SSH WS endpoints, `/api/secrets` writes, and mutation UI controls |
+| `READ_ONLY` | `false` | Disables SSH WS endpoints, `/api/secrets` writes, `/api/mode`, and mutation UI controls (not a substitute for auth) |
 | `TRUST_PROXY_AUTH` | `false` | Fail-closed proxy header auth (`Tailscale-User-Login`, `Remote-User`, `X-Forwarded-User`) |
-| `ADMIN_PASSWORD_HASH` | unset | Enables login form & signed session cookies (bcrypt `$2b$` or `$scrypt$`) |
+| `TRUSTED_PROXY_IPS` | `127.0.0.1,::1` | Comma-separated proxy IPs/CIDRs permitted to set proxy auth headers (`none` disables all proxy headers) |
+| `ADMIN_PASSWORD_HASH` | unset | Enables login form & signed session cookies (bcrypt `$2b$` or `$scrypt$`, rate limited 5 / 15 min) |
+| `ALLOW_INSECURE_NO_AUTH` | `false` | Explicitly opt in to live non-loopback startup without auth (logs a loud warning) |
 | `SESSION_SECRET` | derived | Explicit HMAC secret for session cookie signing |
-| `ALLOWED_ORIGINS` | unset | Extra allowed WebSocket `Origin` header URLs (comma-separated) |
+| `ALLOWED_ORIGINS` | unset | Extra allowed exact `Origin` header URLs (`scheme://host[:port]`, comma-separated) for non-GET HTTP & WebSockets |
+| `ALLOWED_HOSTS` | unset | Extra allowed `Host` header hostnames when auth is disabled (beyond IP literals and `localhost`) |
+| `SSH_STRICT_HOST_KEY` | `true` | Verifies SSH host keys against `known_hosts` on direct and `ProxyJump` connections (`false` disables) |
+| `HOMELAB_KNOWN_HOSTS` | unset | Overrides `known_hosts` path (defaults to `/app/keys/known_hosts` or `~/.ssh/known_hosts`) |
 | `SSH_IDLE_TIMEOUT_MS` | `900000` | Auto-closes idle interactive SSH WebSocket sessions (15 min default) |
-| `HOMELAB_TERMINAL_PIN` | unset | Optional secondary PIN required for SSH & Files endpoints |
+| `HOMELAB_TERMINAL_PIN` | unset | Optional secondary PIN required for SSH & Files endpoints (rate limited 5 / 15 min per IP) |
+| `ALLOW_SENSITIVE_FILE_READ` | `false` | Allow `/api/files/read` & `/api/files/download` on sensitive files & symlinks to them (`true` enables) |
 | `DOCKER_HOST` | unset | Optional Docker endpoint override (`tcp://127.0.0.1:2375`) for `local-linux` node |
 | Inner-app keys (`.env`) | unset | `IMMICH_API_KEY`, `JELLYFIN_API_KEY`, `RADARR_API_KEY`, `SONARR_API_KEY`, `PROWLARR_API_KEY`, `SEERR_API_KEY`, `BESZEL_EMAIL`, `BESZEL_PASSWORD`, `QBIT_USERNAME`, `QBIT_PASSWORD`, `UPTIME_KUMA_SLUG`, `WUD_USERNAME`, `WUD_PASSWORD` |
 
