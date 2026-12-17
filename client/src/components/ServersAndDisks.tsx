@@ -50,6 +50,7 @@ interface ServersAndDisksProps {
   onBrowseFiles: (serverId: string, path?: string) => void;
   onCheckUpdates: () => Promise<void>;
   onDiagnoseHost?: (serverId: string) => void;
+  onViewSecurityFindings?: (serverId: string) => void;
 }
 
 export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
@@ -70,6 +71,7 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
   onBrowseFiles,
   onCheckUpdates,
   onDiagnoseHost,
+  onViewSecurityFindings,
 }) => {
   const privacy = usePrivacy();
   const [query, setQuery] = useState('');
@@ -874,6 +876,7 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
             onOpenTerminal={onOpenTerminal}
             onBrowseFiles={(s) => onBrowseFiles(s.id)}
             onDiagnoseHost={onDiagnoseHost}
+            onViewSecurityFindings={onViewSecurityFindings}
           />
         );
       })()}

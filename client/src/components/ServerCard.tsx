@@ -27,6 +27,7 @@ interface ServerCardProps {
   onBrowseFiles: (server: SanitizedServerConfig) => void;
   onInspectDisks: (serverId: string) => void;
   onDiagnoseHost?: (serverId: string) => void;
+  onViewSecurityFindings?: (serverId: string) => void;
 }
 
 const RadialGauge: React.FC<{
@@ -142,6 +143,7 @@ export const ServerCard: React.FC<ServerCardProps> = ({
   onBrowseFiles,
   onInspectDisks,
   onDiagnoseHost,
+  onViewSecurityFindings,
 }) => {
   const privacy = usePrivacy();
   const [copied, setCopied] = useState(false);
@@ -427,6 +429,7 @@ export const ServerCard: React.FC<ServerCardProps> = ({
         onBrowseFiles={onBrowseFiles}
         onInspectDisks={onInspectDisks}
         onDiagnoseHost={onDiagnoseHost}
+        onViewSecurityFindings={onViewSecurityFindings}
       />
     </>
   );
