@@ -9,6 +9,7 @@ import {
   Position,
   ReactFlow,
   useReactFlow,
+  useStore,
   type Edge,
   type EdgeProps,
   type Node,
@@ -22,6 +23,24 @@ import type {
   TailmeshSubnetZone,
 } from '../../../../shared/types';
 import { usePrivacy } from '../../utils/privacy';
+import {
+  bezierPeak,
+  canvasAspectRatio,
+  compactEdgeLabel,
+  edgeLabelHalfWidth,
+  emptyBounds,
+  includeRect,
+  type GraphBounds,
+} from './graphLayout';
+
+// Approximate rendered sizes, used only to size the canvas around the content.
+const PEER_W = 224;
+const PEER_H = 104;
+const SUBNET_W = 224;
+const SUBNET_H = 88;
+const HEADER_H = 24;
+const LABEL_HALF_H = 14;
+const COL_STEP = 344;
 
 interface PeerNodeData extends Record<string, unknown> {
   peer: TailmeshPeer;
@@ -85,11 +104,11 @@ function cubicBezierPoint(
 }
 
 const ZoneHeaderNode: React.FC<NodeProps<Node<ZoneHeaderData>>> = ({ data }) => (
-  <div className="pointer-events-none w-[248px] flex items-center justify-between gap-2 px-1 pb-1 border-b border-white/[0.08]">
-    <span className={`text-[11px] font-semibold uppercase tracking-wider ${data.toneClass}`}>
+  <div className="pointer-events-none w-[224px] flex items-center justify-between gap-2 px-1 pb-1 border-b border-white/[0.08]">
+    <span className={`truncate text-[11px] font-semibold uppercase tracking-wider ${data.toneClass}`}>
       {data.title}
     </span>
-    <span className="font-mono text-[11px] ink-3">{data.countLabel}</span>
+    <span className="shrink-0 whitespace-nowrap font-mono text-[11px] ink-3">{data.countLabel}</span>
   </div>
 );
 
@@ -119,7 +138,7 @@ const TailmeshPeerNode: React.FC<NodeProps<Node<PeerNodeData>>> = ({ data }) => 
   return (
     <div
       onClick={() => onSelect(peer)}
-      className={`liquid-glass group relative w-[248px] cursor-pointer rounded-2xl p-3 transition-all duration-200 hover:border-[var(--surface-border-strong)] ${
+      className={`liquid-glass group relative w-[224px] cursor-pointer rounded-2xl p-3 transition-all duration-200 hover:border-[var(--surface-border-strong)] ${
         !peer.online ? 'opacity-65' : ''
       } ${isSelected ? 'ring-2 ring-[var(--focus-ring)] border-[var(--surface-border-strong)]' : ''}`}
     >
@@ -145,30 +164,28 @@ const TailmeshPeerNode: React.FC<NodeProps<Node<PeerNodeData>>> = ({ data }) => 
       <Handle id="bottom" type="source" position={Position.Bottom} className="!h-1.5 !w-1.5 !border-0 !bg-transparent !opacity-0 !pointer-events-none" />
       <Handle id="bottom-tgt" type="target" position={Position.Bottom} className="!h-1.5 !w-1.5 !border-0 !bg-transparent !opacity-0 !pointer-events-none" />
 
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5">
-            <span
-              className={`h-2 w-2 shrink-0 rounded-full ${
-                peer.online ? 'bg-emerald-400' : 'bg-zinc-600'
-              }`}
-            />
-            <span className="truncate text-xs font-semibold ink-1">{dispName}</span>
-          </div>
-          <div className="mt-0.5 flex items-center gap-1.5 font-mono text-[11px] ink-3">
-            <span className="truncate">{dispIp}</span>
-            <span>·</span>
-            <span className="truncate uppercase">{peer.os}</span>
-          </div>
+      <div className="min-w-0">
+        <div className="flex items-center gap-1.5">
+          <span
+            aria-hidden="true"
+            className={`h-2 w-2 shrink-0 rounded-full ${peer.online ? 'bg-emerald-400' : 'bg-zinc-600'}`}
+          />
+          <span className="truncate text-[13px] font-semibold ink-1" title={dispName}>
+            {dispName}
+          </span>
         </div>
-
-        <span className={`shrink-0 rounded-full border px-2 py-0.5 font-mono text-[11px] font-medium ${transportClass}`}>
-          {transportLabel}
-        </span>
+        <div className="mt-0.5 flex items-center gap-1.5 font-mono text-[11px] ink-3">
+          <span className="truncate">{dispIp}</span>
+          <span aria-hidden="true">·</span>
+          <span className="shrink-0 uppercase">{peer.os}</span>
+        </div>
       </div>
 
-      {/* Tags & Role Capabilities */}
-      <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+      {/* Transport, Tags & Role Capabilities */}
+      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+        <span className={`rounded-full border px-2 py-0.5 font-mono text-[11px] font-medium ${transportClass}`}>
+          {transportLabel}
+        </span>
         {isOrigin && (
           <span className="badge-mint inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-semibold">
             <Compass className="w-3 h-3" />
@@ -215,7 +232,7 @@ const TailmeshSubnetNode: React.FC<NodeProps<Node<SubnetNodeData>>> = ({ data })
   const privacy = usePrivacy();
   const { zone } = data;
   return (
-    <div className="liquid-glass-subtle w-[228px] rounded-2xl border border-dashed border-amber-400/35 p-3">
+    <div className="liquid-glass-subtle w-[224px] rounded-2xl border border-dashed border-amber-400/35 p-3">
       <Handle id="left" type="target" position={Position.Left} className="!h-1.5 !w-1.5 !border-0 !bg-transparent !opacity-0 !pointer-events-none" />
       <Handle id="right-tgt" type="target" position={Position.Right} className="!h-1.5 !w-1.5 !border-0 !bg-transparent !opacity-0 !pointer-events-none" />
       <Handle id="top-tgt" type="target" position={Position.Top} className="!h-1.5 !w-1.5 !border-0 !bg-transparent !opacity-0 !pointer-events-none" />
@@ -370,10 +387,11 @@ const TailmeshEdgeRenderer: React.FC<EdgeProps<Edge<MeshEdgeData>>> = ({
           <button
             type="button"
             onClick={() => data?.onSelect?.(meshEdge)}
+            aria-label={`${privacy.redactText(meshEdge.label)}${meshEdge.conditional ? ', conditional' : ''}. Show connection details`}
             title={
               meshEdge.conditional
-                ? 'Allowed only when runtime conditions are met (for example a device posture check)'
-                : undefined
+                ? `${privacy.redactText(meshEdge.label)} — allowed only when runtime conditions are met (for example a device posture check)`
+                : privacy.redactText(meshEdge.label)
             }
             style={{
               position: 'absolute',
@@ -392,7 +410,7 @@ const TailmeshEdgeRenderer: React.FC<EdgeProps<Edge<MeshEdgeData>>> = ({
             {!isBlocked && meshEdge.ruleType === 'grant' && (
               <Shield className="inline w-2.5 h-2.5 mr-1 -mt-0.5 text-emerald-300" />
             )}
-            {privacy.redactText(meshEdge.label)}
+            {compactEdgeLabel(privacy.redactText(meshEdge.label))}
             {meshEdge.conditional && <span className="ml-1 opacity-80">· conditional</span>}
           </button>
         </EdgeLabelRenderer>
@@ -401,7 +419,12 @@ const TailmeshEdgeRenderer: React.FC<EdgeProps<Edge<MeshEdgeData>>> = ({
   );
 };
 
+// Invisible 1px nodes placed at the outer reach of arcs and gutter lanes, so
+// fitView (which only measures nodes) keeps curved edges inside the canvas.
+const SpacerNode: React.FC = () => <div aria-hidden="true" className="h-px w-px pointer-events-none" />;
+
 const nodeTypes = {
+  tailmeshSpacer: SpacerNode,
   tailmeshZoneHeader: ZoneHeaderNode,
   tailmeshPeer: TailmeshPeerNode,
   tailmeshSubnet: TailmeshSubnetNode,
@@ -437,12 +460,14 @@ const AutoFitOnLayoutChange: React.FC<{ layoutKey: string; padding: number }> = 
   padding,
 }) => {
   const { fitView } = useReactFlow();
+  const width = useStore((s) => s.width);
+  const height = useStore((s) => s.height);
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      void fitView({ padding, duration: 180 });
+      void fitView({ padding, maxZoom: 1, duration: 180 });
     }, 30);
     return () => window.clearTimeout(timer);
-  }, [fitView, layoutKey, padding]);
+  }, [fitView, layoutKey, padding, width, height]);
   return null;
 };
 
@@ -482,7 +507,7 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
 
   const verticalLayout = isNarrow;
 
-  const { nodes, edges } = useMemo(() => {
+  const { nodes, edges, bounds } = useMemo(() => {
     const visiblePeerIds = new Set(peers.map((p) => p.id));
     const originId = snapshot.self?.id ?? peers.find((p) => p.connectionType === 'self')?.id;
 
@@ -525,7 +550,9 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
       colIndexByKey.set(c.key, idx);
     });
 
-    const rfNodes: Array<Node<PeerNodeData> | Node<SubnetNodeData> | Node<ZoneHeaderData>> = [];
+    const rfNodes: Array<
+      Node<PeerNodeData> | Node<SubnetNodeData> | Node<ZoneHeaderData> | Node<Record<string, unknown>>
+    > = [];
     const nodePosById = new Map<string, { colIdx: number; rowIdx: number; vIdx: number; y: number }>();
     const visibleZoneIds = new Set<string>();
     let nextVIdx = 0;
@@ -605,7 +632,7 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
     } else {
       const colXByKey = new Map<string, number>();
       activeColumns.forEach((c, idx) => {
-        colXByKey.set(c.key, 24 + idx * 428);
+        colXByKey.set(c.key, 24 + idx * COL_STEP);
       });
 
       const ROW_GAP = 140;
@@ -778,7 +805,7 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
           routeMode = 'side-gutter-right';
           sourceHandle = 'right';
           targetHandle = 'right-tgt';
-          laneOffset = 22 + rightGutterCounter * 52;
+          laneOffset = 10 + rightGutterCounter * 24;
           labelT = GUTTER_T_SLOTS[rightGutterCounter % GUTTER_T_SLOTS.length];
           rightGutterCounter += 1;
         } else {
@@ -786,7 +813,7 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
           routeMode = 'same-col-left';
           sourceHandle = 'left-src';
           targetHandle = 'left';
-          laneOffset = 20 + sameColCounter * 48;
+          laneOffset = 10 + sameColCounter * 24;
           labelT = GUTTER_T_SLOTS[sameColCounter % GUTTER_T_SLOTS.length];
           sameColCounter += 1;
         }
@@ -893,7 +920,59 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
       };
     });
 
-    return { nodes: rfNodes, edges: rfEdges };
+    // Measure the drawing, including arcs and gutter lanes that leave the node grid.
+    const bounds: GraphBounds = emptyBounds();
+    const rectById = new Map<string, { x: number; y: number; w: number; h: number }>();
+    for (const n of rfNodes) {
+      const w = n.type === 'tailmeshSubnet' ? SUBNET_W : PEER_W;
+      const h =
+        n.type === 'tailmeshSubnet' ? SUBNET_H : n.type === 'tailmeshZoneHeader' ? HEADER_H : PEER_H;
+      rectById.set(n.id, { x: n.position.x, y: n.position.y, w, h });
+      includeRect(bounds, n.position.x, n.position.y, w, h);
+    }
+    for (const e of rfEdges) {
+      const src = rectById.get(e.source);
+      const dst = rectById.get(e.target);
+      const d = e.data;
+      if (!src || !dst || !d) continue;
+      const lane = d.laneOffset;
+      const me = d.meshEdge;
+      const labelShown =
+        Boolean(me.label) && (me.kind === 'isolation-blocked' || me.kind === 'subnet' || d.showAclPorts);
+      const labelHalfW = labelShown ? edgeLabelHalfWidth(me.label ?? '', Boolean(me.conditional)) : 6;
+      if (d.routeMode === 'top-arch') {
+        const endY = Math.min(src.y, dst.y);
+        includeRect(bounds, src.x, bezierPeak(endY, Math.min(-72, endY - 86) - lane) - LABEL_HALF_H);
+      } else if (d.routeMode === 'bottom-arch') {
+        const endY = Math.max(src.y + src.h, dst.y + dst.h);
+        includeRect(bounds, src.x, bezierPeak(endY, endY + 96 + lane) + LABEL_HALF_H);
+      } else if (d.routeMode === 'same-col-left') {
+        const endX = Math.min(src.x, dst.x);
+        includeRect(bounds, bezierPeak(endX, endX - 56 - lane) - labelHalfW, src.y);
+      } else if (d.routeMode === 'same-col-right' || d.routeMode === 'side-gutter-right') {
+        const endX = Math.max(src.x + src.w, dst.x + dst.w);
+        includeRect(bounds, bezierPeak(endX, endX + 56 + lane) + labelHalfW, src.y);
+      }
+    }
+    if (Number.isFinite(bounds.minX)) {
+      const corners = [
+        ['spacer-top-left', bounds.minX, bounds.minY],
+        ['spacer-bottom-right', bounds.maxX - 1, bounds.maxY - 1],
+      ] as const;
+      for (const [id, x, y] of corners) {
+        rfNodes.push({
+          id,
+          type: 'tailmeshSpacer',
+          position: { x, y },
+          draggable: false,
+          selectable: false,
+          focusable: false,
+          data: {},
+        });
+      }
+    }
+
+    return { nodes: rfNodes, edges: rfEdges, bounds };
   }, [
     peers,
     snapshot.self?.id,
@@ -910,15 +989,20 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
   ]);
 
   const nodeIdsSig = nodes.map((n) => n.id).join(',');
-  const layoutKey = `${verticalLayout ? 'v' : 'h'}-${isFullscreen ? 'fs' : 'inline'}-${nodeIdsSig}`;
-  const fitPadding = verticalLayout ? 0.08 : 0.14;
+  const boundsSig = `${Math.round(bounds.maxX - bounds.minX)}x${Math.round(bounds.maxY - bounds.minY)}`;
+  const layoutKey = `${verticalLayout ? 'v' : 'h'}-${isFullscreen ? 'fs' : 'inline'}-${boundsSig}-${nodeIdsSig}`;
+  const fitPadding = verticalLayout ? 0.04 : 0.06;
+  // On phones the inline graph is a tall, static diagram so the page scrolls
+  // normally; fullscreen keeps pan and zoom.
+  const staticCanvas = verticalLayout && !isFullscreen;
+  const aspectRatio = canvasAspectRatio(bounds, verticalLayout ? 300 : 960);
 
   const canvasNode = (
     <div
       className={
         isFullscreen
           ? 'fixed inset-0 z-[75] flex flex-col h-dvh w-screen bg-[var(--bg-canvas)] overflow-hidden'
-          : 'flow-canvas relative flex flex-col h-[440px] sm:h-[580px] lg:h-[calc(100vh-185px)] lg:min-h-[540px] overflow-hidden rounded-2xl'
+          : 'flow-canvas relative overflow-hidden rounded-2xl'
       }
     >
       {/* Frosted Canvas Chrome Bar: Legend + Fullscreen kept clear of mesh nodes */}
@@ -971,8 +1055,17 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
         </button>
       </div>
 
-      {/* Interactive Canvas */}
-      <div className="relative flex-1 min-h-0">
+      {/* Interactive Canvas: sized to the drawing's aspect ratio so it opens readable, without dead space */}
+      <div
+        className={
+          isFullscreen
+            ? 'relative flex-1 min-h-0'
+            : verticalLayout
+              ? 'relative w-full min-h-[320px] max-h-[2400px]'
+              : 'relative w-full min-h-[340px] max-h-[calc(100dvh-230px)]'
+        }
+        style={isFullscreen ? undefined : { aspectRatio }}
+      >
 
         {/* Directional Arrowheads */}
         <svg className="absolute h-0 w-0 pointer-events-none" aria-hidden="true">
@@ -1006,15 +1099,19 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
           edgeTypes={edgeTypes}
           nodesConnectable={false}
           preventScrolling={isFullscreen}
+          panOnDrag={!staticCanvas}
+          zoomOnScroll={!staticCanvas}
+          zoomOnPinch={!staticCanvas}
+          zoomOnDoubleClick={!staticCanvas}
           fitView
-          fitViewOptions={{ padding: fitPadding }}
-          minZoom={0.28}
+          fitViewOptions={{ padding: fitPadding, maxZoom: 1 }}
+          minZoom={0.2}
           maxZoom={1.5}
           proOptions={{ hideAttribution: true }}
         >
           <AutoFitOnLayoutChange layoutKey={layoutKey} padding={fitPadding} />
           <Background color="rgba(255,255,255,0.06)" gap={24} size={1} />
-          <Controls showInteractive={false} />
+          {!staticCanvas && <Controls showInteractive={false} />}
         </ReactFlow>
       </div>
     </div>
