@@ -38,13 +38,41 @@ const RASTER_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp']);
 const SENSITIVE_NAME_RE =
   /^(?:\.env(?:\..+)?|id_(?:ed25519|rsa|ecdsa|dsa)(?:\..*)?|authorized_keys|shadow|gshadow|master\.key)$/i;
 const SENSITIVE_SUBSTR_RE = /(?:\.pem|\.key|\.p12|\.pfx|\.kdbx|secret|credential|\.kubeconfig)$/i;
+const SENSITIVE_SSH_DIR_KEY_RE =
+  /(?:^|\/)(?:\.ssh|app\/keys)\/(?!(?:known_hosts(?:\.old)?|config|authorized_keys\.bak|.*\.pub)$)[^/]+$/i;
 
 export function isSensitiveFilename(filePath: string): boolean {
-  const base = path.posix.basename(filePath);
-  if (SENSITIVE_NAME_RE.test(base) || SENSITIVE_SUBSTR_RE.test(base)) {
+  const normalized = filePath.replace(/\\/g, '/');
+  const base = path.posix.basename(normalized);
+  if (SENSITIVE_NAME_RE.test(base) || SENSITIVE_SUBSTR_RE.test(base) || SENSITIVE_SSH_DIR_KEY_RE.test(normalized)) {
     return true;
   }
   return base.toLowerCase().includes('secret') || base.toLowerCase().includes('token');
+}
+
+export function isSensitiveFileReadAllowed(): boolean {
+  return process.env.ALLOW_SENSITIVE_FILE_READ === 'true' || process.env.ALLOW_SENSITIVE_FILE_READ === '1';
+}
+
+export class SensitiveFileAccessError extends Error {
+  readonly statusCode = 403;
+  readonly code = 'ERR_SENSITIVE_FILE';
+
+  constructor(filePath: string) {
+    super(
+      `Access denied for sensitive file (${path.posix.basename(filePath)}). Set ALLOW_SENSITIVE_FILE_READ=true to allow reading or downloading sensitive files.`,
+    );
+    this.name = 'SensitiveFileAccessError';
+  }
+}
+
+export function assertSensitiveFileAllowed(...pathsToCheck: string[]): void {
+  if (isSensitiveFileReadAllowed()) return;
+  for (const candidate of pathsToCheck) {
+    if (candidate && isSensitiveFilename(candidate)) {
+      throw new SensitiveFileAccessError(candidate);
+    }
+  }
 }
 
 export function withFsTimeout<T>(promise: Promise<T>, timeoutMs = FS_OP_TIMEOUT_MS, label = 'Filesystem operation'): Promise<T> {
@@ -76,6 +104,9 @@ export function withFsTimeout<T>(promise: Promise<T>, timeoutMs = FS_OP_TIMEOUT_
 }
 
 function formatFsError(err: unknown, serverId: string, targetPath?: string): Error {
+  if (err instanceof SensitiveFileAccessError) {
+    return err;
+  }
   const code =
     err && typeof err === 'object' && 'code' in err ? String((err as { code?: string | number }).code) : '';
   const msg = err instanceof Error ? err.message : String(err);
@@ -361,8 +392,10 @@ export async function readLocalFile(
   hostRoot = getLocalHostRoot(),
 ): Promise<FileReadResponse> {
   const vPath = normalizeVirtualPath(rawPath);
+  assertSensitiveFileAllowed(vPath);
   try {
     const diskPath = await canonicalizeLocalDiskPath(hostRoot, vPath);
+    assertSensitiveFileAllowed(vPath, diskPath);
     const stat = await withFsTimeout(fs.promises.stat(diskPath), FS_OP_TIMEOUT_MS, `Stat ${vPath}`);
     if (stat.isDirectory()) {
       throw new Error('Cannot preview a directory');
@@ -372,7 +405,7 @@ export async function readLocalFile(
     const ext = path.posix.extname(name).toLowerCase();
     const isImageExt = RASTER_IMAGE_EXTS.has(ext);
     const limit = isImageExt ? MAX_IMAGE_PREVIEW_BYTES : MAX_TEXT_PREVIEW_BYTES;
-    const isSensitive = isSensitiveFilename(vPath);
+    const isSensitive = isSensitiveFilename(vPath) || isSensitiveFilename(diskPath);
 
     if (stat.size > limit) {
       return {
@@ -425,11 +458,16 @@ export async function readLocalFile(
   }
 }
 
-async function readLocalRaw(server: ServerConfig, rawPath: string): Promise<{ name: string; mimeType: string; data: Buffer }> {
-  const hostRoot = getLocalHostRoot();
+export async function readLocalRaw(
+  server: ServerConfig,
+  rawPath: string,
+  hostRoot = getLocalHostRoot(),
+): Promise<{ name: string; mimeType: string; data: Buffer }> {
   const vPath = normalizeVirtualPath(rawPath);
+  assertSensitiveFileAllowed(vPath);
   try {
     const diskPath = await canonicalizeLocalDiskPath(hostRoot, vPath);
+    assertSensitiveFileAllowed(vPath, diskPath);
     const stat = await withFsTimeout(fs.promises.stat(diskPath), FS_OP_TIMEOUT_MS, `Stat ${vPath}`);
     if (stat.isDirectory()) throw new Error('Cannot download a directory');
     if (stat.size > MAX_DOWNLOAD_BYTES) {
@@ -712,14 +750,40 @@ async function listViaSshExec(server: ServerConfig, rawPath?: string): Promise<F
   };
 }
 
+async function resolveRemoteRealpathViaSsh(server: ServerConfig, vPath: string): Promise<string> {
+  const b64Path = Buffer.from(vPath, 'utf8').toString('base64');
+  const inner = [
+    'F="$1";',
+    '[ -e "$F" ] || { echo "File not found: $F" >&2; exit 2; };',
+    '[ -d "$F" ] && { echo "Cannot read or download a directory" >&2; exit 21; };',
+    'R=$(realpath -- "$F" 2>/dev/null || readlink -f -- "$F" 2>/dev/null || python3 -c "import os,sys;print(os.path.realpath(sys.argv[1]))" "$F" 2>/dev/null || true);',
+    '[ -n "$R" ] || { echo "Unable to resolve canonical path for $F" >&2; exit 22; };',
+    'printf "%s" "$R"',
+  ].join(' ');
+  const cmd = `T=$(printf '%s' '${b64Path}' | base64 -d); sh -c '${inner}' _ "$T"`;
+  const res = await execSshRaw(server, cmd, { timeoutMs: 8000, allowNonZero: true });
+  if (res.exitCode && res.exitCode !== 0) {
+    throw new Error(res.stderr.trim() || `Failed to resolve path ${vPath}`);
+  }
+  const resolved = res.stdout.toString('utf8').trim();
+  if (!resolved) {
+    throw new Error(`Unable to resolve canonical path for ${vPath}`);
+  }
+  return normalizeVirtualPath(resolved);
+}
+
 async function readViaSshExec(server: ServerConfig, rawPath: string): Promise<FileReadResponse> {
   const vPath = normalizeVirtualPath(rawPath);
+  assertSensitiveFileAllowed(vPath);
+  const resolvedPath = await resolveRemoteRealpathViaSsh(server, vPath);
+  assertSensitiveFileAllowed(vPath, resolvedPath);
+
   const name = path.posix.basename(vPath);
   const ext = path.posix.extname(name).toLowerCase();
   const isImageExt = RASTER_IMAGE_EXTS.has(ext);
   const limit = isImageExt ? MAX_IMAGE_PREVIEW_BYTES : MAX_TEXT_PREVIEW_BYTES;
-  const isSensitive = isSensitiveFilename(vPath);
-  const b64Path = Buffer.from(vPath, 'utf8').toString('base64');
+  const isSensitive = isSensitiveFilename(vPath) || isSensitiveFilename(resolvedPath);
+  const b64Path = Buffer.from(resolvedPath, 'utf8').toString('base64');
   const inner = `F="$1"; [ -e "$F" ] || { echo "File not found: $F" >&2; exit 2; }; [ -d "$F" ] && { echo "Cannot preview a directory" >&2; exit 21; }; SZ=$(wc -c < "$F"); printf "__SIZE__%s\\n" "$SZ"; if [ "$SZ" -le ${limit} ]; then cat "$F" | base64; fi`;
   const cmd = `T=$(printf '%s' '${b64Path}' | base64 -d); sh -c '${inner}' _ "$T"`;
 
@@ -743,7 +807,7 @@ async function readViaSshExec(server: ServerConfig, rawPath: string): Promise<Fi
     if (size > limit) {
       return {
         serverId: server.id,
-        path: vPath,
+        path: resolvedPath,
         name,
         size,
         modifiedAt: new Date().toISOString(),
@@ -762,7 +826,7 @@ async function readViaSshExec(server: ServerConfig, rawPath: string): Promise<Fi
     const { mimeType, isBinary, isImage } = classifyBuffer(name, buf);
     return {
       serverId: server.id,
-      path: vPath,
+      path: resolvedPath,
       name,
       size,
       modifiedAt: new Date().toISOString(),
@@ -786,7 +850,11 @@ async function downloadViaSshExec(
   rawPath: string,
 ): Promise<{ name: string; mimeType: string; data: Buffer }> {
   const vPath = normalizeVirtualPath(rawPath);
-  const b64Path = Buffer.from(vPath, 'utf8').toString('base64');
+  assertSensitiveFileAllowed(vPath);
+  const resolvedPath = await resolveRemoteRealpathViaSsh(server, vPath);
+  assertSensitiveFileAllowed(vPath, resolvedPath);
+
+  const b64Path = Buffer.from(resolvedPath, 'utf8').toString('base64');
   const inner = `F="$1"; [ -e "$F" ] || { echo "File not found: $F" >&2; exit 2; }; [ -d "$F" ] && { echo "Cannot download a directory" >&2; exit 21; }; SZ=$(wc -c < "$F"); [ "$SZ" -gt ${MAX_DOWNLOAD_BYTES} ] && { echo "File exceeds download size limit" >&2; exit 27; }; cat "$F"`;
   const cmd = `T=$(printf '%s' '${b64Path}' | base64 -d); sh -c '${inner}' _ "$T"`;
 
@@ -929,8 +997,12 @@ export async function readServerFile(
   rawPath: string,
   demoMode = false,
 ): Promise<FileReadResponse> {
+  const vPath = normalizeVirtualPath(rawPath);
+  assertSensitiveFileAllowed(vPath);
+
   if (demoMode) {
     const res = buildDemoFileRead(config, server, rawPath);
+    assertSensitiveFileAllowed(vPath, res.path);
     return { ...res, isSensitive: isSensitiveFilename(res.path) };
   }
 
@@ -942,7 +1014,6 @@ export async function readServerFile(
     throw new Error(`No filesystem transport available for ${server.id}`);
   }
 
-  const vPath = normalizeVirtualPath(rawPath);
   const name = path.posix.basename(vPath);
   const ext = path.posix.extname(name).toLowerCase();
   const isImageExt = RASTER_IMAGE_EXTS.has(ext);
@@ -951,7 +1022,8 @@ export async function readServerFile(
 
   try {
     return await withSshSftp(server, async (sftp) => {
-      const canonical = normalizeVirtualPath(await sftpRealpath(sftp, vPath).catch(() => vPath));
+      const canonical = normalizeVirtualPath(await sftpRealpath(sftp, vPath));
+      assertSensitiveFileAllowed(vPath, canonical);
       const stats = await sftpStat(sftp, canonical);
       if ((stats.mode & 0o170000) === 0o040000) {
         throw new Error('Cannot preview a directory');
@@ -994,6 +1066,9 @@ export async function readServerFile(
       };
     }, 8000);
   } catch (err) {
+    if (err instanceof SensitiveFileAccessError) {
+      throw err;
+    }
     const msg = err instanceof Error ? err.message : String(err);
     if (!msg.toLowerCase().includes('sftp') && !msg.toLowerCase().includes('subsystem')) {
       throw formatFsError(err, server.id, vPath);
@@ -1008,8 +1083,13 @@ export async function downloadServerFile(
   rawPath: string,
   demoMode = false,
 ): Promise<{ name: string; mimeType: string; data: Buffer }> {
+  const vPath = normalizeVirtualPath(rawPath);
+  assertSensitiveFileAllowed(vPath);
+
   if (demoMode) {
-    return buildDemoRawFile(config, server, rawPath);
+    const res = buildDemoRawFile(config, server, rawPath);
+    assertSensitiveFileAllowed(vPath, res.name);
+    return res;
   }
 
   if (canUseLocalHostFs(server)) {
@@ -1020,19 +1100,20 @@ export async function downloadServerFile(
     throw new Error(`No filesystem transport available for ${server.id}`);
   }
 
-  const vPath = normalizeVirtualPath(rawPath);
   try {
     return await withSshSftp(
       server,
       async (sftp) => {
-        const stats = await sftpStat(sftp, vPath);
+        const canonical = normalizeVirtualPath(await sftpRealpath(sftp, vPath));
+        assertSensitiveFileAllowed(vPath, canonical);
+        const stats = await sftpStat(sftp, canonical);
         if ((stats.mode & 0o170000) === 0o040000) {
           throw new Error('Cannot download a directory');
         }
         if ((stats.size ?? 0) > MAX_DOWNLOAD_BYTES) {
           throw new Error(`File exceeds ${Math.round(MAX_DOWNLOAD_BYTES / (1024 * 1024))} MB download limit`);
         }
-        const data = stats.size > 0 ? await sftpReadSlice(sftp, vPath, MAX_DOWNLOAD_BYTES) : Buffer.alloc(0);
+        const data = stats.size > 0 ? await sftpReadSlice(sftp, canonical, MAX_DOWNLOAD_BYTES) : Buffer.alloc(0);
         const name = path.posix.basename(vPath);
         const { mimeType } = classifyBuffer(name, data);
         return { name, mimeType, data };
@@ -1040,6 +1121,9 @@ export async function downloadServerFile(
       20000,
     );
   } catch (err) {
+    if (err instanceof SensitiveFileAccessError) {
+      throw err;
+    }
     const msg = err instanceof Error ? err.message : String(err);
     if (!msg.toLowerCase().includes('sftp') && !msg.toLowerCase().includes('subsystem')) {
       throw err;

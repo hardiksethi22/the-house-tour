@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http, { type IncomingMessage } from 'node:http';
@@ -7,7 +8,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { Server as SshServer, utils as sshUtils } from 'ssh2';
 import { WebSocket } from 'ws';
-import type { ServerConfig } from '../shared/types.js';
+import type { HomelabConfig, ServerConfig } from '../shared/types.js';
 import {
   evaluateRequestAuth,
   extractProxyUser,
@@ -19,6 +20,7 @@ import {
   validateStartupSecurity,
 } from '../server/auth.js';
 import { loadHomelabConfig } from '../server/config.js';
+import { downloadServerFile, readLocalFile, readLocalRaw, readServerFile } from '../server/files.js';
 import { createAppRuntime } from '../server/index.js';
 import { AuthRateLimiter, DEFAULT_RATE_LIMIT_WINDOW_MS } from '../server/rateLimit.js';
 import {
@@ -482,6 +484,16 @@ describe('Phase 1 Security Hardening — Finding 3: Origin, Host & DNS Rebinding
   });
 });
 
+function generateValidEd25519KeyPair() {
+  for (let i = 0; i < 10; i++) {
+    const kp = sshUtils.generateKeyPairSync('ed25519');
+    if (!(sshUtils.parseKey(kp.private) instanceof Error)) {
+      return kp;
+    }
+  }
+  throw new Error('Failed to generate parseable Ed25519 test keypair');
+}
+
 function formatKnownHostEntryPublicPart(privateKeyPem: string): {
   keyType: string;
   base64Key: string;
@@ -510,7 +522,12 @@ function makeHashedKnownHostPattern(plainHostPattern: string): string {
 
 async function startMockSshServer(
   hostPrivateKeyPem: string,
-  options?: { forwardOverrides?: Record<string, { host: string; port: number }> },
+  options?: {
+    forwardOverrides?: Record<string, { host: string; port: number }>;
+    enableSftpSandboxRoot?: string;
+    rejectSftp?: boolean;
+    execShellCwd?: string;
+  },
 ): Promise<{ host: string; port: number; close: () => Promise<void> }> {
   const activeSockets = new Set<net.Socket>();
   const sshServer = new SshServer({ hostKeys: [hostPrivateKeyPem] }, (client) => {
@@ -523,8 +540,92 @@ async function startMockSshServer(
     client.on('ready', () => {
       client.on('session', (accept) => {
         const session = accept();
-        session.on('exec', (acceptExec) => {
+        if (options?.enableSftpSandboxRoot) {
+          const sandboxRoot = fs.realpathSync(options.enableSftpSandboxRoot);
+          session.on('sftp', (acceptSftp) => {
+            const sftp = acceptSftp();
+            const openHandles = new Map<number, Buffer>();
+            let nextHandleId = 1;
+            const resolveSafe = (p: string): string => {
+              if (!p || p === '.' || p === '/') return sandboxRoot;
+              const normalized = path.posix.resolve('/', p);
+              const candidate = normalized.startsWith(sandboxRoot)
+                ? normalized
+                : path.join(sandboxRoot, normalized.slice(1));
+              return candidate;
+            };
+            sftp.on('REALPATH', (reqId, reqPath) => {
+              try {
+                const real = fs.realpathSync(resolveSafe(reqPath));
+                sftp.name(reqId, [
+                  {
+                    filename: real,
+                    longname: real,
+                    attrs: { mode: 0o100644, uid: 1000, gid: 1000, size: 0, atime: 0, mtime: 0 },
+                  },
+                ]);
+              } catch {
+                sftp.status(reqId, 2);
+              }
+            });
+            sftp.on('STAT', (reqId, reqPath) => {
+              try {
+                const st = fs.statSync(resolveSafe(reqPath));
+                sftp.attrs(reqId, {
+                  mode: st.mode,
+                  uid: st.uid,
+                  gid: st.gid,
+                  size: st.size,
+                  atime: Math.floor(st.atimeMs / 1000),
+                  mtime: Math.floor(st.mtimeMs / 1000),
+                });
+              } catch {
+                sftp.status(reqId, 2);
+              }
+            });
+            sftp.on('OPEN', (reqId, reqPath) => {
+              try {
+                const data = fs.readFileSync(resolveSafe(reqPath));
+                const id = nextHandleId++;
+                openHandles.set(id, data);
+                const handleBuf = Buffer.alloc(4);
+                handleBuf.writeUInt32BE(id, 0);
+                sftp.handle(reqId, handleBuf);
+              } catch {
+                sftp.status(reqId, 2);
+              }
+            });
+            sftp.on('READ', (reqId, handleBuf, offset, len) => {
+              const id = handleBuf.readUInt32BE(0);
+              const buf = openHandles.get(id);
+              if (!buf || offset >= buf.length) {
+                sftp.status(reqId, 1); // EOF
+                return;
+              }
+              sftp.data(reqId, buf.subarray(offset, offset + len));
+            });
+            sftp.on('CLOSE', (reqId, handleBuf) => {
+              openHandles.delete(handleBuf.readUInt32BE(0));
+              sftp.status(reqId, 0);
+            });
+          });
+        } else if (options?.rejectSftp) {
+          session.on('sftp', (_acceptSftp, rejectSftp) => {
+            rejectSftp();
+          });
+        }
+        session.on('exec', (acceptExec, _rejectExec, info) => {
           const stream = acceptExec();
+          if (options?.execShellCwd) {
+            const child = spawn('sh', ['-c', info.command], { cwd: options.execShellCwd });
+            child.stdout.on('data', (d: Buffer) => stream.write(d));
+            child.stderr.on('data', (d: Buffer) => stream.stderr.write(d));
+            child.on('close', (code) => {
+              stream.exit(code ?? 0);
+              stream.end();
+            });
+            return;
+          }
           stream.write('ok-ssh\n');
           stream.exit(0);
           stream.end();
@@ -604,9 +705,9 @@ function makeSshServerConfig(
 describe('Phase 1 Security Hardening — Finding 4: SSH Host Key Verification (known_hosts)', () => {
   it('rejects unknown and mismatched SSH host keys with SHA256 fingerprint and remediation instructions', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'homelab-known-hosts-'));
-    const clientKeys = sshUtils.generateKeyPairSync('ed25519');
-    const hostKeysA = sshUtils.generateKeyPairSync('ed25519');
-    const hostKeysB = sshUtils.generateKeyPairSync('ed25519');
+    const clientKeys = generateValidEd25519KeyPair();
+    const hostKeysA = generateValidEd25519KeyPair();
+    const hostKeysB = generateValidEd25519KeyPair();
     const clientKeyPath = path.join(tmpDir, 'id_ed25519');
     const knownHostsPath = path.join(tmpDir, 'known_hosts');
     fs.writeFileSync(clientKeyPath, clientKeys.private, { mode: 0o600 });
@@ -666,8 +767,8 @@ describe('Phase 1 Security Hardening — Finding 4: SSH Host Key Verification (k
 
   it('accepts matching [host]:port and hashed |1|salt|hmac known_hosts entries, and honors SSH_STRICT_HOST_KEY=false', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'homelab-known-hosts-ok-'));
-    const clientKeys = sshUtils.generateKeyPairSync('ed25519');
-    const hostKeys = sshUtils.generateKeyPairSync('ed25519');
+    const clientKeys = generateValidEd25519KeyPair();
+    const hostKeys = generateValidEd25519KeyPair();
     const clientKeyPath = path.join(tmpDir, 'id_ed25519');
     const knownHostsPath = path.join(tmpDir, 'known_hosts');
     fs.writeFileSync(clientKeyPath, clientKeys.private, { mode: 0o600 });
@@ -733,9 +834,9 @@ describe('Phase 1 Security Hardening — Finding 4: SSH Host Key Verification (k
 
   it('verifies host keys across ProxyJump tunnels (both jump host and target host)', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'homelab-known-hosts-jump-'));
-    const clientKeys = sshUtils.generateKeyPairSync('ed25519');
-    const jumpHostKeys = sshUtils.generateKeyPairSync('ed25519');
-    const targetHostKeys = sshUtils.generateKeyPairSync('ed25519');
+    const clientKeys = generateValidEd25519KeyPair();
+    const jumpHostKeys = generateValidEd25519KeyPair();
+    const targetHostKeys = generateValidEd25519KeyPair();
     const clientKeyPath = path.join(tmpDir, 'id_ed25519');
     const knownHostsPath = path.join(tmpDir, 'known_hosts');
     fs.writeFileSync(clientKeyPath, clientKeys.private, { mode: 0o600 });
@@ -812,7 +913,7 @@ describe('Phase 1 Security Hardening — Finding 4: SSH Host Key Verification (k
 
   it('distinguishes port 22 bare hosts from non-22 [host]:port entries and blocks @revoked keys', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'homelab-kh-unit-'));
-    const hostKeys = sshUtils.generateKeyPairSync('ed25519');
+    const hostKeys = generateValidEd25519KeyPair();
     const parsed = sshUtils.parseKey(hostKeys.private);
     if (parsed instanceof Error) throw parsed;
     const keyBuf = parsed.getPublicSSH();
@@ -952,5 +1053,187 @@ describe('Phase 1 Security Hardening — Finding 5: Per-IP Auth & Terminal PIN R
     limiter.recordFailure('login', ip);
     limiter.reset('login', ip);
     expect(limiter.check('login', ip).remaining).toBe(5);
+  });
+});
+
+describe('Phase 1 Security Hardening — Finding 6: Server-Side Sensitive File & Symlink Enforcement', () => {
+  it('denies sensitive file read & download via HTTP endpoints unless ALLOW_SENSITIVE_FILE_READ=true', async () => {
+    await startTestServer(
+      { ALLOW_SENSITIVE_FILE_READ: undefined, DEMO_MODE: 'true' },
+      async (baseUrl) => {
+        const readEnv = await fetch(`${baseUrl}/api/files/read?serverId=cloud-node&path=/home/ops/.env`);
+        expect(readEnv.status).toBe(403);
+
+        const downloadKey = await fetch(
+          `${baseUrl}/api/files/download?serverId=cloud-node&path=/home/ops/.ssh/id_ed25519`,
+        );
+        expect(downloadKey.status).toBe(403);
+
+        const downloadEnv = await fetch(
+          `${baseUrl}/api/files/download?serverId=cloud-node&path=/home/ops/.env`,
+        );
+        expect(downloadEnv.status).toBe(403);
+
+        const readNormal = await fetch(
+          `${baseUrl}/api/files/read?serverId=cloud-node&path=/etc/os-release`,
+        );
+        expect(readNormal.status).toBe(200);
+      },
+    );
+
+    await startTestServer(
+      { ALLOW_SENSITIVE_FILE_READ: 'true', DEMO_MODE: 'true' },
+      async (baseUrl) => {
+        const readEnv = await fetch(`${baseUrl}/api/files/read?serverId=cloud-node&path=/home/ops/.env`);
+        expect(readEnv.status).toBe(200);
+
+        const downloadEnv = await fetch(
+          `${baseUrl}/api/files/download?serverId=cloud-node&path=/home/ops/.env`,
+        );
+        expect(downloadEnv.status).toBe(200);
+      },
+    );
+  });
+
+  it('blocks direct sensitive local files and symlinks pointing to sensitive files unless ALLOW_SENSITIVE_FILE_READ=true', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'homelab-sensitive-local-'));
+    const mockLocal: ServerConfig = {
+      id: 'local-test',
+      name: 'local-test',
+      hostname: 'local-test',
+      tailscaleIp: '127.0.0.1',
+      metricsMode: 'local-linux',
+    };
+
+    try {
+      fs.writeFileSync(path.join(tmpDir, '.env'), 'API_SECRET=topsecret\n');
+      fs.writeFileSync(path.join(tmpDir, 'notes.txt'), 'safe public notes\n');
+      fs.symlinkSync(path.join(tmpDir, '.env'), path.join(tmpDir, 'innocent-notes.txt'));
+
+      await withEnv({ ALLOW_SENSITIVE_FILE_READ: undefined }, async () => {
+        await expect(readLocalFile(mockLocal, '/.env', tmpDir)).rejects.toThrow(/sensitive/i);
+        await expect(readLocalFile(mockLocal, '/innocent-notes.txt', tmpDir)).rejects.toThrow(
+          /sensitive/i,
+        );
+        await expect(readLocalRaw(mockLocal, '/innocent-notes.txt', tmpDir)).rejects.toThrow(
+          /sensitive/i,
+        );
+        const safeRes = await readLocalFile(mockLocal, '/notes.txt', tmpDir);
+        expect(safeRes.content).toContain('safe public notes');
+      });
+
+      await withEnv({ ALLOW_SENSITIVE_FILE_READ: 'true' }, async () => {
+        const envRes = await readLocalFile(mockLocal, '/.env', tmpDir);
+        expect(envRes.content).toContain('API_SECRET=topsecret');
+        const linkRes = await readLocalFile(mockLocal, '/innocent-notes.txt', tmpDir);
+        expect(linkRes.content).toContain('API_SECRET=topsecret');
+      });
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('blocks sensitive files and symlink bypasses across both SFTP and SSH-exec remote backends', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'homelab-sensitive-ssh-'));
+    const sandboxDir = fs.realpathSync(tmpDir);
+    const clientKeys = generateValidEd25519KeyPair();
+    const hostKeys = generateValidEd25519KeyPair();
+    const clientKeyPath = path.join(sandboxDir, 'client_ed25519');
+    const knownHostsPath = path.join(sandboxDir, 'known_hosts');
+    const envFilePath = path.join(sandboxDir, '.env');
+    const safeFilePath = path.join(sandboxDir, 'readme.txt');
+    const symlinkPath = path.join(sandboxDir, 'innocent.txt');
+
+    fs.writeFileSync(clientKeyPath, clientKeys.private, { mode: 0o600 });
+    fs.writeFileSync(envFilePath, 'DB_PASSWORD=supersecret\n');
+    fs.writeFileSync(safeFilePath, 'hello from remote\n');
+    fs.symlinkSync(envFilePath, symlinkPath);
+
+    const pub = formatKnownHostEntryPublicPart(hostKeys.private);
+    const sftpSrv = await startMockSshServer(hostKeys.private, { enableSftpSandboxRoot: sandboxDir });
+    const execSrv = await startMockSshServer(hostKeys.private, {
+      rejectSftp: true,
+      execShellCwd: sandboxDir,
+    });
+
+    fs.writeFileSync(
+      knownHostsPath,
+      [
+        `[127.0.0.1]:${sftpSrv.port} ${pub.keyType} ${pub.base64Key}`,
+        `[127.0.0.1]:${execSrv.port} ${pub.keyType} ${pub.base64Key}`,
+      ].join('\n') + '\n',
+    );
+
+    const sftpNode = makeSshServerConfig({
+      id: `sftp-node-${++sshTestCounter}`,
+      host: '127.0.0.1',
+      port: sftpSrv.port,
+      privateKeyPath: clientKeyPath,
+    });
+    const execNode = makeSshServerConfig({
+      id: `exec-node-${++sshTestCounter}`,
+      host: '127.0.0.1',
+      port: execSrv.port,
+      privateKeyPath: clientKeyPath,
+    });
+    const dummyConfig: HomelabConfig = {
+      servers: [sftpNode, execNode],
+      apps: [],
+    };
+
+    try {
+      await withEnv(
+        {
+          HOMELAB_KNOWN_HOSTS: knownHostsPath,
+          ALLOW_SENSITIVE_FILE_READ: undefined,
+          SSH_STRICT_HOST_KEY: undefined,
+        },
+        async () => {
+          // SFTP: direct .env AND symlink innocent.txt -> .env must fail on both read and download
+          await expect(readServerFile(dummyConfig, sftpNode, envFilePath, false)).rejects.toThrow(
+            /sensitive/i,
+          );
+          await expect(readServerFile(dummyConfig, sftpNode, symlinkPath, false)).rejects.toThrow(
+            /sensitive/i,
+          );
+          await expect(downloadServerFile(dummyConfig, sftpNode, symlinkPath, false)).rejects.toThrow(
+            /sensitive/i,
+          );
+          const okSftp = await readServerFile(dummyConfig, sftpNode, safeFilePath, false);
+          expect(okSftp.content).toContain('hello from remote');
+
+          // SSH exec fallback: direct .env AND symlink innocent.txt -> .env must fail on both read and download
+          await expect(readServerFile(dummyConfig, execNode, envFilePath, false)).rejects.toThrow(
+            /sensitive/i,
+          );
+          await expect(readServerFile(dummyConfig, execNode, symlinkPath, false)).rejects.toThrow(
+            /sensitive/i,
+          );
+          await expect(downloadServerFile(dummyConfig, execNode, symlinkPath, false)).rejects.toThrow(
+            /sensitive/i,
+          );
+          const okExec = await readServerFile(dummyConfig, execNode, safeFilePath, false);
+          expect(okExec.content).toContain('hello from remote');
+        },
+      );
+
+      // With ALLOW_SENSITIVE_FILE_READ=true, symlink download/read works
+      await withEnv(
+        {
+          HOMELAB_KNOWN_HOSTS: knownHostsPath,
+          ALLOW_SENSITIVE_FILE_READ: 'true',
+          SSH_STRICT_HOST_KEY: undefined,
+        },
+        async () => {
+          const dl = await downloadServerFile(dummyConfig, sftpNode, symlinkPath, false);
+          expect(dl.data.toString('utf8')).toContain('DB_PASSWORD=supersecret');
+        },
+      );
+    } finally {
+      closeAllPooledSshClients();
+      await sftpSrv.close();
+      await execSrv.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });
