@@ -95,7 +95,9 @@ function buildSmoothPath(coords: Array<{ x: number; y: number }>): string {
 
 const AreaSparkline: React.FC<{ values: number[]; stroke: string }> = ({ values, stroke }) => {
   const gradId = useId();
-  const pts = values.length >= 2 ? values : [0, 0];
+  if (values.length === 0) return <div className="h-6 w-full" aria-hidden="true" />;
+  // A single sample draws a level line at that value instead of a misleading 0% baseline.
+  const pts = values.length >= 2 ? values : [values[0], values[0]];
   const w = 240;
   const h = 26;
   const coords = pts.map((v, i) => ({

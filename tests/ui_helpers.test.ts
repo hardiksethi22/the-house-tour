@@ -435,8 +435,21 @@ describe('Service Health Presentation & Cluster Attention Triage', () => {
         apps: healthyApps,
         appHealth: healthyAppHealth,
         auditCriticalCount: 0,
+        auditWarningCount: 0,
       }),
     ).toEqual([]);
+
+    const warningsOnly = buildClusterAttentionItems({
+      servers,
+      hosts: healthyHosts,
+      containers: healthyContainers,
+      apps: healthyApps,
+      appHealth: healthyAppHealth,
+      auditWarningCount: 2,
+    });
+    expect(warningsOnly).toEqual([
+      expect.objectContaining({ kind: 'audit-warnings', tone: 'warning', count: 2, label: '2 audit warnings', target: 'audit' }),
+    ]);
 
     const items = buildClusterAttentionItems({
       servers,
