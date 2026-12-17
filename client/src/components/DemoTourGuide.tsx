@@ -21,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import type { NavPage } from '../app/navigation';
+import { PROJECT_REPO_URL } from '../utils/project';
 
 export interface TourStep {
   id: string;
@@ -200,7 +201,7 @@ export const DemoTourGuide: React.FC<DemoTourGuideProps> = ({
   hideMinimizedDock = false,
   stepIndex,
   privacyEnabled,
-  repoUrl = 'https://github.com/hardiksethi22/the-house-tour',
+  repoUrl = PROJECT_REPO_URL,
   onSelectStep,
   onTryAction,
   onToggleMinimize,

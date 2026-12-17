@@ -18,6 +18,7 @@ import {
 import type { BrandConfig } from '../../../shared/types';
 import { usePrivacy } from '../utils/privacy';
 import { FreshnessIndicator, streamStateLabel, type StreamState } from './FreshnessIndicator';
+import { GitHubStarLink } from './GitHubStarLink';
 
 export type LeftNavPage =
   | 'overview'
@@ -322,6 +323,10 @@ export const LeftNavRail: React.FC<LeftNavRailProps> = ({
             <Compass className="w-4 h-4 shrink-0" />
             {!slim && <span>Rack Blueprint</span>}
           </button>
+          <GitHubStarLink
+            compact={slim}
+            className={`mt-1.5 w-full ${isMobileDrawer ? 'min-h-[44px]' : 'min-h-[30px]'}`}
+          />
         </div>
       </div>
     );
