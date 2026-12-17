@@ -35,6 +35,7 @@ import {
 } from './files.js';
 import { buildFileDownloadHeaders, fileErrorStatus, securityHeaders } from './httpSecurity.js';
 import { clearWudCache } from './imageUpdates.js';
+import { logger } from './logger.js';
 import { getAuthRateLimiterForRuntime, getClientRateLimitIp } from './rateLimit.js';
 import { ALLOWED_SECRET_KEYS, getConfiguredSecretKeys, getEnvSecretKeys, saveSecrets } from './secrets.js';
 import { execSshCommand, setSshClusterServers } from './sshClient.js';
@@ -624,7 +625,7 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
       typeof (err as { status?: unknown })?.status === 'number' ? (err as { status: number }).status : 500;
     const safeStatus = status >= 400 && status < 600 ? status : 500;
     if (safeStatus >= 500) {
-      console.error('[homelab-dashboard] unhandled request error:', errorMessage(err));
+      logger.error('[homelab-dashboard] unhandled request error', { error: errorMessage(err) });
     }
     const type = (err as { type?: unknown })?.type;
     const message =
@@ -674,7 +675,7 @@ if (isMain) {
   loadDotEnvIfPresent();
   function fatal(summary: string, err?: unknown): never {
     const detail = err === undefined ? '' : `: ${err instanceof Error ? err.message : String(err)}`;
-    console.error(`[homelab-dashboard] ${summary}${detail}`);
+    logger.error(`[homelab-dashboard] ${summary}${detail}`);
     process.exit(1);
   }
 
@@ -682,8 +683,8 @@ if (isMain) {
   try {
     loaded = loadHomelabConfig();
   } catch (err) {
-    console.error(`[homelab-dashboard] Configuration error: ${err instanceof Error ? err.message : String(err)}`);
-    console.error(
+    logger.error(`[homelab-dashboard] Configuration error: ${err instanceof Error ? err.message : String(err)}`);
+    logger.error(
       '[homelab-dashboard] Configuration reference: https://github.com/hardiksethi22/the-house-tour/blob/main/docs/configuration.md',
     );
     process.exit(1);
@@ -695,7 +696,7 @@ if (isMain) {
   try {
     const check = validateStartupSecurity({ bindHost: host, demoMode: initialDemoMode });
     if (check.warning) {
-      console.warn(check.warning);
+      logger.warn(check.warning);
     }
   } catch (err) {
     fatal('Refusing to start', err);
@@ -717,7 +718,7 @@ if (isMain) {
   server.listen(port, host, () => {
     telemetry.startPolling();
     const displayHost = host.includes(':') ? `[${host}]` : host;
-    console.log(
+    logger.info(
       `[homelab-dashboard] listening on http://${displayHost}:${port} (config: ${loaded.configPath}, mode: ${telemetry.isDemoMode() ? 'demo' : 'live'}, readOnly: ${isReadOnlyMode()}, auth: ${getAuthMode()})`,
     );
   });
@@ -726,7 +727,7 @@ if (isMain) {
   const shutdown = (signal: NodeJS.Signals) => {
     if (shuttingDown) return;
     shuttingDown = true;
-    console.log(`[homelab-dashboard] ${signal} received, shutting down`);
+    logger.info(`[homelab-dashboard] ${signal} received, shutting down`);
     telemetry.stop();
     for (const client of wss.clients) {
       client.close(1001, 'Server shutting down');
@@ -739,7 +740,7 @@ if (isMain) {
       for (const client of wss.clients) client.terminate();
     }, 1500).unref();
     setTimeout(() => {
-      console.error('[homelab-dashboard] forced exit after shutdown timeout');
+      logger.error('[homelab-dashboard] forced exit after shutdown timeout');
       process.exit(1);
     }, 5000).unref();
   };

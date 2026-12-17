@@ -168,6 +168,8 @@ process environment take precedence.
 | `DEMO_MODE` | unset | `true` for synthetic data. `HOMELAB_DEMO` is the legacy name. |
 | `READ_ONLY` | `false` | Disables SSH terminals, file uploads, secret writes, mode switching and poll-interval changes. It is **not** a substitute for authentication: telemetry, logs and files remain readable. |
 | `AUDIT_DATA_DIR` | `/app/data` if present, else `./data` | Where audit history and accepted risks are stored. |
+| `LOG_LEVEL` | `info` | Minimum server log level: `debug`, `info`, `warn` or `error`. `debug` also includes stack traces of logged errors. `warn` and `error` go to stderr, the rest to stdout. |
+| `LOG_FORMAT` | `text` | `text` for one human-readable line per entry (`<ISO time> LEVEL message key=value`), or `json` for one JSON object per line (`time`, `level`, `msg` and fields) for log collectors. |
 
 ### Authentication and request validation
 

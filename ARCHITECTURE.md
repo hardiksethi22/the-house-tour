@@ -29,7 +29,13 @@ This document describes the code as it is. Security boundaries are covered in de
 | --- | --- |
 | `server/index.ts` | Express app factory (`createAppRuntime`), middleware, REST routes, startup and graceful shutdown. |
 | `server/routes/` | Route modules for the Security Audit and Tailmesh. |
-| `server/collectors.ts` | `TelemetryService` and live collection: hosts, containers, services, Tailscale peers. |
+| `server/collectors.ts` | `TelemetryService` (polling, snapshot coalescing) and `collectLiveOverview`, which assembles the `OverviewPayload`. Re-exports the public API of the modules below, so callers import from `collectors.js`. |
+| `server/collectors/hostCollector.ts` | Per-host live collection: containers, host probe, disk/SMART and service-health checks, with their caches. |
+| `server/collectors/hostProbe.ts` | Host probe shell scripts and pure parsers (CPU, memory, disks, battery, Android edge and Linux service health). |
+| `server/collectors/docker.ts` | Docker client with connect/request timeouts; container collection over the Docker API or `docker` CLI over SSH; per-container caches. |
+| `server/collectors/appHealth.ts` | Service health probes (`http`, `docker`, `ssh-http`, `auto`) and reconciliation with app insights. |
+| `server/collectors/tailscaleOverview.ts` | Tailscale peers for the overview (SSH CLI, local CLI, REST API, config fallback), subnet-route filtering, peer cache. |
+| `server/collectors/deadline.ts` | Per-host collection deadline and forced-refresh throttle. |
 | `server/collectors/tailmesh/` | Tailmesh snapshot, policy parser (ACLs and grants), ping, demo data. |
 | `server/collectors/securityAudit/` | Audit runner and checks: firewall, SSH hardening, listeners, Docker, mesh isolation, public exposure, external providers. |
 | `server/sshClient.ts` | SSH connection pool, host-key verification, `ProxyJump`, bounded command execution. |
@@ -38,6 +44,7 @@ This document describes the code as it is. Security boundaries are covered in de
 | `server/auth.ts`, `server/httpSecurity.ts`, `server/rateLimit.ts` | Authentication, Host/Origin checks, security headers, rate limiting. |
 | `server/schema.ts`, `server/config.ts`, `server/secrets.ts` | Config schema (zod), loading and sanitization; secrets storage. |
 | `server/compression.ts`, `server/staticAssets.ts` | gzip for API responses and event streams; precompressed static assets. |
+| `server/logger.ts` | Dependency-free leveled logger (`LOG_LEVEL`, `LOG_FORMAT=text\|json`); warnings and errors go to stderr. |
 | `server/demoData.ts` | Synthetic data for demo mode. |
 | `shared/` | Types and pure helpers used by both server and client (`types.ts`, `tailmesh.ts`, `audit.ts`, `autoApps.ts`, `url.ts`). |
 | `client/src/App.tsx` | Application shell: data loading, live stream, navigation, top-level state. |
