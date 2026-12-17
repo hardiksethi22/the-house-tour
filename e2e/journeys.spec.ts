@@ -141,6 +141,38 @@ test.describe('desktop journeys', () => {
     }
   });
 
+  test('password sign-in reports a wrong password, then opens the dashboard', async ({ page, consoleGuard }) => {
+    consoleGuard.allow(/401/);
+    let signedIn = false;
+    await page.route('**/api/config*', (route) =>
+      signedIn
+        ? route.fallback()
+        : route.fulfill({ status: 401, json: { error: 'Authentication required', authMode: 'password' } }),
+    );
+    await page.route('**/api/auth/login', (route) => {
+      const { password } = route.request().postDataJSON() as { password: string };
+      if (password !== 'correct horse') return route.fulfill({ status: 401, json: { error: 'Invalid password' } });
+      signedIn = true;
+      return route.fulfill({ json: { ok: true } });
+    });
+
+    await page.goto('/');
+    const field = page.getByLabel('Admin password');
+    const submit = page.getByRole('button', { name: 'Sign In' });
+    await expect(field).toBeFocused();
+    await expect(submit).toBeDisabled();
+
+    await field.fill('wrong');
+    await submit.click();
+    await expect(page.getByRole('alert')).toHaveText('Invalid password');
+    await expect(field).toBeVisible();
+
+    await field.fill('correct horse');
+    await submit.click();
+    await expect(page.getByRole('heading', { level: 1, name: /Overview$/ })).toBeVisible();
+    await expect(field).toHaveCount(0);
+  });
+
   test('uploading over an existing file asks before replacing it', async ({ page, consoleGuard }) => {
     consoleGuard.allow(/409/);
     // Uploads are disabled in Demo Mode, so present a writable config and stub the upload endpoint.

@@ -99,6 +99,14 @@ releases may contain behaviour changes; they are always listed under **Changed**
 
 ### Changed
 
+- The sign-in card focuses the password field on load, announces a rejected
+  password to screen readers and marks the field invalid. It is covered by a
+  new end-to-end journey and an accessibility scan.
+- `App.tsx` is about 300 lines shorter. The top bar, mobile bottom navigation
+  and sign-in card are now their own components, and page routing lives in
+  `client/src/app/navigation.ts`, which also removes a circular import from
+  components back to `App`.
+
 - `POST /api/files/upload` refuses to replace an existing file unless
   `overwrite=1` is passed (`409 ERR_FILE_EXISTS`). Scripts that relied on the
   old replace-by-default behaviour must add the flag.

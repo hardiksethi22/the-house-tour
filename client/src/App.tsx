@@ -1,19 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Command,
-  Eye,
-  EyeOff,
-  Lock,
-  LogOut,
-  Menu,
-  MoreHorizontal,
-  RefreshCw,
-  Shield,
-  SlidersHorizontal,
-  Sparkles,
-  Stethoscope,
-} from 'lucide-react';
 import { buildAutoDiscoveredApps } from '../../shared/autoApps';
+import { PAGE_TITLES, parsePageFromHash, type NavPage } from './app/navigation';
 import type {
   AuditRunRequest,
   AuditRunResult,
@@ -30,7 +17,9 @@ import { DemoTourGuide, TOUR_STEPS, type TourStep } from './components/DemoTourG
 import { ErrorBoundary } from './components/ErrorBoundary';
 import type { StreamState } from './components/FreshnessIndicator';
 import { LeftNavRail, WORKSPACE_NAV_ITEMS } from './components/LeftNavRail';
+import { LoginScreen } from './components/LoginScreen';
 import { MediaServiceWidgets } from './components/MediaServiceWidgets';
+import { MobileBottomNav } from './components/MobileBottomNav';
 import { MobileMoreSheet } from './components/MobileMoreSheet';
 import { NetworkSyncWidgets } from './components/NetworkSyncWidgets';
 import { OverviewClusterStrip } from './components/OverviewInsights';
@@ -43,6 +32,7 @@ import {
 } from './components/SettingsModal';
 import type { TailmeshViewMode } from './components/tailmesh/TailmeshView';
 import { WorkspaceDrawer, type DrawerTab } from './components/WorkspaceDrawer';
+import { WorkspaceTopbar, type DoctorAlertTone } from './components/WorkspaceTopbar';
 import { ClipboardToastHost } from './components/ClipboardToastHost';
 import { getSecretKeyForInsightType } from './utils/integrations';
 import { PrivacyProvider, usePrivacy } from './utils/privacy';
@@ -85,31 +75,6 @@ function useMountOnFirstOpen(open: boolean): boolean {
   return mounted;
 }
 
-export type NavPage =
-  | 'overview'
-  | 'apps'
-  | 'flows'
-  | 'tailmesh'
-  | 'audit'
-  | 'servers'
-  | 'files'
-  | 'terminals';
-
-const VALID_PAGES = new Set<NavPage>([
-  'overview',
-  'apps',
-  'flows',
-  'tailmesh',
-  'audit',
-  'servers',
-  'files',
-  'terminals',
-]);
-
-function parsePageFromHash(): NavPage {
-  const raw = window.location.hash.replace(/^#\/?/, '').trim() as NavPage;
-  return VALID_PAGES.has(raw) ? raw : 'overview';
-}
 
 const APPEARANCE_STORAGE_KEY = 'homelab_appearance_v1';
 const LEFT_COLLAPSED_KEY = 'homelab_left_collapsed';
@@ -140,27 +105,6 @@ function loadSavedAppearance(): AppearanceSettings {
   return DEFAULT_APPEARANCE;
 }
 
-const PAGE_TITLES: Record<NavPage, string> = {
-  overview: 'Cluster Overview',
-  apps: 'Apps & Services',
-  flows: 'Topology & Data Flows',
-  tailmesh: 'Tailmesh Topology & ACLs',
-  audit: 'Security Posture & Audit',
-  servers: 'Servers, Disks & Containers',
-  files: 'Filesystem Explorer',
-  terminals: 'Interactive Terminals & Logs',
-};
-
-const MOBILE_PAGE_TITLES: Record<NavPage, string> = {
-  overview: 'Overview',
-  apps: 'Apps & Services',
-  flows: 'Data Flows',
-  tailmesh: 'Tailmesh',
-  audit: 'Security Audit',
-  servers: 'Nodes & Disks',
-  files: 'Files',
-  terminals: 'Terminals',
-};
 
 const THEME_META_COLORS: Record<'graphite' | 'obsidian' | 'warm-charcoal' | 'white', string> = {
   graphite: '#08090c',
@@ -582,12 +526,25 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           : 'pb-[calc(8.5rem+env(safe-area-inset-bottom,0px))] lg:pb-4';
 
   const brandDisplayName = privacy.redactBrandName(config.brand.name);
-  const doctorAlertTone =
+  const doctorAlertTone: DoctorAlertTone =
     doctorReport && doctorReport.counts.fail > 0
       ? 'fail'
       : doctorReport && doctorReport.counts.warn > 0
         ? 'warn'
         : 'none';
+
+  const handleTourButton = () => {
+    if (tourOpen) {
+      if (typeof window !== 'undefined' && window.innerWidth < 768 && tourMinimized) {
+        setTourMinimized(false);
+      } else {
+        handleCloseTour();
+      }
+    } else {
+      setTourMinimized(false);
+      handleSelectTourStep(tourStep);
+    }
+  };
 
   return (
     <div className="h-dvh overflow-hidden ink-1 flex flex-col lg:flex-row">
@@ -617,203 +574,27 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
       {/* Center Fluid Workspace */}
       <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
-        {/* Slim Contextual Topbar */}
-        <header className="glass-chrome shrink-0 pt-[env(safe-area-inset-top,0px)] px-3 sm:px-6 border-b border-white/[0.08] z-40">
-          <div className="h-14 flex items-center justify-between gap-2.5">
-            <div className="flex items-center gap-2 min-w-0 flex-1">
-              <button
-                type="button"
-                onClick={() => setMobileNavOpen(true)}
-                className={`lg:hidden relative flex items-center justify-center h-10 w-10 rounded-xl cursor-pointer shrink-0 transition ${
-                  isDrawerHostedActive
-                    ? 'liquid-pill ink-1'
-                    : 'surface-chip ink-2 hover:ink-1'
-                }`}
-                aria-label="Open navigation drawer"
-                title={
-                  isDrawerHostedActive
-                    ? `Open menu (currently on ${page})`
-                    : 'Open navigation drawer'
-                }
-              >
-                <Menu className="w-4 h-4" />
-                {isDrawerHostedActive && (
-                  <span className="absolute top-2 right-2 h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                )}
-              </button>
-
-              {/* Mobile Navigation Title + Live Context */}
-              <div className="lg:hidden min-w-0 flex-1">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <h1 className="truncate text-[15px] font-semibold tracking-tight ink-1 leading-tight">
-                    {MOBILE_PAGE_TITLES[page]}
-                  </h1>
-                  {config.readOnly && (
-                    <span
-                      className="pill-warn inline-flex items-center rounded-full border px-1.5 py-0.5 text-[10px] font-medium shrink-0"
-                      title="Read-only mode"
-                    >
-                      RO
-                    </span>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  onClick={handleBrandIconClick}
-                  className="flex items-center gap-1.5 text-[11px] ink-3 truncate max-w-full cursor-pointer"
-                  title={`${brandDisplayName} · Go to Overview`}
-                >
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full shrink-0 ${
-                      config.demoMode ? 'bg-amber-400' : 'bg-emerald-400'
-                    }`}
-                  />
-                  <span className="truncate">{brandDisplayName}</span>
-                </button>
-              </div>
-
-              <h1 className="hidden lg:block truncate text-[17px] font-semibold tracking-tight ink-1">
-                {PAGE_TITLES[page]}
-              </h1>
-
-              {config.readOnly && (
-                <span
-                  className="pill-warn hidden lg:inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium"
-                  title="SSH terminals & mutations disabled by READ_ONLY=true"
-                >
-                  <Shield className="w-3 h-3" /> Read-Only
-                </span>
-              )}
-            </div>
-
-            <div className="flex items-center gap-1.5 shrink-0">
-              {(staticDemo || config.demoMode) && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (tourOpen) {
-                      if (typeof window !== 'undefined' && window.innerWidth < 768 && tourMinimized) {
-                        setTourMinimized(false);
-                      } else {
-                        handleCloseTour();
-                      }
-                    } else {
-                      setTourMinimized(false);
-                      handleSelectTourStep(tourStep);
-                    }
-                  }}
-                  title="Interactive Feature Walkthrough"
-                  aria-label={
-                    tourOpen
-                      ? `Tour ${tourStep + 1}/${TOUR_STEPS.length}: interactive feature walkthrough`
-                      : 'Tour: interactive feature walkthrough'
-                  }
-                  aria-pressed={tourOpen}
-                  className={`inline-flex items-center justify-center gap-1.5 rounded-full h-9 px-2.5 text-xs font-medium border cursor-pointer transition ${
-                    tourOpen ? 'liquid-pill ink-1' : 'surface-chip ink-2 hover:ink-1'
-                  }`}
-                >
-                  <Sparkles className="w-3.5 h-3.5 text-[#8dc7ff] shrink-0" />
-                  <span className="text-[11px] sm:text-xs">
-                    {/* Trailing space keeps "Tour 1/9" one phrase for the accessible-name check (WCAG 2.5.3). */}
-                    <span className="hidden sm:inline">Tour{tourOpen ? ' ' : ''}</span>
-                    {tourOpen && (
-                      <span className="font-mono tabular-nums">
-                        {tourStep + 1}/{TOUR_STEPS.length}
-                      </span>
-                    )}
-                  </span>
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => openDoctor('all', null)}
-                title="Run Cluster Doctor diagnostics (DNS, Docker, Syncthing & Edge)"
-                aria-label="Open Cluster Doctor diagnostics"
-                className="hidden sm:inline-flex surface-chip relative items-center justify-center gap-1.5 rounded-full border h-9 px-2.5 text-xs font-medium ink-2 hover:ink-1 cursor-pointer transition"
-              >
-                <Stethoscope className="w-3.5 h-3.5" />
-                <span className="hidden md:inline">Doctor</span>
-                {doctorAlertTone !== 'none' && (
-                  <span
-                    aria-hidden="true"
-                    className={`h-1.5 w-1.5 rounded-full ${
-                      doctorAlertTone === 'fail' ? 'bg-rose-400' : 'bg-amber-400'
-                    }`}
-                  />
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={privacy.toggle}
-                title="Privacy / Screenshot Redaction Mode (⌘⇧P / Ctrl+Shift+P)"
-                // Accessible name must contain the visible "Privacy"/"Masked" text (WCAG 2.5.3).
-                aria-label={privacy.enabled ? 'Masked: Privacy Mode on' : 'Privacy Mode'}
-                aria-pressed={privacy.enabled}
-                aria-keyshortcuts="Meta+Shift+P Control+Shift+P"
-                className={`hidden sm:inline-flex items-center justify-center gap-1.5 rounded-full h-9 px-2.5 text-xs font-medium border cursor-pointer transition ${
-                  privacy.enabled
-                    ? 'pill-ok'
-                    : 'surface-chip ink-2 hover:ink-1'
-                }`}
-              >
-                {privacy.enabled ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                <span className="hidden md:inline">{privacy.enabled ? 'Masked' : 'Privacy'}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setPaletteOpen(true)}
-                className="liquid-pill inline-flex items-center justify-center gap-1.5 rounded-full h-9 w-9 sm:w-auto sm:px-3 text-xs cursor-pointer"
-                title="Quick Jump (Cmd+K or /)"
-                aria-keyshortcuts="Meta+K Control+K /"
-              >
-                <Command className="w-3.5 h-3.5 ink-2" aria-hidden="true" />
-                {/* Name comes from this text so it always matches what sighted users see. */}
-                <span className="sr-only sm:not-sr-only font-medium">Search</span>
-                <kbd
-                  aria-hidden="true"
-                  className="surface-chip hidden md:inline rounded px-1.5 py-0.5 text-[10px] font-sans ink-2"
-                >
-                  ⌘ K
-                </kbd>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => openSettings('appearance')}
-                className="liquid-pill inline-flex items-center justify-center rounded-full h-9 w-9 cursor-pointer"
-                title="Settings — Appearance, Themes & Integrations"
-                aria-label="Settings"
-              >
-                <SlidersHorizontal className="w-3.5 h-3.5" />
-              </button>
-
-              <button
-                type="button"
-                onClick={() => void onRefresh()}
-                className="hidden sm:inline-flex liquid-pill items-center justify-center rounded-full h-9 w-9 cursor-pointer"
-                title="Refresh metrics now"
-                aria-label="Refresh metrics"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-              </button>
-
-              {config.authMode === 'password' && onLogout && (
-                <button
-                  type="button"
-                  onClick={() => void onLogout()}
-                  className="hidden sm:inline-flex surface-chip items-center justify-center rounded-full h-9 w-9 ink-2 hover:ink-1 cursor-pointer"
-                  title="Sign out"
-                  aria-label="Sign out"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
-          </div>
-        </header>
+        <WorkspaceTopbar
+          page={page}
+          brandDisplayName={brandDisplayName}
+          demoMode={config.demoMode}
+          readOnly={config.readOnly}
+          isDrawerHostedActive={isDrawerHostedActive}
+          showTour={staticDemo || config.demoMode}
+          tourOpen={tourOpen}
+          tourStep={tourStep}
+          tourStepCount={TOUR_STEPS.length}
+          doctorAlertTone={doctorAlertTone}
+          refreshing={refreshing}
+          onOpenMobileNav={() => setMobileNavOpen(true)}
+          onBrandClick={handleBrandIconClick}
+          onTourButton={handleTourButton}
+          onOpenDoctor={() => openDoctor('all', null)}
+          onOpenPalette={() => setPaletteOpen(true)}
+          onOpenSettings={() => openSettings('appearance')}
+          onRefresh={() => void onRefresh()}
+          onLogout={config.authMode === 'password' && onLogout ? () => void onLogout() : undefined}
+        />
 
         {/* Scrollable Workspace Content */}
         <main
@@ -1079,76 +860,18 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         )}
       </div>
 
-      {/* Mobile Bottom Navigation Bar (5 balanced destinations + More sheet) */}
-      <nav
-        aria-label="Mobile quick navigation"
-        className="glass-chrome fixed bottom-0 inset-x-0 z-40 flex lg:hidden items-center justify-around gap-1 border-t border-white/[0.1] px-2 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom,0px))]"
-      >
-        {(
-          [
-            { id: 'overview', label: 'Home' },
-            { id: 'apps', label: 'Apps' },
-            { id: 'servers', label: 'Nodes' },
-            { id: 'tailmesh', label: 'Mesh' },
-          ] as Array<{ id: NavPage; label: string }>
-        ).map((slot) => {
-          const item = WORKSPACE_NAV_ITEMS.find((i) => i.id === slot.id);
-          if (!item) return null;
-          const Icon = item.icon;
-          const active = page === slot.id && !moreSheetOpen;
-          return (
-            <button
-              key={`mob-${slot.id}`}
-              type="button"
-              onClick={() => navigate(slot.id)}
-              aria-current={active ? 'page' : undefined}
-              className={`relative flex min-h-[46px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-2xl py-1 px-1 text-[11px] leading-tight font-medium transition-transform duration-100 active:scale-95 cursor-pointer ${
-                active ? 'bg-white/[0.09] ink-1 shadow-xs' : 'ink-3 hover:ink-1'
-              }`}
-            >
-              <span className="relative">
-                <Icon className="w-4 h-4 shrink-0" />
-                {slot.id === 'servers' && upgradesCount > 0 && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute -top-0.5 -right-1.5 h-1.5 w-1.5 rounded-full bg-amber-400"
-                  />
-                )}
-              </span>
-              <span className="truncate max-w-full">{slot.label}</span>
-            </button>
-          );
-        })}
-
-        <button
-          type="button"
-          onClick={() => setMoreSheetOpen(true)}
-          aria-expanded={moreSheetOpen}
-          aria-haspopup="dialog"
-          className={`relative flex min-h-[46px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-2xl py-1 px-1 text-[11px] leading-tight font-medium transition-transform duration-100 active:scale-95 cursor-pointer ${
-            moreSheetOpen || isDrawerHostedActive
-              ? 'bg-white/[0.09] ink-1 shadow-xs'
-              : 'ink-3 hover:ink-1'
-          }`}
-        >
-          <span className="relative">
-            <MoreHorizontal className="w-4 h-4 shrink-0" />
-            {(auditCriticalCount > 0 || tabs.length > 0 || doctorAlertTone !== 'none') && (
-              <span
-                aria-hidden="true"
-                className={`absolute -top-0.5 -right-1.5 h-1.5 w-1.5 rounded-full ${
-                  auditCriticalCount > 0 || doctorAlertTone === 'fail'
-                    ? 'bg-rose-400'
-                    : doctorAlertTone === 'warn'
-                      ? 'bg-amber-400'
-                      : 'bg-[#8dc7ff]'
-                }`}
-              />
-            )}
-          </span>
-          <span className="truncate max-w-full">More</span>
-        </button>
-      </nav>
+      {/* Mobile Bottom Navigation Bar (4 destinations + More sheet) */}
+      <MobileBottomNav
+        page={page}
+        moreSheetOpen={moreSheetOpen}
+        isDrawerHostedActive={isDrawerHostedActive}
+        upgradesCount={upgradesCount}
+        auditCriticalCount={auditCriticalCount}
+        tabsCount={tabs.length}
+        doctorAlertTone={doctorAlertTone}
+        onNavigate={navigate}
+        onOpenMore={() => setMoreSheetOpen(true)}
+      />
 
       {/* Mobile More Action Sheet */}
       <MobileMoreSheet
@@ -1700,50 +1423,16 @@ export const App: React.FC = () => {
 
   if (authRequired) {
     return (
-      <div className="min-h-screen flex items-center justify-center p-6 ink-1">
-        <CozyBackdrop theme={appearance.theme} />
-        <div className="liquid-glass animate-modal-in w-full max-w-sm rounded-3xl p-6 space-y-4 shadow-2xl">
-          <div className="flex items-center gap-2.5">
-            <div className="surface-chip flex h-9 w-9 items-center justify-center rounded-xl">
-              <Lock className="w-4 h-4 ink-1" />
-            </div>
-            <div>
-              <h1 className="text-sm font-semibold ink-1">The House Tour</h1>
-              <p className="text-[11px] ink-3">
-                {authRequired.mode === 'proxy'
-                  ? 'Reverse-Proxy Authentication Required'
-                  : 'Sign in to access live infrastructure telemetry'}
-              </p>
-            </div>
-          </div>
-
-          {authRequired.mode === 'proxy' ? (
-            <div className="pill-err rounded-2xl border p-3 text-xs">
-              {authRequired.reason || 'Missing ForwardAuth user header (Remote-User / Tailscale-User-Login).'}
-            </div>
-          ) : (
-            <form onSubmit={handleLogin} className="space-y-3">
-              <input
-                type="password"
-                value={passwordInput}
-                onChange={(e) => setPasswordInput(e.target.value)}
-                placeholder="Admin password"
-                aria-label="Admin password"
-                autoComplete="current-password"
-                className="surface-chip w-full rounded-xl px-3 py-2 text-sm ink-1 placeholder:text-zinc-500 focus:outline-none focus:border-white/35"
-              />
-              {loginError && <p className="text-xs text-rose-300">{loginError}</p>}
-              <button
-                type="submit"
-                disabled={loggingIn || !passwordInput}
-                className="liquid-pill w-full rounded-xl py-2 text-xs font-semibold ink-1 cursor-pointer disabled:opacity-50"
-              >
-                {loggingIn ? 'Signing in...' : 'Sign In'}
-              </button>
-            </form>
-          )}
-        </div>
-      </div>
+      <LoginScreen
+        mode={authRequired.mode}
+        reason={authRequired.reason}
+        theme={appearance.theme}
+        password={passwordInput}
+        error={loginError}
+        submitting={loggingIn}
+        onPasswordChange={setPasswordInput}
+        onSubmit={handleLogin}
+      />
     );
   }
 

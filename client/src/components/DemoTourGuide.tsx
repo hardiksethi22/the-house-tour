@@ -20,7 +20,7 @@ import {
   Terminal,
   X,
 } from 'lucide-react';
-import type { NavPage } from '../App';
+import type { NavPage } from '../app/navigation';
 
 export interface TourStep {
   id: string;
