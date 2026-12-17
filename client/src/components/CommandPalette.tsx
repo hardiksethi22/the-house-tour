@@ -23,7 +23,7 @@ import type {
   IntegrationsConfig,
   SanitizedServerConfig,
 } from '../../../shared/types';
-import type { NavPage } from '../App';
+import type { NavPage } from '../app/navigation';
 import { usePrivacy } from '../utils/privacy';
 import type { CanonicalBackdropTheme } from './CozyBackdrop';
 import { THEME_OPTIONS } from './SettingsModal';

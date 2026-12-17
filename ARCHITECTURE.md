@@ -48,6 +48,7 @@ This document describes the code as it is. Security boundaries are covered in de
 | `server/demoData.ts` | Synthetic data for demo mode. |
 | `shared/` | Types and pure helpers used by both server and client (`types.ts`, `tailmesh.ts`, `audit.ts`, `autoApps.ts`, `url.ts`). |
 | `client/src/App.tsx` | Application shell: data loading, live stream, navigation, top-level state. |
+| `client/src/app/navigation.ts` | Page ids, hash routing and page titles. |
 | `client/src/components/` | Views (Overview, Apps, Flows, Tailmesh, Security Audit, Servers & Disks, Files, Terminals), drawers and widgets. |
 | `client/src/utils/` | Formatting, health derivation, Privacy Mode, static demo, URL helpers. |
 | `tests/` | Vitest unit and integration tests. |
@@ -272,6 +273,8 @@ Settings take effect without a restart.
 - **Shell and state.** [client/src/App.tsx](client/src/App.tsx) owns the top-level state: config,
   the overview snapshot, stream status, the active view, theme and the poll interval. It passes
   data down as props. There is no global state library. Views own only their local UI state.
+  Shell chrome (top bar, mobile bottom navigation, sign-in card) lives in presentational
+  components that receive state and callbacks from the shell.
 - **Code splitting.** Secondary views (Security Audit, Tailmesh, Flows, Servers & Disks, Files,
   Diagnostics, the hardware blueprint) are loaded with `React.lazy` on first use, which keeps the
   initial JavaScript at about 480 kB uncompressed.
@@ -279,7 +282,8 @@ Settings take effect without a restart.
   view is open. Terminals and log viewers open one WebSocket each and close it on unmount.
 - **Missing data.** Health and metric helpers ([client/src/utils/health.ts](client/src/utils/health.ts),
   [hostMetrics.ts](client/src/utils/hostMetrics.ts)) distinguish "unavailable" from zero, so a failed
-  collection is never shown as 0%.
+  collection is never shown as 0%. `formatPercent` and `formatGb` give every view the same
+  precision whatever the source.
 - **Privacy Mode.** [client/src/utils/privacy.tsx](client/src/utils/privacy.tsx) provides a React
   context that redacts addresses, names and identifiers at render time. It is not a security
   boundary; see the [threat model](docs/threat-model.md#privacy-mode).

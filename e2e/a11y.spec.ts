@@ -54,6 +54,17 @@ for (const { name, hash } of [
   });
 }
 
+test('no critical or serious axe violations: sign-in', async ({ page, consoleGuard }, testInfo) => {
+  consoleGuard.allow(/401/);
+  await page.route('**/api/config*', (route) =>
+    route.fulfill({ status: 401, json: { error: 'Authentication required', authMode: 'password' } }),
+  );
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto('/');
+  await expect(page.getByLabel('Admin password')).toBeVisible();
+  expect(await scan(page, testInfo)).toEqual([]);
+});
+
 test('no critical or serious axe violations: tailmesh matrix', async ({ page }, testInfo) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.goto('/#/tailmesh');
