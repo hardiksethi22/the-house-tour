@@ -34,6 +34,7 @@ const WS_LOW_WATER_BYTES = 256 * 1024;
 export const WS_MAX_BUFFERED_BYTES = 16 * 1024 * 1024;
 /** Inbound frames are keystrokes, pastes and control messages; large pastes stay well below this. */
 export const WS_MAX_PAYLOAD_BYTES = 256 * 1024;
+const WS_ERROR_CLOSE_GRACE_MS = 1000;
 
 function sendJson(ws: WebSocket, payload: Record<string, unknown>): boolean {
   if (ws.readyState !== ws.OPEN) return false;
@@ -449,8 +450,10 @@ export function attachWebSockets(
     wss.handleUpgrade(req, socket, head, (ws) => {
       // Without an 'error' listener a malformed frame (bad opcode, oversized payload)
       // is re-thrown as an uncaught exception and takes down the whole server.
+      // ws has already queued a close frame carrying the protocol status (e.g. 1009);
+      // let it flush so clients see why, then drop the connection regardless.
       ws.on('error', () => {
-        ws.terminate();
+        setTimeout(() => ws.terminate(), WS_ERROR_CLOSE_GRACE_MS).unref();
       });
       if (pathname === '/ws/ssh') {
         void handleSshConnection(ws, req, config, telemetry, rateLimiter);
