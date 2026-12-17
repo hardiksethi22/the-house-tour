@@ -701,8 +701,6 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                     containers={containers}
                     appHealth={appHealth}
                     appInsights={appInsights}
-                    adguard={overview?.adguard}
-                    syncthing={overview?.syncthing}
                     selectedHostFilter={appsHostFilter}
                     searchQuery={searchQuery}
                     compact={appearance.compactCards}
@@ -712,7 +710,6 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                     onConfigureSecret={(insightType) =>
                       openSettings('integrations', getSecretKeyForInsightType(insightType) ?? null)
                     }
-                    onRunDiagnostics={(category) => openDoctor(category, null)}
                   />
                 )}
 

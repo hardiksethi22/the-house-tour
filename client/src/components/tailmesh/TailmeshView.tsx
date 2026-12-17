@@ -445,6 +445,9 @@ export const TailmeshView: React.FC<TailmeshViewProps> = ({
       return true;
     });
   }, [snapshot, peerFilter]);
+  // Policies and the policy matrix are drawn from the whole tailnet policy, not the peer list.
+  const peerFilterApplies =
+    viewMode === 'graph' || viewMode === 'table' || (viewMode === 'matrix' && !hasPolicyLoaded);
 
   const summary = useMemo(() => {
     const peers = snapshot?.peers || [];
@@ -706,32 +709,34 @@ export const TailmeshView: React.FC<TailmeshViewProps> = ({
 
           {/* Peer Filters & Graph Overlay Toggles */}
           <div className="flex flex-wrap items-center gap-2">
-            <div
-              role="group"
-              aria-label="Filter Tailmesh peers"
-              className="surface-chip inline-flex max-w-full items-center gap-0.5 rounded-full p-0.5 overflow-x-auto scrollbar-none"
-            >
-              {(
-                [
-                  { id: 'all', label: 'All' },
-                  { id: 'servers', label: 'Servers' },
-                  { id: 'direct', label: 'Direct' },
-                  { id: 'derp', label: 'DERP' },
-                ] as const
-              ).map((f) => (
-                <button
-                  key={f.id}
-                  type="button"
-                  aria-pressed={peerFilter === f.id}
-                  onClick={() => setPeerFilter(f.id)}
-                  className={`rounded-full px-2.5 py-1 min-h-[28px] text-[11px] font-medium transition cursor-pointer whitespace-nowrap ${
-                    peerFilter === f.id ? 'liquid-pill ink-1' : 'ink-2 hover:ink-1'
-                  }`}
-                >
-                  {f.label}
-                </button>
-              ))}
-            </div>
+            {peerFilterApplies && (
+              <div
+                role="group"
+                aria-label="Filter Tailmesh peers"
+                className="surface-chip inline-flex max-w-full items-center gap-0.5 rounded-full p-0.5 overflow-x-auto scrollbar-none"
+              >
+                {(
+                  [
+                    { id: 'all', label: 'All' },
+                    { id: 'servers', label: 'Servers' },
+                    { id: 'direct', label: 'Direct' },
+                    { id: 'derp', label: 'DERP' },
+                  ] as const
+                ).map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    aria-pressed={peerFilter === f.id}
+                    onClick={() => setPeerFilter(f.id)}
+                    className={`rounded-full px-2.5 py-1 min-h-[28px] text-[11px] font-medium transition cursor-pointer whitespace-nowrap ${
+                      peerFilter === f.id ? 'liquid-pill ink-1' : 'ink-2 hover:ink-1'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            )}
 
             {viewMode === 'graph' && (
               <div
@@ -809,7 +814,7 @@ export const TailmeshView: React.FC<TailmeshViewProps> = ({
         <div className="liquid-glass rounded-3xl p-10 text-center text-xs ink-3">
           {loading ? 'Collecting Tailmesh topology...' : 'No Tailmesh snapshot available.'}
         </div>
-      ) : snapshot.peers.length > 0 && filteredPeers.length === 0 ? (
+      ) : peerFilterApplies && snapshot.peers.length > 0 && filteredPeers.length === 0 ? (
         <div className="liquid-glass rounded-3xl p-8 text-center space-y-3">
           <p className="text-xs ink-2">
             No peers match the <span className="font-mono font-semibold ink-1">{peerFilter}</span> filter right now (peers may have transitioned after probing).

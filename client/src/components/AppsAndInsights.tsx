@@ -12,7 +12,6 @@ import {
   X,
 } from 'lucide-react';
 import type {
-  AdGuardStatsSnapshot,
   AppCategory,
   AppConfig,
   AppHealthStatus,
@@ -20,11 +19,9 @@ import type {
   ContainerInfo,
   HostTelemetry,
   SanitizedServerConfig,
-  SyncthingStatsSnapshot,
 } from '../../../shared/types';
 import { ACCENT_STYLES, AppIcon } from './AppIcon';
 import { DetailSideCard } from './DetailSideCard';
-import { NetworkSyncWidgets } from './NetworkSyncWidgets';
 import {
   buildAutoDiscoveredApps,
   buildContainerYamlSnippet,
@@ -50,8 +47,6 @@ interface AppsAndInsightsProps {
   containers: ContainerInfo[];
   appHealth: Record<string, AppHealthStatus>;
   appInsights: Record<string, AppInsight>;
-  adguard?: AdGuardStatsSnapshot;
-  syncthing?: SyncthingStatsSnapshot;
   selectedHostFilter: string | null;
   searchQuery: string;
   compact?: boolean;
@@ -59,7 +54,6 @@ interface AppsAndInsightsProps {
   onSearchChange: (q: string) => void;
   onOpenLogs: (serverId: string, containerName: string) => void;
   onConfigureSecret?: (insightType: string) => void;
-  onRunDiagnostics?: (category: 'dns-tailscale' | 'syncthing-edge') => void;
 }
 
 const CATEGORY_ORDER: AppCategory[] = [
@@ -132,8 +126,6 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
   containers,
   appHealth,
   appInsights,
-  adguard,
-  syncthing,
   selectedHostFilter,
   searchQuery,
   compact = false,
@@ -141,7 +133,6 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
   onSearchChange,
   onOpenLogs,
   onConfigureSecret,
-  onRunDiagnostics,
 }) => {
   const privacy = usePrivacy();
   const [category, setCategory] = useState<'all' | AppCategory>('all');
@@ -435,18 +426,6 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
           </div>
         </div>
       )}
-
-      {(category === 'all' || category === 'network' || category === 'photos') &&
-        !selectedHostFilter &&
-        !q &&
-        (adguard || syncthing) && (
-          <NetworkSyncWidgets
-            adguard={category === 'photos' ? undefined : adguard}
-            syncthing={category === 'network' ? undefined : syncthing}
-            onConfigureSecret={onConfigureSecret}
-            onRunDiagnostics={onRunDiagnostics}
-          />
-        )}
 
       {/* Category Shelves directly on canvas */}
       {filteredApps.length === 0 ? (

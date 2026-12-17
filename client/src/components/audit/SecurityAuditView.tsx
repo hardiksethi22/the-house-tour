@@ -455,66 +455,11 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
             {privacy.redactText(error)}
           </div>
         )}
-
-        {/* KPI Strip */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
-          <button
-            type="button"
-            onClick={() => setSeverityTab('crit')}
-            className={`liquid-glass-subtle rounded-2xl p-3 text-left transition cursor-pointer ${
-              severityTab === 'crit' ? 'border-rose-400/45' : 'hover:border-white/20'
-            }`}
-          >
-            <div className="text-[11px] font-semibold uppercase tracking-wider ink-3">Critical</div>
-            <div className={`mt-1 font-mono text-2xl font-semibold tabular-nums ${counts.crit > 0 ? 'text-rose-300' : 'ink-1'}`}>
-              {counts.crit}
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setSeverityTab('warn')}
-            className={`liquid-glass-subtle rounded-2xl p-3 text-left transition cursor-pointer ${
-              severityTab === 'warn' ? 'border-amber-400/45' : 'hover:border-white/20'
-            }`}
-          >
-            <div className="text-[11px] font-semibold uppercase tracking-wider ink-3">Warnings</div>
-            <div className={`mt-1 font-mono text-2xl font-semibold tabular-nums ${counts.warn > 0 ? 'text-amber-300' : 'ink-1'}`}>
-              {counts.warn}
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setSeverityTab('pass')}
-            className={`liquid-glass-subtle rounded-2xl p-3 text-left transition cursor-pointer ${
-              severityTab === 'pass' ? 'border-emerald-400/45' : 'hover:border-white/20'
-            }`}
-          >
-            <div className="text-[11px] font-semibold uppercase tracking-wider ink-3">Passed</div>
-            <div className="mt-1 font-mono text-2xl font-semibold tabular-nums text-emerald-300">
-              {counts.pass}
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setSeverityTab('accepted')}
-            className={`liquid-glass-subtle rounded-2xl p-3 text-left transition cursor-pointer ${
-              severityTab === 'accepted' ? 'border-indigo-400/45' : 'hover:border-white/20'
-            }`}
-          >
-            <div className="text-[11px] font-semibold uppercase tracking-wider ink-3">Accepted Risks</div>
-            <div className="mt-1 font-mono text-2xl font-semibold tabular-nums ink-1">
-              {counts.accepted}
-            </div>
-          </button>
-        </div>
       </section>
 
       {/* 2. 4-Layer Perimeter Strip */}
       {auditResult && (
-        <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2.5">
+        <section className="grid grid-cols-2 xl:grid-cols-4 gap-2.5">
           {auditResult.layers.map((layer, idx) => {
             const active = layerFilter === layer.id;
             const badgeClass =
@@ -539,18 +484,19 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
                 key={layer.id}
                 type="button"
                 onClick={() => setLayerFilter((cur) => (cur === layer.id ? null : layer.id))}
-                className={`liquid-glass relative rounded-2xl p-3.5 text-left transition cursor-pointer ${
+                aria-pressed={active}
+                className={`liquid-glass relative flex flex-col rounded-2xl p-3.5 text-left transition cursor-pointer ${
                   active ? 'ring-1 ring-white/50 border-white/40' : 'hover:border-white/20'
                 }`}
               >
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
                   <span className="text-xs font-semibold ink-1">{layer.label}</span>
                   <span className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold ${badgeClass}`}>
                     {badgeLabel}
                   </span>
                 </div>
                 <p className="mt-1 text-[11px] ink-3">{layer.subtitle}</p>
-                <div className="mt-2.5 flex items-center justify-between font-mono text-[11px] ink-2">
+                <div className="mt-auto flex items-center justify-between pt-2.5 font-mono text-[11px] ink-2">
                   <span>
                     {layer.passCount}P · {layer.warnCount}W · {layer.critCount}C
                   </span>
@@ -580,8 +526,14 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
                   }`}
                 >
                   <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
+                    {/* The card's click handler toggles the filter; this button gives keyboard users the same action. */}
+                    <button
+                      type="button"
+                      aria-pressed={active}
+                      title="Filter findings to this node"
+                      className="min-w-0 rounded-md text-left cursor-pointer"
+                    >
+                      <span className="flex items-center gap-1.5">
                         <span
                           className={`h-2 w-2 rounded-full shrink-0 ${
                             ns.counts.crit > 0
@@ -594,11 +546,11 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
                         <span className="truncate text-xs font-semibold ink-1">
                           {privacy.redactHostName(ns.nodeId, ns.nodeLabel)}
                         </span>
-                      </div>
+                      </span>
                       {ns.role && (
-                        <p className="truncate text-[11px] ink-3 mt-0.5">{ns.role}</p>
+                        <span className="block truncate text-[11px] ink-3 mt-0.5">{ns.role}</span>
                       )}
-                    </div>
+                    </button>
 
                     <button
                       type="button"
@@ -659,6 +611,7 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
                 key={t.id}
                 type="button"
                 onClick={() => setSeverityTab(t.id)}
+                aria-pressed={severityTab === t.id}
                 className={`rounded-xl px-2.5 py-1.5 min-h-[30px] text-xs font-medium transition cursor-pointer shrink-0 whitespace-nowrap ${
                   severityTab === t.id ? 'liquid-pill ink-1' : 'ink-2 hover:ink-1'
                 }`}
@@ -670,6 +623,7 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
             <button
               type="button"
               onClick={() => setSeverityTab('accepted')}
+              aria-pressed={severityTab === 'accepted'}
               title="Accepted risks are tracked separately from active CRIT/WARN/PASS/INFO counts"
               className={`rounded-xl px-2.5 py-1.5 min-h-[30px] text-xs font-medium transition cursor-pointer shrink-0 whitespace-nowrap ${
                 severityTab === 'accepted' ? 'liquid-pill ink-1' : 'ink-2 hover:ink-1'
