@@ -56,6 +56,11 @@ releases may contain behaviour changes; they are always listed under **Changed**
 
 ### Fixed
 
+- The Tailmesh graph no longer loads blank in Firefox. On about 1 in 10 cold
+  loads every card stayed hidden and no lines were drawn, because a node
+  refresh that landed during React Flow's first measurement discarded the
+  measured sizes. The cards now pass their fixed design sizes to React Flow.
+  60 consecutive Firefox cold loads rendered every card and line.
 - The Tailmesh ping cache is bounded. Results past the 60-second display TTL
   are evicted and at most 512 targets are kept, so repeated manual pings of
   arbitrary IPs no longer grow server memory without limit. When peers come
@@ -99,6 +104,8 @@ releases may contain behaviour changes; they are always listed under **Changed**
 
 ### Changed
 
+- End-to-end journeys and accessibility scans also run in Firefox and WebKit
+  (Safari's engine), alongside the Chromium desktop and Pixel 7 projects.
 - The sign-in card focuses the password field on load, announces a rejected
   password to screen readers and marks the field invalid. It is covered by a
   new end-to-end journey and an accessibility scan.

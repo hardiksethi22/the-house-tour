@@ -213,7 +213,8 @@ test.describe('desktop journeys', () => {
   });
 
   test('live stream recovers after the server rejects the event stream', async ({ page, consoleGuard }) => {
-    consoleGuard.allow(/502|EventSource/i);
+    // Chromium reports the dropped stream as a 502 / EventSource error; Firefox as a failed connection.
+    consoleGuard.allow(/502|EventSource|can.t establish a connection/i);
     await page.route('**/api/stream*', (route) => route.fulfill({ status: 502, body: 'bad gateway' }));
     await page.goto('/');
     const status = page.locator('[data-stream-state]');
