@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -494,9 +495,241 @@ function openJumpForwardStream(
   });
 }
 
-function shouldRetryNextKey(err: Error & { level?: string }): boolean {
+function shouldRetryNextKey(err: Error & { level?: string; isHostKeyError?: boolean }): boolean {
+  if (err instanceof SshHostKeyError || err.isHostKeyError) return false;
   if (err.level === 'client-authentication') return true;
   return /auth|key|passphrase|signature|method|parse|decrypt|cipher|agent/i.test(err.message);
+}
+
+export class SshHostKeyError extends Error {
+  readonly isHostKeyError = true;
+  readonly code = 'ERR_SSH_HOST_KEY';
+  readonly reason: 'unknown' | 'changed' | 'revoked';
+  readonly fingerprint: string;
+
+  constructor(reason: 'unknown' | 'changed' | 'revoked', fingerprint: string, message: string) {
+    super(message);
+    this.name = 'SshHostKeyError';
+    this.reason = reason;
+    this.fingerprint = fingerprint;
+  }
+}
+
+export function isStrictSshHostKeyEnabled(): boolean {
+  const raw = process.env.SSH_STRICT_HOST_KEY?.trim().toLowerCase();
+  return raw !== 'false' && raw !== '0' && raw !== 'off';
+}
+
+export function getKnownHostsPaths(): string[] {
+  const override = process.env.HOMELAB_KNOWN_HOSTS?.trim();
+  if (override) {
+    return [expandTilde(override)];
+  }
+  return ['/app/keys/known_hosts', path.join(os.homedir(), '.ssh', 'known_hosts')];
+}
+
+export function formatSshFingerprint(keyBuf: Buffer): string {
+  return `SHA256:${crypto.createHash('sha256').update(keyBuf).digest('base64').replace(/=+$/, '')}`;
+}
+
+function readSshKeyType(keyBuf: Buffer): string {
+  if (keyBuf.length < 4) return 'unknown';
+  const len = keyBuf.readUInt32BE(0);
+  if (len === 0 || 4 + len > keyBuf.length) return 'unknown';
+  return keyBuf.subarray(4, 4 + len).toString('utf8');
+}
+
+interface KnownHostEntry {
+  marker?: 'revoked';
+  patternsToken: string;
+  keyType: string;
+  keyBuf: Buffer;
+}
+
+function parseKnownHostsFiles(paths: string[]): KnownHostEntry[] {
+  const entries: KnownHostEntry[] = [];
+  for (const filePath of paths) {
+    if (!fs.existsSync(filePath)) continue;
+    let raw: string;
+    try {
+      raw = fs.readFileSync(filePath, 'utf8');
+    } catch {
+      continue;
+    }
+
+    for (const rawLine of raw.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#')) continue;
+      const parts = line.split(/\s+/);
+      let idx = 0;
+      let marker: 'revoked' | undefined;
+      if (parts[idx]?.startsWith('@')) {
+        const tag = parts[idx].toLowerCase();
+        if (tag === '@revoked') {
+          marker = 'revoked';
+          idx += 1;
+        } else {
+          // Skip @cert-authority and unrecognized markers for raw host key verification
+          continue;
+        }
+      }
+      const patternsToken = parts[idx];
+      const keyType = parts[idx + 1];
+      const keyBase64 = parts[idx + 2];
+      if (!patternsToken || !keyType || !keyBase64) continue;
+
+      const keyBuf = Buffer.from(keyBase64, 'base64');
+      if (keyBuf.length < 4) continue;
+      entries.push({ marker, patternsToken, keyType, keyBuf });
+    }
+  }
+  return entries;
+}
+
+function matchSingleKnownHostPattern(pattern: string, hostLower: string, port: number): boolean {
+  const lookupName = port === 22 ? hostLower : `[${hostLower}]:${port}`;
+  if (pattern.startsWith('|1|')) {
+    const hashParts = pattern.split('|');
+    if (hashParts.length !== 4 || !hashParts[2] || !hashParts[3]) return false;
+    try {
+      const salt = Buffer.from(hashParts[2], 'base64');
+      const expected = Buffer.from(hashParts[3], 'base64');
+      if (!salt.length || !expected.length) return false;
+      const hmac = crypto.createHmac('sha1', salt).update(lookupName, 'utf8').digest();
+      return hmac.length === expected.length && crypto.timingSafeEqual(hmac, expected);
+    } catch {
+      return false;
+    }
+  }
+
+  const patLower = pattern.toLowerCase();
+  if (matchHostPattern(patLower, lookupName)) {
+    return true;
+  }
+  if (port === 22 && patLower === `[${hostLower}]:22`) {
+    return true;
+  }
+  return false;
+}
+
+function matchesKnownHostLine(patternsToken: string, host: string, port: number): boolean {
+  let hostLower = host.trim().toLowerCase();
+  if (hostLower.startsWith('[') && hostLower.endsWith(']')) {
+    hostLower = hostLower.slice(1, -1);
+  }
+  let matched = false;
+  for (const token of patternsToken.split(',')) {
+    const trimmed = token.trim();
+    if (!trimmed) continue;
+    const negated = trimmed.startsWith('!');
+    const pattern = negated ? trimmed.slice(1) : trimmed;
+    if (!pattern) continue;
+    const hit = matchSingleKnownHostPattern(pattern, hostLower, port);
+    if (negated && hit) return false;
+    if (!negated && hit) matched = true;
+  }
+  return matched;
+}
+
+export function verifySshHostKey(
+  host: string,
+  port: number,
+  presentedKeyBuf: Buffer,
+  knownHostsPaths = getKnownHostsPaths(),
+): { trusted: true } | { trusted: false; error: SshHostKeyError } {
+  const fingerprint = formatSshFingerprint(presentedKeyBuf);
+  const keyType = readSshKeyType(presentedKeyBuf);
+  const targetLabel = port === 22 ? host : `[${host}]:${port}`;
+  const pathsDesc = knownHostsPaths.join(', ');
+  const entries = parseKnownHostsFiles(knownHostsPaths);
+
+  const matchingEntries = entries.filter((entry) => matchesKnownHostLine(entry.patternsToken, host, port));
+  const revokedMatch = matchingEntries.find(
+    (entry) =>
+      entry.marker === 'revoked' &&
+      entry.keyBuf.length === presentedKeyBuf.length &&
+      crypto.timingSafeEqual(entry.keyBuf, presentedKeyBuf),
+  );
+  if (revokedMatch) {
+    return {
+      trusted: false,
+      error: new SshHostKeyError(
+        'revoked',
+        fingerprint,
+        `SSH host key for ${targetLabel} (${keyType} ${fingerprint}) is marked @revoked in known_hosts (${pathsDesc}). Refusing connection.`,
+      ),
+    };
+  }
+
+  const normalEntries = matchingEntries.filter((entry) => entry.marker !== 'revoked');
+  const trustedMatch = normalEntries.some(
+    (entry) =>
+      entry.keyBuf.length === presentedKeyBuf.length &&
+      crypto.timingSafeEqual(entry.keyBuf, presentedKeyBuf),
+  );
+  if (trustedMatch) {
+    return { trusted: true };
+  }
+
+  const keyscanCmd =
+    port === 22
+      ? `ssh-keyscan -H ${host} >> ~/.ssh/known_hosts`
+      : `ssh-keyscan -H -p ${port} ${host} >> ~/.ssh/known_hosts`;
+
+  if (normalEntries.length === 0) {
+    return {
+      trusted: false,
+      error: new SshHostKeyError(
+        'unknown',
+        fingerprint,
+        `Unknown SSH host key for ${targetLabel} (${keyType} ${fingerprint}). Checked known_hosts: ${pathsDesc}. Verify the fingerprint and add it (${keyscanCmd}, or set HOMELAB_KNOWN_HOSTS), or set SSH_STRICT_HOST_KEY=false to bypass (insecure).`,
+      ),
+    };
+  }
+
+  const expectedDesc = normalEntries
+    .map((entry) => `${entry.keyType} ${formatSshFingerprint(entry.keyBuf)}`)
+    .join(', ');
+  return {
+    trusted: false,
+    error: new SshHostKeyError(
+      'changed',
+      fingerprint,
+      `SSH HOST KEY MISMATCH / CHANGED for ${targetLabel}! Server presented ${keyType} ${fingerprint}, expected ${expectedDesc} from known_hosts (${pathsDesc}). Possible MITM or rebuilt host. Remove the stale entry (ssh-keygen -R "${targetLabel}") and re-verify before reconnecting.`,
+    ),
+  };
+}
+
+let strictHostKeyWarningLogged = false;
+function prepareVerifiedConnectConfig(
+  cfg: ConnectConfig,
+  host: string,
+  port: number,
+): { connectConfig: ConnectConfig; getHostVerifyError: () => SshHostKeyError | null } {
+  if (!isStrictSshHostKeyEnabled()) {
+    if (!strictHostKeyWarningLogged) {
+      strictHostKeyWarningLogged = true;
+      console.warn('[security] SSH_STRICT_HOST_KEY=false — SSH host key verification is disabled.');
+    }
+    return { connectConfig: cfg, getHostVerifyError: () => null };
+  }
+
+  let verifyFailure: SshHostKeyError | null = null;
+  return {
+    connectConfig: {
+      ...cfg,
+      hostVerifier: (keyBuf: Buffer) => {
+        const verdict = verifySshHostKey(host, port, keyBuf);
+        if (!verdict.trusted) {
+          verifyFailure = verdict.error;
+          return false;
+        }
+        verifyFailure = null;
+        return true;
+      },
+    },
+    getHostVerifyError: () => verifyFailure,
+  };
 }
 
 function connectWithFallback(configs: ConnectConfig[]): Promise<Client> {
@@ -510,6 +743,11 @@ function connectWithFallback(configs: ConnectConfig[]): Promise<Client> {
         return;
       }
       const cfg = configs[idx++];
+      const { connectConfig, getHostVerifyError } = prepareVerifiedConnectConfig(
+        cfg,
+        cfg.host || '',
+        cfg.port || 22,
+      );
       const client = new Client();
       let settled = false;
 
@@ -521,19 +759,20 @@ function connectWithFallback(configs: ConnectConfig[]): Promise<Client> {
         .on('error', (err) => {
           if (settled) return;
           settled = true;
-          errors.push(err.message);
+          const finalErr = getHostVerifyError() ?? err;
+          errors.push(finalErr.message);
           try {
             client.end();
           } catch {
             // ignore
           }
-          if (idx < configs.length && shouldRetryNextKey(err as Error & { level?: string })) {
+          if (idx < configs.length && shouldRetryNextKey(finalErr as Error & { level?: string; isHostKeyError?: boolean })) {
             tryNext();
           } else {
-            reject(err);
+            reject(finalErr);
           }
         })
-        .connect(cfg);
+        .connect(connectConfig);
     };
 
     tryNext();
@@ -549,6 +788,11 @@ async function connectOverJumpWithFallback(
   const errors: string[] = [];
   for (let i = 0; i < targetConfigs.length; i++) {
     const cfg = targetConfigs[i];
+    const { connectConfig, getHostVerifyError } = prepareVerifiedConnectConfig(
+      { ...cfg, host: targetHost, port: targetPort },
+      targetHost,
+      targetPort,
+    );
     const sock = await openJumpForwardStream(jumpClient, targetHost, targetPort);
     try {
       const client = await new Promise<Client>((resolve, reject) => {
@@ -562,6 +806,7 @@ async function connectOverJumpWithFallback(
           .on('error', (err) => {
             if (settled) return;
             settled = true;
+            const finalErr = getHostVerifyError() ?? err;
             try {
               inner.end();
             } catch {
@@ -572,16 +817,19 @@ async function connectOverJumpWithFallback(
             } catch {
               // ignore
             }
-            reject(err);
+            reject(finalErr);
           })
-          .connect({ ...cfg, sock });
+          .connect({ ...connectConfig, sock });
       });
       return client;
     } catch (err) {
-      const typedErr = err as Error & { level?: string };
+      const typedErr = err as Error & { level?: string; isHostKeyError?: boolean };
       errors.push(typedErr.message);
       if (i < targetConfigs.length - 1 && shouldRetryNextKey(typedErr)) {
         continue;
+      }
+      if (typedErr instanceof SshHostKeyError || typedErr.isHostKeyError) {
+        throw typedErr;
       }
       throw new Error(errors[errors.length - 1] || typedErr.message, { cause: err });
     }
