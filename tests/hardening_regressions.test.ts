@@ -40,7 +40,7 @@ import {
   sendsCredentialHeaders,
 } from '../server/httpProbe.js';
 import { buildContentSecurityPolicy, buildFileDownloadHeaders, fileErrorStatus } from '../server/httpSecurity.js';
-import { createAppRuntime } from '../server/index.js';
+import { createAppRuntime, errorMessage } from '../server/index.js';
 import {
   closeAllPooledSshClients,
   execSshRaw,
@@ -187,6 +187,31 @@ describe('HTTP security headers and error handling', () => {
       });
       expect(res.status).toBe(403);
     });
+  });
+
+  it('turns handler failures into bounded JSON errors instead of crashing the request', async () => {
+    await withDemoServer({}, async (baseUrl) => {
+      for (const route of ['read', 'download']) {
+        const res = await fetch(
+          `${baseUrl}/api/files/${route}?serverId=cloud-node&path=${encodeURIComponent('/definitely/missing.txt')}`,
+        );
+        expect(res.status).toBeGreaterThanOrEqual(400);
+        expect(res.status).toBeLessThan(600);
+        expect(res.headers.get('content-type')).toContain('application/json');
+        const body = (await res.json()) as { error?: string };
+        expect(typeof body.error).toBe('string');
+        expect(body.error).not.toMatch(/call stack|RangeError/i);
+        expect(body.error!.length).toBeLessThanOrEqual(501);
+      }
+    });
+  });
+
+  it('caps error detail returned to clients', () => {
+    expect(errorMessage(new Error('boom'))).toBe('boom');
+    expect(errorMessage('plain')).toBe('plain');
+    const long = errorMessage(new Error('x'.repeat(5000)));
+    expect(long.length).toBe(501);
+    expect(long.endsWith('…')).toBe(true);
   });
 });
 
