@@ -8,7 +8,7 @@
 
 **Tech Stack:** React 19, TypeScript 5.8, Tailwind CSS v4, Express 5, `@xyflow/react`, `@xterm/xterm`, `lucide-react`, Vitest, ESLint (`--max-warnings=0`).
 
-**Spec:** [2026-12-10-ui-ux-revamp-design.md](file:///Users/sethi/IdeaProjects/sethihomelab/docs/superpowers/specs/2026-12-10-ui-ux-revamp-design.md)
+**Spec:** [2026-12-10-ui-ux-revamp-design.md](../specs/2026-12-10-ui-ux-revamp-design.md)
 
 ## Global Constraints
 

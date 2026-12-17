@@ -1,5 +1,8 @@
 # Baseline Engineering Audit — 2026-12-17
 
+> Outcome of the remediation work, the status of each finding below and the final
+> scorecard: [2026-12-17-final-assessment.md](2026-12-17-final-assessment.md).
+
 Scope: full repository at commit `bc84281` (branch `main`), 113 tracked files.
 Method: manual source review of every server module, the client shell and
 high-traffic components, configuration, Docker assets and workflows; execution
