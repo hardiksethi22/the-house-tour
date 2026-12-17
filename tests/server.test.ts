@@ -938,13 +938,23 @@ describe('HTTP, SSE & WebSocket Integration (Demo Mode)', () => {
       delete process.env.HOMELAB_TERMINAL_PIN;
     }
 
-    const demoEnvRead = await fetch(
+    const blockedDemoEnv = await fetch(
       `${baseUrl}/api/files/read?serverId=cloud-node&path=/home/ops/.env`,
     );
-    expect(demoEnvRead.status).toBe(200);
-    const demoEnvJson = (await demoEnvRead.json()) as { isSensitive?: boolean; name: string };
-    expect(demoEnvJson.name).toBe('.env');
-    expect(demoEnvJson.isSensitive).toBe(true);
+    expect(blockedDemoEnv.status).toBe(403);
+
+    process.env.ALLOW_SENSITIVE_FILE_READ = 'true';
+    try {
+      const demoEnvRead = await fetch(
+        `${baseUrl}/api/files/read?serverId=cloud-node&path=/home/ops/.env`,
+      );
+      expect(demoEnvRead.status).toBe(200);
+      const demoEnvJson = (await demoEnvRead.json()) as { isSensitive?: boolean; name: string };
+      expect(demoEnvJson.name).toBe('.env');
+      expect(demoEnvJson.isSensitive).toBe(true);
+    } finally {
+      delete process.env.ALLOW_SENSITIVE_FILE_READ;
+    }
   });
 });
 
@@ -1205,10 +1215,21 @@ describe('Filesystem Guardrails & Privacy Redaction', () => {
         /outside permitted root/,
       );
 
-      const envRes = await readLocalFile(mockServer, '/.env', hostRoot);
-      expect(envRes.isSensitive).toBe(true);
-      expect(envRes.tooLargeToPreview).toBe(false);
-      expect(envRes.content).toContain('SECRET_KEY=demo123');
+      await expect(readLocalFile(mockServer, '/.env', hostRoot)).rejects.toThrow(
+        /ALLOW_SENSITIVE_FILE_READ=true/,
+      );
+
+      const prevAllow = process.env.ALLOW_SENSITIVE_FILE_READ;
+      process.env.ALLOW_SENSITIVE_FILE_READ = 'true';
+      try {
+        const envRes = await readLocalFile(mockServer, '/.env', hostRoot);
+        expect(envRes.isSensitive).toBe(true);
+        expect(envRes.tooLargeToPreview).toBe(false);
+        expect(envRes.content).toContain('SECRET_KEY=demo123');
+      } finally {
+        if (prevAllow === undefined) delete process.env.ALLOW_SENSITIVE_FILE_READ;
+        else process.env.ALLOW_SENSITIVE_FILE_READ = prevAllow;
+      }
 
       const hugeTextRes = await readLocalFile(mockServer, '/huge.log', hostRoot);
       expect(hugeTextRes.tooLargeToPreview).toBe(true);

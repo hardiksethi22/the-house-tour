@@ -28,6 +28,7 @@ import {
   listServerFiles,
   MAX_UPLOAD_BYTES,
   readServerFile,
+  SensitiveFileAccessError,
   uploadServerFile,
   validateUploadFilename,
 } from './files.js';
@@ -453,7 +454,8 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
       const payload = await readServerFile(config, server, rawPath, isReqDemo(req));
       res.json(payload);
     } catch (err) {
-      res.status(502).json({ error: err instanceof Error ? err.message : String(err) });
+      const status = err instanceof SensitiveFileAccessError ? err.statusCode : 502;
+      res.status(status).json({ error: err instanceof Error ? err.message : String(err) });
     }
   });
 
@@ -478,7 +480,8 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
       );
       res.send(file.data);
     } catch (err) {
-      res.status(502).json({ error: err instanceof Error ? err.message : String(err) });
+      const status = err instanceof SensitiveFileAccessError ? err.statusCode : 502;
+      res.status(status).json({ error: err instanceof Error ? err.message : String(err) });
     }
   });
 
