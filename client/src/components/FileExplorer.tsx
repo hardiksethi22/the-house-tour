@@ -788,7 +788,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                       <button
                         type="button"
                         onClick={() => navigateToPath(crumb.path)}
-                        className={`rounded-lg px-1.5 py-1 transition cursor-pointer shrink-0 ${
+                        className={`min-w-6 rounded-lg px-1.5 py-1 transition cursor-pointer shrink-0 ${
                           idx === breadcrumbs.length - 1
                             ? 'ink-1 font-semibold bg-[var(--surface-pill)]'
                             : 'ink-2 hover:ink-1 hover:bg-[var(--surface-chip-hover)]'

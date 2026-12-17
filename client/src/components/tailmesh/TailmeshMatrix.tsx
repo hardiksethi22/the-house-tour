@@ -110,11 +110,16 @@ export const TailmeshMatrix: React.FC<TailmeshMatrixProps> = ({
                             ? 'pill-err'
                             : 'surface-chip ink-3';
 
+                    const shownPorts = cell.ports.slice(0, 4);
+                    const hiddenPortCount = cell.ports.length - shownPorts.length;
+                    // Name lists the same ports, in the same order, as the visible chips (WCAG 2.5.3).
                     const accessText =
                       cell.access === 'full'
                         ? 'full access'
                         : cell.access === 'scoped'
-                          ? `${cell.ports.length} port${cell.ports.length === 1 ? '' : 's'} allowed`
+                          ? `${cell.ports.length} port${cell.ports.length === 1 ? '' : 's'} ${shownPorts.join(', ')}${
+                              hiddenPortCount > 0 ? `, +${hiddenPortCount} more` : ''
+                            } allowed`
                           : cell.access === 'denied'
                             ? 'blocked by default deny'
                             : 'unverified, no policy loaded';
@@ -176,7 +181,7 @@ export const TailmeshMatrix: React.FC<TailmeshMatrixProps> = ({
 
                           {cell.access === 'scoped' && (
                             <div className="mt-1 flex flex-wrap gap-1">
-                              {cell.ports.slice(0, 4).map((port) => (
+                              {shownPorts.map((port) => (
                                 <span
                                   key={port}
                                   className="rounded bg-black/25 px-1 py-0.2 font-mono text-[9.5px]"
@@ -184,9 +189,9 @@ export const TailmeshMatrix: React.FC<TailmeshMatrixProps> = ({
                                   :{port}
                                 </span>
                               ))}
-                              {cell.ports.length > 4 && (
+                              {hiddenPortCount > 0 && (
                                 <span className="font-mono text-[9.5px] opacity-80">
-                                  +{cell.ports.length - 4}
+                                  +{hiddenPortCount}
                                 </span>
                               )}
                             </div>
