@@ -21,6 +21,7 @@ import type {
   SecurityAuditAcceptedRiskConfig,
   ServerConfig,
 } from '../../../shared/types.js';
+import { AUDIT_SEVERITY_RANK as SEVERITY_RANK, sortAuditFindings } from '../../../shared/audit.js';
 import { isReadOnlyMode } from '../../auth.js';
 import { runDockerSecurityCheck } from './dockerSecurityCheck.js';
 import { runExternalProviderChecks } from './externalProviderCheck.js';
@@ -220,13 +221,6 @@ export function computeAuditLayers(findings: AuditFinding[]): AuditLayerStatus[]
   });
 }
 
-const SEVERITY_RANK: Record<AuditSeverity, number> = {
-  crit: 3,
-  warn: 2,
-  info: 1,
-  pass: 0,
-};
-
 export function computeNodeSummaries(
   config: HomelabConfig,
   findings: AuditFinding[],
@@ -378,10 +372,9 @@ export function loadLatestAuditResult(
     readJsonSafe<AuditRunResult | null>(path.join(dataDir, 'audit-latest.json'), null);
   if (!base) return null;
   const uiAcks = loadUiAcks(dataDir);
-  const findings = applyAcceptedRisks(
-    base.findings,
-    config.securityAudit?.acceptedRisks || [],
-    uiAcks,
+  // Re-sort: an acknowledgement added or expired since the run moves a finding between groups.
+  const findings = sortAuditFindings(
+    applyAcceptedRisks(base.findings, config.securityAudit?.acceptedRisks || [], uiAcks),
   );
   return {
     ...base,
@@ -621,13 +614,7 @@ export async function runSecurityAudit(
 
     const { findingsWithDrift, diff } = computeAuditDiff(ackedFindings, prevSnapshotForDiff);
 
-    // Sort findings by severity (crit -> warn -> info -> pass), unaccepted before accepted
-    const sortedFindings = [...findingsWithDrift].sort((a, b) => {
-      if (Boolean(a.acceptedRisk) !== Boolean(b.acceptedRisk)) {
-        return a.acceptedRisk ? 1 : -1;
-      }
-      return SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity];
-    });
+    const sortedFindings = sortAuditFindings(findingsWithDrift);
 
     const finishedAt = new Date().toISOString();
     const durationMs = Math.max(1, Date.now() - startedMs);

@@ -56,6 +56,9 @@ releases may contain behaviour changes; they are always listed under **Changed**
 
 ### Fixed
 
+- Security Audit findings are always listed problems-first (critical, warning,
+  info, pass, then accepted risks). Demo results were unsorted, and a live
+  result kept a finding in place after its risk was accepted or restored.
 - Security Audit no longer reports an unreachable host as "firewall inactive"
   with remediation commands. Transport failures mark the node unreachable and
   produce a single "Audit could not reach" finding.

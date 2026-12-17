@@ -190,6 +190,24 @@ const LAYER_CONFIG_HINT: Record<AuditLayerId, string> = {
   'home-lan': 'securityAudit.checks (firewall/ssh/listeners)',
 };
 
+export const AUDIT_SEVERITY_RANK: Readonly<Record<AuditSeverity, number>> = {
+  crit: 3,
+  warn: 2,
+  info: 1,
+  pass: 0,
+};
+
+/**
+ * Orders findings for display: open findings before accepted risks, then by severity
+ * (crit, warn, info, pass). The sort is stable, so checks keep their run order within a group.
+ */
+export function sortAuditFindings<T extends Pick<AuditFinding, 'severity' | 'acceptedRisk'>>(findings: readonly T[]): T[] {
+  return [...findings].sort((a, b) => {
+    if (Boolean(a.acceptedRisk) !== Boolean(b.acceptedRisk)) return a.acceptedRisk ? 1 : -1;
+    return AUDIT_SEVERITY_RANK[b.severity] - AUDIT_SEVERITY_RANK[a.severity];
+  });
+}
+
 /**
  * Computes the overall top posture banner state cleanly from severity counts
  * and layer coverage so unchecked perimeter layers are never masked as Fully Hardened.

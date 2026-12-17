@@ -1,3 +1,4 @@
+import { sortAuditFindings } from '../../../shared/audit';
 import { buildAutoDiscoveredApps } from '../../../shared/autoApps';
 import type {
   AdGuardStatsSnapshot,
@@ -1229,10 +1230,12 @@ export function buildStaticDemoAuditLatest(
     },
   ];
 
-  const findings = baseFindings.map((f) =>
-    acks[f.id] && f.severity !== 'pass'
-      ? { ...f, acceptedRisk: { reason: acks[f.id].reason, expiresAt: acks[f.id].expiresAt, source: 'ui' as const } }
-      : f,
+  const findings = sortAuditFindings(
+    baseFindings.map((f) =>
+      acks[f.id] && f.severity !== 'pass'
+        ? { ...f, acceptedRisk: { reason: acks[f.id].reason, expiresAt: acks[f.id].expiresAt, source: 'ui' as const } }
+        : f,
+    ),
   );
 
   const counts: AuditRunCounts = {
