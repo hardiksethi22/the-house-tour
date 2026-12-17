@@ -1,8 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   ArrowUp,
+  ArrowUpDown,
   Check,
+  ChevronRight,
   Copy,
   Download,
   Edit3,
@@ -115,6 +118,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
 
   const [filterText, setFilterText] = useState('');
   const [showHidden, setShowHidden] = useState(false);
+  const [sortMode, setSortMode] = useState<'name' | 'size'>('name');
 
   const [selectedFile, setSelectedFile] = useState<FileReadResponse | null>(null);
   const [fileLoading, setFileLoading] = useState(false);
@@ -127,8 +131,23 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
   const [uploading, setUploading] = useState(false);
   const [uploadStatus, setUploadStatus] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
+  const [previewDragY, setPreviewDragY] = useState(0);
+  const [previewDragging, setPreviewDragging] = useState(false);
+  const previewDragRef = useRef<{ y: number; time: number; pointerId: number } | null>(null);
+  const [isCompactViewer, setIsCompactViewer] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 1024 : false,
+  );
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const canUpload = !readOnly && !staticMode && !demoMode;
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(max-width: 1023px)');
+    const sync = () => setIsCompactViewer(mq.matches);
+    sync();
+    mq.addEventListener('change', sync);
+    return () => mq.removeEventListener('change', sync);
+  }, []);
 
   useEffect(() => {
     if (!pinRequired) setUnlocked(true);
@@ -427,12 +446,22 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
   const visibleEntries = useMemo(() => {
     if (listing?.serverId !== activeServerId) return [];
     const q = filterText.trim().toLowerCase();
-    return listing.entries.filter((entry) => {
+    const filtered = listing.entries.filter((entry) => {
       if (!showHidden && entry.name.startsWith('.')) return false;
       if (q && !entry.name.toLowerCase().includes(q)) return false;
       return true;
     });
-  }, [listing, activeServerId, showHidden, filterText]);
+    return [...filtered].sort((a, b) => {
+      const aDir = a.kind === 'dir' || Boolean(a.isDir);
+      const bDir = b.kind === 'dir' || Boolean(b.isDir);
+      if (aDir !== bDir) return aDir ? -1 : 1;
+      if (sortMode === 'size' && !aDir && !bDir) {
+        const diff = (b.size || 0) - (a.size || 0);
+        if (diff !== 0) return diff;
+      }
+      return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+    });
+  }, [listing, activeServerId, showHidden, filterText, sortMode]);
 
   const breadcrumbs = useMemo(() => {
     if (!activeResolvedPath || activeResolvedPath === '~') {
@@ -490,55 +519,158 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
 
   if (!activeServer) return null;
 
-  return (
-    <section className="liquid-glass rounded-3xl p-4 sm:p-5 space-y-4">
-      {/* Header + Server Switcher */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-base font-semibold tracking-tight ink-1">Files</h2>
+  const selectHost = (serverId: string) => {
+    setListing(null);
+    setSelectedFile(null);
+    setFileError(null);
+    setListError(null);
+    setFilterText('');
+    setLocation({ serverId, path: '~' });
+    setPathDraft('~');
+    onSelectServer(serverId);
+  };
 
-        <div className="surface-chip flex flex-wrap items-center gap-1 rounded-2xl p-1">
-          {servers.map((srv) => {
-            const active = srv.id === activeServer.id;
-            const online = hosts[srv.id]?.online;
-            return (
-              <button
-                key={srv.id}
-                type="button"
-                onClick={() => {
-                  setListing(null);
-                  setSelectedFile(null);
-                  setFileError(null);
-                  setListError(null);
-                  setFilterText('');
-                  setLocation({ serverId: srv.id, path: '~' });
-                  setPathDraft('~');
-                  onSelectServer(srv.id);
-                }}
-                className={`inline-flex items-center gap-2 rounded-xl px-3 py-1.5 text-xs font-medium transition cursor-pointer ${
-                  active ? 'liquid-pill ink-1' : 'ink-2 hover:ink-1'
-                }`}
-              >
-                <span
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    online ? 'bg-emerald-400' : 'bg-rose-400'
-                  }`}
-                />
-                <Server className="w-3.5 h-3.5 opacity-80" />
-                <span>{privacy.redactHostName(srv.id, srv.name)}</span>
-              </button>
-            );
-          })}
+  const closePreview = () => {
+    setPreviewDragY(0);
+    setPreviewDragging(false);
+    setSelectedFile(null);
+    setFileError(null);
+  };
+
+  const handlePreviewDragStart = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (typeof window !== 'undefined' && window.innerWidth >= 1024) return;
+    if ((e.target as HTMLElement).closest('button, a, input, select')) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    previewDragRef.current = { y: e.clientY, time: performance.now(), pointerId: e.pointerId };
+    setPreviewDragging(true);
+  };
+
+  const handlePreviewDragMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!previewDragRef.current || previewDragRef.current.pointerId !== e.pointerId) return;
+    const dy = e.clientY - previewDragRef.current.y;
+    if (dy < 0) {
+      setPreviewDragY(((dy * 120) / (120 + Math.abs(dy) * 0.55)) * 0.35);
+    } else {
+      setPreviewDragY(dy);
+    }
+  };
+
+  const handlePreviewDragEnd = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!previewDragRef.current || previewDragRef.current.pointerId !== e.pointerId) return;
+    const dy = e.clientY - previewDragRef.current.y;
+    const elapsed = Math.max(1, performance.now() - previewDragRef.current.time);
+    const velocity = dy / elapsed;
+    previewDragRef.current = null;
+    setPreviewDragging(false);
+    if (dy > 110 || velocity > 0.45) {
+      closePreview();
+    } else {
+      setPreviewDragY(0);
+    }
+  };
+
+  const selectedFileExt = selectedFile ? getExt(selectedFile.name).replace('.', '').toUpperCase() : '';
+  const selectedContentText = selectedFile
+    ? privacy.enabled
+      ? privacy.redactText(selectedFile.content || '(empty file)')
+      : selectedFile.content || '(empty file)'
+    : '';
+  const previewLines =
+    selectedFile && !selectedFile.isBinary && !selectedFile.isImage && !selectedFile.tooLargeToPreview
+      ? selectedContentText.split('\n')
+      : [];
+  const showLineNumbers = previewLines.length > 0 && previewLines.length <= 2500;
+
+  return (
+    <section className="liquid-glass rounded-3xl overflow-hidden flex flex-col">
+      {/* Unified Finder Window Toolbar */}
+      <header className="flex items-center justify-between gap-2 border-b border-[var(--surface-border)] bg-[var(--surface-panel-header)] backdrop-blur-md px-3.5 py-2.5 sm:px-4 sm:py-3">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
+          <div className="surface-chip flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[var(--surface-border)]">
+            <FolderOpen className="w-4 h-4 ink-1" />
+          </div>
+          <div className="min-w-0">
+            <h2 className="hidden lg:block text-base font-semibold tracking-tight ink-1 truncate">Files</h2>
+            <p className="text-xs lg:text-[11px] font-medium lg:font-normal ink-1 lg:ink-3 truncate font-mono">
+              {privacy.redactHostName(activeServer.id, activeServer.name)} · {privacy.redactPath(activeResolvedPath)}
+            </p>
+          </div>
         </div>
-      </div>
+
+        {/* Window Utility Controls */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setSortMode((s) => (s === 'name' ? 'size' : 'name'))}
+            title={sortMode === 'name' ? 'Sorting A–Z (tap to sort by size)' : 'Sorting by size (tap to sort A–Z)'}
+            className="surface-chip inline-flex min-h-[32px] items-center gap-1.5 rounded-xl px-2.5 py-1 text-xs font-medium ink-2 hover:ink-1 cursor-pointer"
+          >
+            <ArrowUpDown className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">{sortMode === 'name' ? 'Name' : 'Size'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowHidden((s) => !s)}
+            title={showHidden ? 'Hide dotfiles' : 'Show dotfiles'}
+            aria-pressed={showHidden}
+            className={`inline-flex min-h-[32px] items-center gap-1.5 rounded-xl px-2.5 py-1 text-xs border transition cursor-pointer ${
+              showHidden ? 'liquid-pill ink-1' : 'surface-chip ink-2 hover:ink-1'
+            }`}
+          >
+            {showHidden ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+            <span className="hidden sm:inline">Dotfiles</span>
+          </button>
+
+          {canUpload && (
+            <>
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                className="hidden"
+                onChange={(e) => {
+                  if (e.target.files?.length) {
+                    void uploadFiles(e.target.files);
+                  }
+                }}
+              />
+              <button
+                type="button"
+                disabled={uploading || listLoading}
+                onClick={() => fileInputRef.current?.click()}
+                title={`Upload file(s) to ${privacy.redactPath(activeResolvedPath)}`}
+                className="liquid-pill inline-flex min-h-[32px] items-center gap-1.5 rounded-xl px-2.5 py-1 text-xs font-medium cursor-pointer disabled:opacity-50"
+              >
+                <Upload className={`w-3.5 h-3.5 ${uploading ? 'animate-pulse' : ''}`} />
+                <span className="hidden sm:inline">{uploading ? 'Uploading...' : 'Upload'}</span>
+              </button>
+            </>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setRefreshNonce((n) => n + 1)}
+            title="Refresh directory"
+            aria-label="Refresh directory"
+            className="surface-chip inline-flex h-8 w-8 items-center justify-center rounded-xl ink-2 hover:ink-1 cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${listLoading ? 'animate-spin' : ''}`} />
+          </button>
+        </div>
+      </header>
 
       {pinRequired && !unlocked ? (
         <form
           onSubmit={verifyPin}
-          className="surface-chip flex flex-col items-center justify-center gap-3 rounded-2xl p-8 text-center"
+          className="flex flex-col items-center justify-center gap-3 p-10 text-center"
         >
-          <div className="flex items-center gap-2 text-sm font-semibold ink-1">
-            <Lock className="w-4 h-4 ink-2" />
-            Enter Terminal PIN to browse server filesystems
+          <div className="surface-chip flex h-11 w-11 items-center justify-center rounded-2xl border border-[var(--surface-border)]">
+            <Lock className="w-5 h-5 ink-1" />
+          </div>
+          <div className="space-y-1">
+            <p className="text-sm font-semibold ink-1">Filesystem Access Locked</p>
+            <p className="text-xs ink-3">Enter your Terminal PIN to browse host directories over SFTP.</p>
           </div>
           <div className="flex items-center gap-2">
             <input
@@ -546,23 +678,47 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
               value={pinInput}
               onChange={(e) => setPinInput(e.target.value)}
               placeholder="PIN"
-              autoFocus
-              className="rounded-xl bg-white/8 px-3 py-1.5 text-sm ink-1 border border-white/15 focus:outline-none focus:border-white/40"
+              inputMode="numeric"
+              className="surface-chip w-32 rounded-xl px-3 py-2 text-sm ink-1 text-center focus:outline-none focus:border-[var(--surface-border-strong)]"
             />
             <button
               type="submit"
-              className="liquid-pill rounded-xl px-4 py-1.5 text-sm font-medium ink-1 cursor-pointer"
+              className="liquid-pill min-h-[38px] rounded-xl px-4 py-2 text-xs font-semibold ink-1 cursor-pointer"
             >
               Unlock
             </button>
           </div>
-          {pinError && <p className="text-xs text-rose-300">{pinError}</p>}
+          {pinError && <p className="text-xs text-rose-400">{pinError}</p>}
         </form>
       ) : (
         <>
-          {/* Quick-jump Bookmarks + Path Bar */}
-          <div className="space-y-2.5">
-            <div className="flex flex-wrap items-center gap-1.5">
+          {/* Compact Mobile Host & Places Strips (lg+ uses dedicated Finder Sidebar below) */}
+          <div className="lg:hidden border-b border-[var(--surface-border)] bg-[var(--surface-subcard)] px-3.5 py-2 space-y-2">
+            <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none">
+              {servers.map((srv) => {
+                const active = srv.id === activeServer.id;
+                const online = hosts[srv.id]?.online;
+                return (
+                  <button
+                    key={srv.id}
+                    type="button"
+                    onClick={() => selectHost(srv.id)}
+                    className={`inline-flex min-h-[32px] items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium transition cursor-pointer shrink-0 whitespace-nowrap ${
+                      active ? 'liquid-pill ink-1' : 'surface-chip ink-2 hover:ink-1'
+                    }`}
+                  >
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        online ? 'bg-emerald-400' : 'bg-rose-400'
+                      }`}
+                    />
+                    <span>{privacy.redactHostName(srv.id, srv.name)}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none">
               {quickPaths.map((item) => {
                 const active = activeResolvedPath === item.path;
                 return (
@@ -571,176 +727,219 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                     type="button"
                     title={item.label !== item.path ? `Host path: ${privacy.redactPath(item.path)}` : undefined}
                     onClick={() => navigateToPath(item.path)}
-                    className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium border transition cursor-pointer ${
-                      active ? 'liquid-pill ink-1' : 'surface-chip ink-2 hover:ink-1'
+                    className={`inline-flex min-h-[28px] items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium border transition cursor-pointer shrink-0 whitespace-nowrap ${
+                      active
+                        ? 'badge-sky'
+                        : 'border-[var(--surface-border)] bg-[var(--surface-chip)] ink-2 hover:ink-1'
                     }`}
                   >
                     {item.label.startsWith('Home') ? (
-                      <Home className="w-3 h-3" />
+                      <Home className="w-3 h-3 shrink-0" />
                     ) : item.isMount ? (
-                      <HardDrive className="w-3 h-3" />
+                      <HardDrive className="w-3 h-3 shrink-0" />
                     ) : (
-                      <Folder className="w-3 h-3" />
+                      <Folder className="w-3 h-3 shrink-0" />
                     )}
                     <span className="font-mono">{privacy.redactPath(item.label)}</span>
                   </button>
                 );
               })}
             </div>
+          </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="surface-chip flex flex-1 min-w-[240px] items-center gap-1.5 rounded-2xl px-2.5 py-1.5">
-                <button
-                  type="button"
-                  disabled={!listing?.parentPath || listing.serverId !== activeServerId || listLoading}
-                  onClick={() => {
-                    if (listing?.parentPath) navigateToPath(listing.parentPath);
+          {/* Unified Breadcrumb Path & Filter Strip */}
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2 border-b border-[var(--surface-border)] px-3.5 py-2 sm:px-4">
+            <div className="surface-chip flex flex-1 min-w-0 items-center gap-1 rounded-2xl px-2 py-1">
+              <button
+                type="button"
+                disabled={!listing?.parentPath || listing.serverId !== activeServerId || listLoading}
+                onClick={() => {
+                  if (listing?.parentPath) navigateToPath(listing.parentPath);
+                }}
+                title="Parent directory"
+                aria-label="Go to parent directory"
+                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-xl ink-2 hover:ink-1 hover:bg-[var(--surface-chip-hover)] disabled:opacity-35 cursor-pointer disabled:cursor-default"
+              >
+                <ArrowUp className="w-3.5 h-3.5" />
+              </button>
+
+              {editingPath ? (
+                <form
+                  className="flex flex-1 items-center gap-1.5 px-1"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    navigateToPath(pathDraft.trim() || '~');
                   }}
-                  title="Parent directory"
-                  className="rounded-lg p-1 ink-2 hover:ink-1 hover:bg-white/10 disabled:opacity-35 cursor-pointer disabled:cursor-default"
                 >
-                  <ArrowUp className="w-3.5 h-3.5" />
-                </button>
-
-                {editingPath ? (
-                  <form
-                    className="flex flex-1 items-center gap-1.5"
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      navigateToPath(pathDraft.trim() || '~');
-                    }}
-                  >
-                    <input
-                      type="text"
-                      autoFocus
-                      value={pathDraft}
-                      onChange={(e) => setPathDraft(e.target.value)}
-                      onBlur={() => setEditingPath(false)}
-                      className="w-full bg-transparent font-mono text-xs ink-1 focus:outline-none"
-                    />
-                  </form>
-                ) : (
-                  <div className="flex flex-1 items-center gap-0.5 overflow-x-auto font-mono text-xs">
-                    {breadcrumbs.map((crumb, idx) => (
-                      <React.Fragment key={crumb.path}>
-                        {idx > 1 && <span className="ink-3 px-0.5">/</span>}
-                        <button
-                          type="button"
-                          onClick={() => navigateToPath(crumb.path)}
-                          className={`rounded-md px-1.5 py-0.5 transition cursor-pointer shrink-0 ${
-                            idx === breadcrumbs.length - 1
-                              ? 'ink-1 font-semibold bg-white/8'
-                              : 'ink-2 hover:ink-1 hover:bg-white/6'
-                          }`}
-                        >
-                          {privacy.redactPath(crumb.label)}
-                        </button>
-                      </React.Fragment>
-                    ))}
-                  </div>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPathDraft(activeResolvedPath);
-                    setEditingPath((v) => !v);
-                  }}
-                  title="Type a path directly"
-                  className="rounded-lg p-1 ink-3 hover:ink-1 hover:bg-white/10 cursor-pointer"
-                >
-                  <Edit3 className="w-3.5 h-3.5" />
-                </button>
-              </div>
-
-              <div className="flex items-center gap-1.5">
-                <div className="relative">
-                  <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 ink-3" />
                   <input
                     type="text"
-                    value={filterText}
-                    onChange={(e) => setFilterText(e.target.value)}
-                    placeholder="Filter folder..."
-                    className="surface-chip w-36 sm:w-44 rounded-2xl pl-8 pr-2.5 py-1.5 text-xs ink-1 placeholder:text-zinc-500 focus:outline-none focus:border-white/30"
+                    autoFocus
+                    value={pathDraft}
+                    onChange={(e) => setPathDraft(e.target.value)}
+                    onBlur={() => setEditingPath(false)}
+                    className="w-full bg-transparent font-mono text-xs ink-1 focus:outline-none"
                   />
+                </form>
+              ) : (
+                <div className="flex flex-1 items-center gap-0.5 overflow-x-auto scrollbar-none font-mono text-xs">
+                  {breadcrumbs.map((crumb, idx) => (
+                    <React.Fragment key={crumb.path}>
+                      {idx > 1 && <ChevronRight className="w-3 h-3 ink-3 shrink-0" />}
+                      <button
+                        type="button"
+                        onClick={() => navigateToPath(crumb.path)}
+                        className={`rounded-lg px-1.5 py-1 transition cursor-pointer shrink-0 ${
+                          idx === breadcrumbs.length - 1
+                            ? 'ink-1 font-semibold bg-[var(--surface-pill)]'
+                            : 'ink-2 hover:ink-1 hover:bg-[var(--surface-chip-hover)]'
+                        }`}
+                      >
+                        {privacy.redactPath(crumb.label)}
+                      </button>
+                    </React.Fragment>
+                  ))}
                 </div>
+              )}
 
+              <button
+                type="button"
+                onClick={() => {
+                  setPathDraft(activeResolvedPath);
+                  setEditingPath((v) => !v);
+                }}
+                title="Type a path directly"
+                aria-label="Edit path"
+                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-xl ink-3 hover:ink-1 hover:bg-[var(--surface-chip-hover)] cursor-pointer"
+              >
+                <Edit3 className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="relative w-full sm:w-56 shrink-0">
+              <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 ink-3" />
+              <input
+                type="text"
+                value={filterText}
+                onChange={(e) => setFilterText(e.target.value)}
+                placeholder="Filter folder..."
+                className="surface-chip w-full rounded-2xl pl-8 pr-8 py-1.5 text-xs ink-1 placeholder:text-zinc-500 focus:outline-none focus:border-[var(--surface-border-strong)]"
+              />
+              {filterText && (
                 <button
                   type="button"
-                  onClick={() => setShowHidden((s) => !s)}
-                  title={showHidden ? 'Hide dotfiles' : 'Show dotfiles'}
-                  className={`rounded-xl px-2.5 py-1.5 text-xs border transition inline-flex items-center gap-1 cursor-pointer ${
-                    showHidden ? 'liquid-pill ink-1' : 'surface-chip ink-2 hover:ink-1'
-                  }`}
+                  onClick={() => setFilterText('')}
+                  aria-label="Clear filter"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-0.5 ink-3 hover:ink-1 cursor-pointer"
                 >
-                  {showHidden ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-                  <span className="hidden sm:inline">Hidden</span>
+                  <X className="w-3 h-3" />
                 </button>
-
-                {canUpload && (
-                  <>
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      multiple
-                      className="hidden"
-                      onChange={(e) => {
-                        if (e.target.files?.length) {
-                          void uploadFiles(e.target.files);
-                        }
-                      }}
-                    />
-                    <button
-                      type="button"
-                      disabled={uploading || listLoading}
-                      onClick={() => fileInputRef.current?.click()}
-                      title={`Upload file(s) to ${privacy.redactPath(activeResolvedPath)}`}
-                      className="liquid-pill inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-medium cursor-pointer disabled:opacity-50"
-                    >
-                      <Upload className={`w-3.5 h-3.5 ${uploading ? 'animate-pulse' : ''}`} />
-                      <span className="hidden sm:inline">{uploading ? 'Uploading...' : 'Upload'}</span>
-                    </button>
-                  </>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => setRefreshNonce((n) => n + 1)}
-                  title="Refresh directory"
-                  className="surface-chip rounded-xl p-1.5 ink-2 hover:ink-1 cursor-pointer"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${listLoading ? 'animate-spin' : ''}`} />
-                </button>
-              </div>
+              )}
             </div>
           </div>
 
-          {uploadStatus && (
-            <div className="pill-ok flex items-center gap-2 rounded-2xl border px-3.5 py-2 text-xs">
-              <Upload className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">{privacy.redactPath(uploadStatus)}</span>
+          {(uploadStatus || listError) && (
+            <div className="px-3.5 sm:px-4 pt-3 space-y-2">
+              {uploadStatus && (
+                <div className="pill-ok flex items-center gap-2 rounded-2xl border px-3.5 py-2 text-xs">
+                  <Upload className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{privacy.redactPath(uploadStatus)}</span>
+                </div>
+              )}
+
+              {listError && (
+                <div className="pill-err flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-3.5 py-2 text-xs">
+                  <span className="inline-flex items-center gap-2 min-w-0">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">{listError}</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setRefreshNonce((n) => n + 1)}
+                    className="liquid-pill inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium cursor-pointer shrink-0"
+                  >
+                    <RefreshCw className="w-3 h-3" /> Retry
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
-          {listError && (
-            <div className="pill-err flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-3.5 py-2 text-xs">
-              <span className="inline-flex items-center gap-2 min-w-0">
-                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">{listError}</span>
-              </span>
-              <button
-                type="button"
-                onClick={() => setRefreshNonce((n) => n + 1)}
-                className="liquid-pill inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium cursor-pointer shrink-0"
-              >
-                <RefreshCw className="w-3 h-3" /> Retry
-              </button>
-            </div>
-          )}
+          {/* Unified Finder Window Workspace: Sidebar (lg+) + Directory Browser + Preview Pane */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 min-h-0">
+            {/* Desktop Finder Sidebar (Locations & Quick Places) */}
+            <aside
+              aria-label="Finder locations and bookmarks"
+              className="hidden lg:flex lg:col-span-3 xl:col-span-2 flex-col border-r border-[var(--surface-border)] bg-[var(--surface-panel-header)] p-3 space-y-5 overflow-y-auto scroll-pane lg:h-[calc(100dvh-235px)] lg:min-h-[480px]"
+            >
+              <div>
+                <p className="px-2 pb-1.5 text-[10px] font-semibold uppercase tracking-widest ink-3">
+                  Locations
+                </p>
+                <div className="space-y-1">
+                  {servers.map((srv) => {
+                    const active = srv.id === activeServer.id;
+                    const online = hosts[srv.id]?.online;
+                    return (
+                      <button
+                        key={srv.id}
+                        type="button"
+                        onClick={() => selectHost(srv.id)}
+                        className={`flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left text-xs transition cursor-pointer ${
+                          active
+                            ? 'liquid-pill font-semibold ink-1'
+                            : 'ink-2 hover:bg-[var(--surface-chip-hover)] hover:ink-1'
+                        }`}
+                      >
+                        <Server className="w-3.5 h-3.5 shrink-0 opacity-85" />
+                        <span className="truncate flex-1">{privacy.redactHostName(srv.id, srv.name)}</span>
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full shrink-0 ${
+                            online ? 'bg-emerald-400' : 'bg-rose-400'
+                          }`}
+                        />
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
 
-          {/* Dual Pane: Directory Tree + File Preview */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5">
-            {/* Directory Listing */}
+              <div>
+                <p className="px-2 pb-1.5 text-[10px] font-semibold uppercase tracking-widest ink-3">
+                  Places & Mounts
+                </p>
+                <div className="space-y-1">
+                  {quickPaths.map((item) => {
+                    const active = activeResolvedPath === item.path;
+                    return (
+                      <button
+                        key={`${item.label}-${item.path}`}
+                        type="button"
+                        title={item.label !== item.path ? `Host path: ${privacy.redactPath(item.path)}` : undefined}
+                        onClick={() => navigateToPath(item.path)}
+                        className={`flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-xs transition cursor-pointer ${
+                          active
+                            ? 'badge-sky border font-semibold'
+                            : 'ink-2 hover:bg-[var(--surface-chip-hover)] hover:ink-1'
+                        }`}
+                      >
+                        {item.label.startsWith('Home') ? (
+                          <Home className="w-3.5 h-3.5 shrink-0" />
+                        ) : item.isMount ? (
+                          <HardDrive className="w-3.5 h-3.5 shrink-0" />
+                        ) : (
+                          <Folder className="w-3.5 h-3.5 shrink-0" />
+                        )}
+                        <span className="truncate font-mono text-[11px]">
+                          {privacy.redactPath(item.label)}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </aside>
+
+            {/* Directory Listing Pane */}
             <div
               onDragOver={(e) => {
                 if (!canUpload || !e.dataTransfer?.types?.includes('Files')) return;
@@ -756,11 +955,11 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                   void uploadFiles(e.dataTransfer.files);
                 }
               }}
-              className={`liquid-glass-subtle lg:col-span-5 flex flex-col overflow-hidden rounded-2xl h-[310px] sm:h-[400px] lg:h-[calc(100vh-250px)] lg:min-h-[440px] transition ${
-                dragActive ? 'ring-2 ring-sky-400/70 border-sky-400/50 bg-sky-500/[0.06]' : ''
+              className={`lg:col-span-4 xl:col-span-4 flex flex-col overflow-hidden h-[430px] sm:h-[460px] lg:h-[calc(100dvh-235px)] lg:min-h-[480px] lg:border-r border-[var(--surface-border)] transition ${
+                dragActive ? 'ring-2 ring-inset ring-sky-400/70 bg-sky-500/[0.06]' : ''
               }`}
             >
-              <div className="flex items-center justify-between border-b border-white/10 px-3.5 py-2 text-[11px] ink-3">
+              <div className="flex items-center justify-between border-b border-[var(--surface-border)] bg-[var(--surface-subcard)] px-3.5 py-2 text-[11px] ink-3">
                 <span>
                   {dragActive
                     ? 'Drop files here to upload'
@@ -773,11 +972,11 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                 </span>
               </div>
 
-              <div className="flex-1 overflow-y-auto divide-y divide-white/[0.05]">
+              <div className="scroll-pane flex-1 overflow-y-auto divide-y divide-[var(--surface-border)]">
                 {listLoading && visibleEntries.length === 0 ? (
-                  <div className="p-6 text-center text-xs ink-3">Loading directory...</div>
+                  <div className="p-8 text-center text-xs ink-3">Loading directory...</div>
                 ) : visibleEntries.length === 0 ? (
-                  <div className="p-6 text-center text-xs ink-3">
+                  <div className="p-8 text-center text-xs ink-3">
                     {filterText ? 'No matching files in this directory.' : 'Directory is empty.'}
                   </div>
                 ) : (
@@ -787,46 +986,71 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                     const ext = getExt(entry.name);
                     const isImg = IMAGE_EXTS.has(ext);
                     const isCode = CODE_EXTS.has(ext);
+                    const isSensitive = !isDir && isSensitiveFilenameClient(entry.name);
+
+                    const badgeTone = isDir
+                      ? 'badge-sky border'
+                      : isImg
+                        ? 'pill-ok border'
+                        : isCode
+                          ? 'badge-amber border'
+                          : 'surface-chip border border-[var(--surface-border)]';
 
                     return (
                       <button
                         key={entry.path}
                         type="button"
                         onClick={() => void openEntry(entry)}
-                        className={`flex w-full items-center justify-between gap-2 px-3.5 py-2 text-left transition cursor-pointer ${
+                        className={`flex w-full items-center justify-between gap-2.5 px-3.5 py-2.5 text-left transition cursor-pointer ${
                           isSelected
-                            ? 'bg-white/[0.09] ink-1'
-                            : 'hover:bg-white/[0.04] ink-1'
+                            ? 'bg-[var(--surface-pill)] ink-1'
+                            : 'hover:bg-[var(--surface-chip)] ink-1'
                         }`}
                       >
                         <div className="flex items-center gap-2.5 min-w-0">
-                          {isDir ? (
-                            <Folder className="w-4 h-4 text-[#8ab4e8] shrink-0" />
-                          ) : isImg ? (
-                            <FileImage className="w-4 h-4 text-[#7ac4a5] shrink-0" />
-                          ) : isCode ? (
-                            <FileCode2 className="w-4 h-4 text-[#d8b56b] shrink-0" />
-                          ) : (
-                            <FileIcon className="w-4 h-4 ink-3 shrink-0" />
-                          )}
+                          <span
+                            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${badgeTone}`}
+                          >
+                            {isDir ? (
+                              <Folder className="w-4 h-4" />
+                            ) : isImg ? (
+                              <FileImage className="w-4 h-4" />
+                            ) : isCode ? (
+                              <FileCode2 className="w-4 h-4" />
+                            ) : (
+                              <FileIcon className="w-4 h-4 ink-2" />
+                            )}
+                          </span>
                           <div className="min-w-0">
-                            <div className="truncate text-xs font-medium">
-                              {entry.name}
-                              {entry.linkTarget ? (
-                                <span className="ml-1.5 font-mono text-[10px] ink-3">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="truncate text-[13px] font-medium ink-1">
+                                {entry.name}
+                              </span>
+                              {isSensitive && (
+                                <Lock
+                                  className="w-3 h-3 text-amber-400 shrink-0"
+                                  aria-label="Sensitive file"
+                                />
+                              )}
+                              {entry.linkTarget && (
+                                <span className="truncate font-mono text-[10px] ink-3">
                                   → {entry.linkTarget}
                                 </span>
-                              ) : null}
+                              )}
                             </div>
-                            {entry.permissions && (
-                              <div className="font-mono text-[10px] ink-3">{entry.permissions}</div>
-                            )}
+                            <div className="flex items-center gap-2 font-mono text-[10.5px] ink-3">
+                              {entry.permissions && <span>{entry.permissions}</span>}
+                              {!isDir && ext && (
+                                <span className="uppercase">{ext.slice(1)}</span>
+                              )}
+                            </div>
                           </div>
                         </div>
 
-                        <span className="shrink-0 font-mono text-[11px] ink-3">
-                          {isDir ? 'dir' : formatBytes(entry.size)}
-                        </span>
+                        <div className="flex items-center gap-1.5 shrink-0 font-mono text-[11px] ink-3 tabular-nums">
+                          <span>{isDir ? 'Folder' : formatBytes(entry.size)}</span>
+                          {isDir && <ChevronRight className="w-3.5 h-3.5 opacity-60" />}
+                        </div>
                       </button>
                     );
                   })
@@ -834,248 +1058,301 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
               </div>
             </div>
 
-            {/* File Content Viewer (hidden on < lg when empty; opens as slide-over sheet when a file is opened on mobile) */}
-            <div
-              onClick={() => {
-                if (typeof window !== 'undefined' && window.innerWidth < 1024) {
-                  setSelectedFile(null);
-                  setFileError(null);
-                }
-              }}
-              className={
-                !selectedFile && !fileLoading && !fileError
-                  ? 'hidden lg:flex lg:col-span-7 flex-col overflow-hidden rounded-2xl liquid-glass-subtle lg:h-[calc(100vh-250px)] lg:min-h-[440px]'
-                  : 'fixed inset-0 z-[70] flex items-end sm:items-center justify-center bg-black/65 backdrop-blur-sm p-2 sm:p-6 lg:static lg:inset-auto lg:z-auto lg:flex lg:items-stretch lg:bg-transparent lg:backdrop-blur-none lg:p-0 lg:col-span-7'
-              }
-            >
-              <div
-                onClick={(e) => e.stopPropagation()}
-                className={
-                  !selectedFile && !fileLoading && !fileError
-                    ? 'flex flex-1 flex-col overflow-hidden'
-                    : 'liquid-glass flex w-full max-w-2xl lg:max-w-none flex-col overflow-hidden rounded-3xl lg:rounded-2xl h-[82dvh] sm:h-[78dvh] lg:h-[calc(100vh-250px)] lg:min-h-[440px] shadow-2xl lg:shadow-none border border-white/15 lg:border-white/[0.08]'
-                }
-              >
-              {!selectedFile && !fileLoading && !fileError ? (
-                <div className="flex flex-1 flex-col items-center justify-center p-6 text-center">
-                  <FolderOpen className="w-8 h-8 ink-3 mb-2" />
-                  <p className="text-xs font-medium ink-2">Select a file to inspect its contents</p>
-                  <p className="mt-1 text-[11px] ink-3">
-                    Supports text, YAML/JSON configs, logs, scripts, and raster image previews
-                  </p>
-                </div>
-              ) : fileLoading ? (
-                <div className="flex flex-1 flex-col overflow-hidden">
-                  <div className="flex items-center justify-between border-b border-white/10 px-3.5 py-2.5 lg:hidden">
-                    <span className="text-xs font-medium ink-2">Loading file...</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedFile(null);
-                        setFileError(null);
-                      }}
-                      className="rounded-lg p-1.5 ink-2 hover:bg-white/10 hover:ink-1 cursor-pointer"
-                      aria-label="Close preview"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
+            {/* File Content Viewer (Desktop QuickLook pane + Mobile swipe-down Portal sheet) */}
+            {(() => {
+              const hasActivePreview = Boolean(selectedFile || fileLoading || fileError);
+              const previewNode = (
+                <div
+                  onClick={() => {
+                    if (isCompactViewer) closePreview();
+                  }}
+                  className={
+                    !hasActivePreview
+                      ? 'hidden lg:flex lg:col-span-5 xl:col-span-6 flex-col overflow-hidden lg:h-[calc(100dvh-235px)] lg:min-h-[480px]'
+                      : isCompactViewer
+                        ? 'fixed inset-0 z-[75] flex items-end sm:items-center justify-center bg-black/65 backdrop-blur-sm p-0 sm:p-6'
+                        : 'lg:col-span-5 xl:col-span-6 flex flex-col overflow-hidden lg:h-[calc(100dvh-235px)] lg:min-h-[480px]'
+                  }
+                >
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    style={
+                      previewDragY !== 0 && hasActivePreview
+                        ? {
+                            transform: `translate3d(0, ${previewDragY}px, 0)`,
+                            transition: previewDragging ? 'none' : 'transform 260ms var(--ease-drawer)',
+                          }
+                        : undefined
+                    }
+                    className={
+                      !hasActivePreview
+                        ? 'flex flex-1 flex-col overflow-hidden'
+                        : isCompactViewer
+                          ? 'liquid-glass animate-sheet-in flex w-full max-w-2xl flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl h-[86dvh] sm:h-[78dvh] pb-[env(safe-area-inset-bottom,0px)] shadow-2xl border-t sm:border border-[var(--surface-border-strong)]'
+                          : 'flex flex-1 flex-col overflow-hidden'
+                    }
+                  >
+                {/* Mobile swipe-down grab handle when sheet open */}
+                {(selectedFile || fileLoading || fileError) && (
+                  <div
+                    onPointerDown={handlePreviewDragStart}
+                    onPointerMove={handlePreviewDragMove}
+                    onPointerUp={handlePreviewDragEnd}
+                    onPointerCancel={handlePreviewDragEnd}
+                    className="lg:hidden touch-none flex justify-center pt-2.5 pb-1 shrink-0 bg-[var(--surface-terminal-chrome)]"
+                  >
+                    <div className="h-1 w-9 rounded-full bg-[var(--surface-border-strong)]" />
                   </div>
-                  <div className="flex flex-1 items-center justify-center text-xs ink-3">
-                    Reading file...
-                  </div>
-                </div>
-              ) : fileError ? (
-                <div className="p-4 space-y-3">
-                  <div className="flex items-center justify-between lg:hidden">
-                    <span className="text-xs font-semibold ink-1">Preview Error</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedFile(null);
-                        setFileError(null);
-                      }}
-                      className="rounded-lg p-1.5 ink-2 hover:bg-white/10 hover:ink-1 cursor-pointer"
-                      aria-label="Close preview"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-                  <div className="pill-err rounded-xl border px-3.5 py-2.5 text-xs">{fileError}</div>
-                </div>
-              ) : selectedFile ? (
-                <>
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-3.5 py-2 bg-[#121215]">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="truncate font-mono text-xs font-semibold ink-1">
-                          {selectedFile.name}
-                        </span>
-                        <span className="surface-chip rounded-md px-1.5 py-0.5 font-mono text-[10px] ink-3">
-                          {formatBytes(selectedFile.size)}
-                        </span>
-                        {selectedFile.truncated && (
-                          <span className="pill-warn rounded-md border px-1.5 py-0.5 text-[10px]">
-                            Preview capped at 256 KB
-                          </span>
-                        )}
-                      </div>
-                      <p className="truncate font-mono text-[10px] ink-3">
-                        {privacy.redactPath(normalizeDisplayMountPath(selectedFile.path, hostFsPrefix))}
+                )}
+
+                {!selectedFile && !fileLoading && !fileError ? (
+                  <div className="flex flex-1 flex-col items-center justify-center gap-2.5 p-8 text-center">
+                    <div className="surface-chip flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--surface-border)]">
+                      <FileCode2 className="w-6 h-6 ink-2" />
+                    </div>
+                    <div className="space-y-1 max-w-sm">
+                      <p className="text-sm font-semibold ink-1">Quick Look Inspector</p>
+                      <p className="text-xs ink-3 leading-relaxed">
+                        Select any YAML, JSON, script, log, or image on {privacy.redactHostName(activeServer.id, activeServer.name)} to inspect it here.
                       </p>
                     </div>
-
-                    <div className="flex items-center gap-1.5 shrink-0">
+                  </div>
+                ) : fileLoading ? (
+                  <div className="flex flex-1 flex-col overflow-hidden">
+                    <div className="flex items-center justify-between border-b border-[var(--surface-border)] bg-[var(--surface-terminal-chrome)] px-4 py-2.5 lg:hidden">
+                      <span className="text-xs font-medium ink-2">Loading file...</span>
                       <button
                         type="button"
-                        onClick={() => void copyText('path', selectedFile.path)}
-                        className="surface-chip inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] ink-2 hover:ink-1 cursor-pointer"
-                        title="Copy full path"
-                      >
-                        {copiedKey === 'path' ? (
-                          <Check className="w-3 h-3 text-emerald-400" />
-                        ) : (
-                          <Copy className="w-3 h-3" />
-                        )}
-                        Path
-                      </button>
-
-                      {!selectedFile.isBinary && selectedFile.content !== undefined && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => setWordWrap((w) => !w)}
-                            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] border cursor-pointer ${
-                              wordWrap ? 'liquid-pill ink-1' : 'surface-chip ink-2 hover:ink-1'
-                            }`}
-                            title="Toggle word wrap"
-                          >
-                            <WrapText className="w-3 h-3" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void copyText('content', selectedFile.content!)}
-                            className="surface-chip inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] ink-2 hover:ink-1 cursor-pointer"
-                            title="Copy file contents"
-                          >
-                            {copiedKey === 'content' ? (
-                              <Check className="w-3 h-3 text-emerald-400" />
-                            ) : (
-                              <Copy className="w-3 h-3" />
-                            )}
-                            Copy
-                          </button>
-                        </>
-                      )}
-
-                      <button
-                        type="button"
-                        disabled={downloading}
-                        onClick={() => void handleDownload()}
-                        className="liquid-pill inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium cursor-pointer"
-                      >
-                        <Download className="w-3 h-3" />
-                        {downloading ? 'Saving...' : 'Download'}
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedFile(null);
-                          setFileError(null);
-                        }}
-                        className="lg:hidden rounded-lg p-1.5 ink-2 hover:bg-white/10 hover:ink-1 cursor-pointer"
-                        aria-label="Close file preview"
-                        title="Close preview"
+                        onClick={closePreview}
+                        className="rounded-lg p-1.5 ink-2 hover:ink-1 cursor-pointer"
+                        aria-label="Close preview"
                       >
                         <X className="w-4 h-4" />
                       </button>
                     </div>
+                    <div className="flex flex-1 items-center justify-center text-xs ink-3">
+                      Reading file...
+                    </div>
                   </div>
-
-                  <div className="flex-1 min-h-0 overflow-auto bg-[#0c0c0e]">
-                    {selectedFile.tooLargeToPreview ? (
-                      <div className="flex h-full flex-col items-center justify-center gap-2.5 p-6 text-center">
-                        <AlertTriangle className="w-8 h-8 text-amber-400" />
-                        <p className="text-xs font-semibold ink-1">
-                          File too large to preview inline ({formatBytes(selectedFile.size)})
-                        </p>
-                        <p className="text-[11px] ink-3">
-                          Preview limit is {formatBytes(selectedFile.previewLimitBytes || 2 * 1024 * 1024)} to keep the browser responsive.
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() => void handleDownload()}
-                          className="liquid-pill mt-1 inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium cursor-pointer"
-                        >
-                          <Download className="w-3.5 h-3.5" /> Download ({formatBytes(selectedFile.size)})
-                        </button>
-                      </div>
-                    ) : (selectedFile.isSensitive || isSensitiveFilenameClient(selectedFile.name)) &&
-                      !revealedPaths.has(`${activeServerId}:${selectedFile.path}`) ? (
-                      <div className="flex h-full flex-col items-center justify-center gap-2.5 p-6 text-center">
-                        <ShieldAlert className="w-8 h-8 text-amber-400" />
-                        <p className="text-xs font-semibold ink-1">
-                          Sensitive file detected ({selectedFile.name})
-                        </p>
-                        <p className="max-w-sm text-[11px] ink-3">
-                          This file may contain secrets, SSH keys, or credentials. Confirm before rendering its contents on screen.
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setRevealedPaths((prev) => {
-                              const next = new Set(prev);
-                              next.add(`${activeServerId}:${selectedFile.path}`);
-                              return next;
-                            })
-                          }
-                          className="liquid-pill mt-1 inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium cursor-pointer"
-                        >
-                          <Eye className="w-3.5 h-3.5" /> Reveal Contents
-                        </button>
-                      </div>
-                    ) : selectedFile.isImage ? (
-                      <div className="flex h-full items-center justify-center p-4">
-                        {imageObjectUrl ? (
-                          <img
-                            src={imageObjectUrl}
-                            alt={selectedFile.name}
-                            className="max-h-full max-w-full rounded-lg border border-white/10 object-contain"
-                          />
-                        ) : (
-                          <span className="text-xs ink-3">Loading image preview...</span>
-                        )}
-                      </div>
-                    ) : selectedFile.isBinary ? (
-                      <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
-                        <FileIcon className="w-8 h-8 ink-3" />
-                        <p className="text-xs font-medium ink-2">
-                          Binary file ({selectedFile.mimeType}) — inline text preview unavailable
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() => void handleDownload()}
-                          className="liquid-pill mt-1 inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium cursor-pointer"
-                        >
-                          <Download className="w-3.5 h-3.5" /> Download ({formatBytes(selectedFile.size)})
-                        </button>
-                      </div>
-                    ) : (
-                      <pre
-                        className={`p-3 font-mono text-[11.5px] leading-relaxed text-zinc-200 ${
-                          wordWrap ? 'whitespace-pre-wrap break-words' : 'whitespace-pre'
-                        }`}
+                ) : fileError ? (
+                  <div className="p-4 space-y-3">
+                    <div className="flex items-center justify-between lg:hidden">
+                      <span className="text-xs font-semibold ink-1">Preview Error</span>
+                      <button
+                        type="button"
+                        onClick={closePreview}
+                        className="rounded-lg p-1.5 ink-2 hover:ink-1 cursor-pointer"
+                        aria-label="Close preview"
                       >
-                        {privacy.enabled
-                          ? privacy.redactText(selectedFile.content || '(empty file)')
-                          : selectedFile.content || '(empty file)'}
-                      </pre>
-                    )}
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                    <div className="pill-err rounded-xl border px-3.5 py-2.5 text-xs">{fileError}</div>
                   </div>
-                </>
-              ) : null}
-              </div>
-            </div>
+                ) : selectedFile ? (
+                  <>
+                    <div
+                      onPointerDown={handlePreviewDragStart}
+                      onPointerMove={handlePreviewDragMove}
+                      onPointerUp={handlePreviewDragEnd}
+                      onPointerCancel={handlePreviewDragEnd}
+                      className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--surface-border)] px-3.5 py-2.5 bg-[var(--surface-terminal-chrome)] shrink-0"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="truncate font-mono text-xs font-semibold ink-1">
+                            {selectedFile.name}
+                          </span>
+                          {selectedFileExt && (
+                            <span className="badge-sky rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-semibold">
+                              {selectedFileExt}
+                            </span>
+                          )}
+                          <span className="surface-chip rounded-md px-1.5 py-0.5 font-mono text-[10px] ink-3">
+                            {formatBytes(selectedFile.size)}
+                          </span>
+                          {selectedFile.truncated && (
+                            <span className="pill-warn rounded-md border px-1.5 py-0.5 text-[10px]">
+                              Capped 256 KB
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-0.5 truncate font-mono text-[10px] ink-3">
+                          {privacy.redactPath(normalizeDisplayMountPath(selectedFile.path, hostFsPrefix))}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => void copyText('path', selectedFile.path)}
+                          className="surface-chip inline-flex min-h-[30px] items-center gap-1 rounded-xl px-2.5 py-1 text-[11px] ink-2 hover:ink-1 cursor-pointer"
+                          title="Copy full path"
+                        >
+                          {copiedKey === 'path' ? (
+                            <Check className="w-3 h-3 text-emerald-400" />
+                          ) : (
+                            <Copy className="w-3 h-3" />
+                          )}
+                          <span className="hidden sm:inline">Path</span>
+                        </button>
+
+                        {!selectedFile.isBinary && selectedFile.content !== undefined && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => setWordWrap((w) => !w)}
+                              className={`inline-flex min-h-[30px] items-center gap-1 rounded-xl px-2.5 py-1 text-[11px] border cursor-pointer ${
+                                wordWrap ? 'liquid-pill ink-1' : 'surface-chip ink-2 hover:ink-1'
+                              }`}
+                              title="Toggle word wrap"
+                            >
+                              <WrapText className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void copyText('content', selectedFile.content!)}
+                              className="surface-chip inline-flex min-h-[30px] items-center gap-1 rounded-xl px-2.5 py-1 text-[11px] ink-2 hover:ink-1 cursor-pointer"
+                              title="Copy file contents"
+                            >
+                              {copiedKey === 'content' ? (
+                                <Check className="w-3 h-3 text-emerald-400" />
+                              ) : (
+                                <Copy className="w-3 h-3" />
+                              )}
+                              <span>Copy</span>
+                            </button>
+                          </>
+                        )}
+
+                        <button
+                          type="button"
+                          disabled={downloading}
+                          onClick={() => void handleDownload()}
+                          className="liquid-pill inline-flex min-h-[30px] items-center gap-1 rounded-xl px-2.5 py-1 text-[11px] font-medium cursor-pointer"
+                        >
+                          <Download className="w-3 h-3" />
+                          <span className="hidden sm:inline">{downloading ? 'Saving...' : 'Save'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={closePreview}
+                          className="lg:hidden inline-flex h-8 w-8 items-center justify-center rounded-xl surface-chip ink-2 hover:ink-1 cursor-pointer"
+                          aria-label="Close file preview"
+                          title="Close preview"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="scroll-pane flex-1 min-h-0 overflow-auto bg-[var(--surface-canvas)]">
+                      {selectedFile.tooLargeToPreview ? (
+                        <div className="flex h-full flex-col items-center justify-center gap-2.5 p-6 text-center">
+                          <AlertTriangle className="w-8 h-8 text-amber-400" />
+                          <p className="text-xs font-semibold ink-1">
+                            File too large to preview inline ({formatBytes(selectedFile.size)})
+                          </p>
+                          <p className="text-[11px] ink-3">
+                            Preview limit is {formatBytes(selectedFile.previewLimitBytes || 2 * 1024 * 1024)} to keep the browser responsive.
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => void handleDownload()}
+                            className="liquid-pill mt-1 inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium cursor-pointer"
+                          >
+                            <Download className="w-3.5 h-3.5" /> Download ({formatBytes(selectedFile.size)})
+                          </button>
+                        </div>
+                      ) : (selectedFile.isSensitive || isSensitiveFilenameClient(selectedFile.name)) &&
+                        !revealedPaths.has(`${activeServerId}:${selectedFile.path}`) ? (
+                        <div className="flex h-full flex-col items-center justify-center gap-2.5 p-6 text-center">
+                          <ShieldAlert className="w-8 h-8 text-amber-400" />
+                          <p className="text-xs font-semibold ink-1">
+                            Sensitive file detected ({selectedFile.name})
+                          </p>
+                          <p className="max-w-sm text-[11px] ink-3">
+                            This file may contain secrets, SSH keys, or credentials. Confirm before rendering its contents on screen.
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setRevealedPaths((prev) => {
+                                const next = new Set(prev);
+                                next.add(`${activeServerId}:${selectedFile.path}`);
+                                return next;
+                              })
+                            }
+                            className="liquid-pill mt-1 inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium cursor-pointer"
+                          >
+                            <Eye className="w-3.5 h-3.5" /> Reveal Contents
+                          </button>
+                        </div>
+                      ) : selectedFile.isImage ? (
+                        <div className="flex h-full items-center justify-center p-4">
+                          {imageObjectUrl ? (
+                            <img
+                              src={imageObjectUrl}
+                              alt={selectedFile.name}
+                              className="max-h-full max-w-full rounded-xl border border-[var(--surface-border)] object-contain shadow-lg"
+                            />
+                          ) : (
+                            <span className="text-xs ink-3">Loading image preview...</span>
+                          )}
+                        </div>
+                      ) : selectedFile.isBinary ? (
+                        <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
+                          <FileIcon className="w-8 h-8 ink-3" />
+                          <p className="text-xs font-medium ink-2">
+                            Binary file ({selectedFile.mimeType}) — inline text preview unavailable
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => void handleDownload()}
+                            className="liquid-pill mt-1 inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium cursor-pointer"
+                          >
+                            <Download className="w-3.5 h-3.5" /> Download ({formatBytes(selectedFile.size)})
+                          </button>
+                        </div>
+                      ) : showLineNumbers ? (
+                        <div className="p-2 sm:p-3 font-mono text-[11.5px] leading-relaxed ink-1">
+                          {previewLines.map((line, idx) => (
+                            <div key={idx} className="flex items-start gap-3 px-1 rounded hover:bg-[var(--surface-chip)]">
+                              <span className="w-8 shrink-0 select-none text-right font-mono text-[10.5px] ink-3 tabular-nums pt-[1px]">
+                                {idx + 1}
+                              </span>
+                              <span
+                                className={`min-w-0 flex-1 ${
+                                  wordWrap ? 'whitespace-pre-wrap break-words' : 'whitespace-pre'
+                                }`}
+                              >
+                                {line || ' '}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <pre
+                          className={`p-3.5 font-mono text-[11.5px] leading-relaxed ink-1 ${
+                            wordWrap ? 'whitespace-pre-wrap break-words' : 'whitespace-pre'
+                          }`}
+                        >
+                          {selectedContentText}
+                        </pre>
+                      )}
+                    </div>
+                  </>
+                ) : null}
+                  </div>
+                </div>
+              );
+
+              if (hasActivePreview && isCompactViewer && typeof document !== 'undefined') {
+                return createPortal(previewNode, document.body);
+              }
+              return previewNode;
+            })()}
           </div>
         </>
       )}

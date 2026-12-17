@@ -369,7 +369,8 @@ export function buildPrivacyRedactor(config: SanitizedHomelabConfig | null): Pri
       if (value && typeof value === 'object') {
         const out: Record<string, unknown> = {};
         for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-          out[k] = redactObject(v);
+          const safeKey = /[./:@]/.test(k) ? redactText(k) : tokenReplacements.get(k) ?? k;
+          out[safeKey] = redactObject(v);
         }
         return out as T;
       }

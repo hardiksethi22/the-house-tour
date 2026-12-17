@@ -227,9 +227,9 @@ export const ServerCard: React.FC<ServerCardProps> = ({
     <>
       <article
         onClick={() => setDetailsOpen(true)}
-        className={`liquid-glass rounded-2xl ${
+        className={`liquid-glass card-interactive rounded-2xl ${
           compact ? 'p-4' : 'p-4 sm:p-5'
-        } flex flex-col justify-between transition-all duration-200 hover:-translate-y-0.5 hover:border-white/20 cursor-pointer`}
+        } flex flex-col justify-between cursor-pointer`}
       >
         <div>
           {/* Clean Header */}
@@ -293,7 +293,7 @@ export const ServerCard: React.FC<ServerCardProps> = ({
                 void copyIp();
               }}
               title="Copy Tailscale IP"
-              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 font-mono text-[11px] ink-3 hover:bg-white/[0.06] hover:ink-1 transition cursor-pointer shrink-0"
+              className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 font-mono text-[11px] ink-3 hover:bg-white/[0.06] hover:ink-1 transition cursor-pointer shrink-0"
             >
               <span>{displayIp}</span>
               {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3 opacity-55" />}
@@ -372,14 +372,14 @@ export const ServerCard: React.FC<ServerCardProps> = ({
         {/* Unified Ghost Footer Actions */}
         <div
           onClick={(e) => e.stopPropagation()}
-          className="mt-3 flex flex-wrap items-center gap-1 pt-2.5 border-t border-white/[0.06]"
+          className="mt-3 flex flex-wrap items-center gap-1 pt-2 border-t border-white/[0.06]"
         >
           {!readOnly && server.sshEnabled && (
             <button
               type="button"
               onClick={() => onOpenTerminal(server)}
               title="Open SSH shell"
-              className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium ink-2 hover:bg-white/[0.06] hover:ink-1 cursor-pointer transition"
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium ink-2 hover:bg-white/[0.06] hover:ink-1 active:bg-white/[0.09] cursor-pointer transition whitespace-nowrap"
             >
               <Terminal className="w-3.5 h-3.5" />
               SSH
@@ -389,7 +389,7 @@ export const ServerCard: React.FC<ServerCardProps> = ({
             type="button"
             onClick={() => onBrowseFiles(server)}
             title="Browse files via SSH / local FS"
-            className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium ink-2 hover:bg-white/[0.06] hover:ink-1 cursor-pointer transition"
+            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium ink-2 hover:bg-white/[0.06] hover:ink-1 active:bg-white/[0.09] cursor-pointer transition whitespace-nowrap"
           >
             <FolderOpen className="w-3.5 h-3.5" />
             Files
@@ -400,7 +400,7 @@ export const ServerCard: React.FC<ServerCardProps> = ({
               title={`Open ${
                 server.externalLinks.consoleLabel || (server.externalLinks.casaosUrl ? 'CasaOS' : 'Console')
               } on ${displayName}`}
-              className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium ink-2 hover:bg-white/[0.06] hover:ink-1 transition"
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium ink-2 hover:bg-white/[0.06] hover:ink-1 active:bg-white/[0.09] transition whitespace-nowrap"
             >
               <AppIcon name={server.externalLinks.consoleIcon || 'layout-grid'} className="w-3.5 h-3.5" />
               {server.externalLinks.consoleLabel || (server.externalLinks.casaosUrl ? 'CasaOS' : 'Console')}
@@ -410,7 +410,7 @@ export const ServerCard: React.FC<ServerCardProps> = ({
             type="button"
             onClick={() => setDetailsOpen(true)}
             title="Inspect full host telemetry, swap & disks"
-            className="ml-auto inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium ink-2 hover:ink-1 hover:bg-white/[0.06] transition cursor-pointer"
+            className="ml-auto inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium ink-2 hover:ink-1 hover:bg-white/[0.06] active:bg-white/[0.09] transition cursor-pointer whitespace-nowrap"
           >
             Inspect <ArrowUpRight className="w-3.5 h-3.5" />
           </button>

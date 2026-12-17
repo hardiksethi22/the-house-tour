@@ -270,84 +270,88 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
   return (
     <div className="@container space-y-5">
       {/* Single Responsive Filter & Control Bar */}
-      <div className="liquid-glass rounded-2xl px-3.5 py-2.5 flex flex-wrap items-center gap-x-3 gap-y-2">
-        {hostOptions.length > 1 && (
-          <div className="flex flex-wrap items-center gap-1">
-            <button
-              type="button"
-              onClick={() => onSelectHostFilter(null)}
-              className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
-                selectedHostFilter === null ? 'liquid-pill ink-1' : 'ink-3 hover:ink-1 hover:bg-white/[0.04]'
-              }`}
-            >
-              All Hosts
-            </button>
-            {hostOptions.map((s) => (
+      <div className="liquid-glass rounded-2xl p-3 sm:px-3.5 sm:py-2.5 flex flex-col lg:flex-row lg:flex-wrap lg:items-center gap-2.5">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 min-w-0">
+          {hostOptions.length > 1 && (
+            <div className="flex flex-nowrap sm:flex-wrap items-center gap-1 overflow-x-auto scrollbar-none pb-0.5 sm:pb-0">
               <button
-                key={s.id}
                 type="button"
-                onClick={() => onSelectHostFilter(selectedHostFilter === s.id ? null : s.id)}
-                className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
-                  selectedHostFilter === s.id ? 'liquid-pill ink-1' : 'ink-3 hover:ink-1 hover:bg-white/[0.04]'
+                onClick={() => onSelectHostFilter(null)}
+                className={`rounded-xl px-2.5 py-1.5 text-[11px] font-medium transition cursor-pointer shrink-0 whitespace-nowrap ${
+                  selectedHostFilter === null ? 'liquid-pill ink-1' : 'ink-3 hover:ink-1 hover:bg-white/[0.04]'
                 }`}
               >
-                {s.name ? privacy.redactHostName(s.id, s.name) : s.id}
+                All Hosts
               </button>
-            ))}
-          </div>
-        )}
-
-        {hostOptions.length > 1 && availableCategories.length > 2 && (
-          <span aria-hidden="true" className="hidden lg:block h-4 w-px bg-white/[0.08]" />
-        )}
-
-        {availableCategories.length > 2 && (
-          <div className="flex flex-wrap items-center gap-1">
-            {availableCategories.map((cat) => (
-              <button
-                key={cat.id}
-                type="button"
-                onClick={() => setCategory(cat.id)}
-                className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition cursor-pointer border ${
-                  category === cat.id
-                    ? 'liquid-pill ink-1'
-                    : 'border-transparent ink-3 hover:ink-1 hover:bg-white/[0.04]'
-                }`}
-              >
-                {cat.label}
-              </button>
-            ))}
-          </div>
-        )}
-
-        <div className="ml-auto flex flex-wrap items-center gap-2 w-full sm:w-auto justify-between sm:justify-end min-w-0">
-          {unmappedContainers.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setShowUnmapped((s) => !s)}
-              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
-                showUnmapped ? 'liquid-pill ink-1' : 'surface-chip ink-2 hover:ink-1'
-              }`}
-              title="Headless / infrastructure containers not shown as Web Apps"
-            >
-              <PackagePlus className="w-3 h-3" />
-              Infra ({unmappedContainers.length})
-            </button>
+              {hostOptions.map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => onSelectHostFilter(selectedHostFilter === s.id ? null : s.id)}
+                  className={`rounded-xl px-2.5 py-1.5 text-[11px] font-medium transition cursor-pointer shrink-0 whitespace-nowrap ${
+                    selectedHostFilter === s.id ? 'liquid-pill ink-1' : 'ink-3 hover:ink-1 hover:bg-white/[0.04]'
+                  }`}
+                >
+                  {s.name ? privacy.redactHostName(s.id, s.name) : s.id}
+                </button>
+              ))}
+            </div>
           )}
-          <span
-            className="font-mono text-[11px] ink-3 shrink-0 tabular-nums"
-            title={`${summaryStats.healthy} full telemetry · ${Math.max(0, summaryStats.reachable - summaryStats.healthy)} reachable awaiting API token · ${summaryStats.down} down`}
-          >
-            {summaryStats.reachable}/{summaryStats.total} reachable
-          </span>
-          <div className="relative min-w-0 flex-1 sm:w-48 sm:flex-initial">
+
+          {hostOptions.length > 1 && availableCategories.length > 2 && (
+            <span aria-hidden="true" className="hidden lg:block h-4 w-px bg-white/[0.08]" />
+          )}
+
+          {availableCategories.length > 2 && (
+            <div className="flex flex-nowrap sm:flex-wrap items-center gap-1 overflow-x-auto scrollbar-none pb-0.5 sm:pb-0">
+              {availableCategories.map((cat) => (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setCategory(cat.id)}
+                  className={`rounded-full px-2.5 py-1.5 text-[11px] font-medium transition cursor-pointer border shrink-0 whitespace-nowrap ${
+                    category === cat.id
+                      ? 'liquid-pill ink-1'
+                      : 'border-transparent ink-3 hover:ink-1 hover:bg-white/[0.04]'
+                  }`}
+                >
+                  {cat.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="lg:ml-auto flex flex-wrap items-center gap-2 w-full lg:w-auto justify-between lg:justify-end min-w-0">
+          <div className="flex items-center gap-2 shrink-0">
+            {unmappedContainers.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowUnmapped((s) => !s)}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition cursor-pointer whitespace-nowrap ${
+                  showUnmapped ? 'liquid-pill ink-1' : 'surface-chip ink-2 hover:ink-1'
+                }`}
+                title="Headless / infrastructure containers not shown as Web Apps"
+              >
+                <PackagePlus className="w-3 h-3" />
+                Infra ({unmappedContainers.length})
+              </button>
+            )}
+            <span
+              className="font-mono text-[11px] ink-3 shrink-0 tabular-nums"
+              title={`${summaryStats.healthy} full telemetry · ${Math.max(0, summaryStats.reachable - summaryStats.healthy)} reachable awaiting API token · ${summaryStats.down} down`}
+            >
+              {summaryStats.reachable}/{summaryStats.total} reachable
+            </span>
+          </div>
+          <div className="relative min-w-0 w-full sm:w-48">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 ink-3" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => onSearchChange(e.target.value)}
               placeholder="Filter apps..."
-              className="surface-chip w-full rounded-xl pl-8 pr-3 py-1 text-xs ink-1 placeholder:opacity-50 focus:outline-none focus:border-white/30"
+              className="surface-chip w-full rounded-xl pl-8 pr-3 py-1.5 text-xs ink-1 placeholder:opacity-50 focus:outline-none focus:border-white/30"
             />
           </div>
         </div>
@@ -514,9 +518,9 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
                           ? `\n${insight.metrics.map((m) => `${m.label}: ${privacy.redactText(m.value)}`).join(' · ')}`
                           : ''
                       }`}
-                      className={`liquid-glass group relative overflow-hidden rounded-2xl ${
+                      className={`liquid-glass card-interactive group relative overflow-hidden rounded-2xl ${
                         compact ? 'p-2.5' : 'px-3.5 py-3'
-                      } flex items-center gap-3 transition-all duration-200 hover:-translate-y-0.5 hover:border-white/20`}
+                      } flex items-center gap-3`}
                     >
                       {/* Subtle accent top sheen on hover */}
                       <span
@@ -582,22 +586,22 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
                       </a>
 
                       {/* Side Card Details & Logs Trigger */}
-                      <div className="flex flex-col items-end justify-center gap-1 shrink-0 opacity-75 sm:opacity-60 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
+                      <div className="flex flex-col items-end justify-center gap-1 shrink-0 opacity-90 sm:opacity-65 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
                         <button
                           type="button"
                           onClick={() => setInspectApp(app)}
                           title={`Inspect ${app.name} health, insights & links`}
-                          className="flex h-7 w-7 items-center justify-center rounded-lg ink-3 hover:bg-white/[0.08] hover:ink-1 transition cursor-pointer"
+                          className="flex h-8 w-8 items-center justify-center rounded-xl ink-2 hover:bg-white/[0.08] hover:ink-1 active:bg-white/[0.12] transition cursor-pointer"
                           aria-label={`Inspect ${app.name}`}
                         >
-                          <ChevronRight className="w-3.5 h-3.5" />
+                          <ChevronRight className="w-4 h-4" />
                         </button>
                         {app.containerName && (
                           <button
                             type="button"
                             onClick={() => onOpenLogs(app.serverId, app.containerName!)}
                             title={`Stream logs for ${app.containerName}`}
-                            className="flex h-7 w-7 items-center justify-center rounded-lg ink-3 hover:bg-white/[0.08] hover:ink-1 transition cursor-pointer"
+                            className="flex h-8 w-8 items-center justify-center rounded-xl ink-2 hover:bg-white/[0.08] hover:ink-1 active:bg-white/[0.12] transition cursor-pointer"
                             aria-label={`Logs for ${app.name}`}
                           >
                             <ScrollText className="w-3.5 h-3.5" />

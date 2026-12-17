@@ -308,14 +308,14 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                           srv.externalLinks.consoleUrl || srv.externalLinks.casaosUrl,
                           (e) => e.stopPropagation(),
                         )}
-                        className="badge-sky inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium hover:brightness-110 transition"
+                        className="badge-sky inline-flex min-h-[32px] items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium whitespace-nowrap hover:brightness-110 transition"
                         title={`Open ${
                           srv.externalLinks.consoleLabel || (srv.externalLinks.casaosUrl ? 'CasaOS' : 'Console')
                         } on ${privacy.redactHostName(srv.id, srv.name)}`}
                       >
-                        <AppIcon name={srv.externalLinks.consoleIcon || 'layout-grid'} className="w-3 h-3" />
+                        <AppIcon name={srv.externalLinks.consoleIcon || 'layout-grid'} className="w-3 h-3 shrink-0" />
                         {srv.externalLinks.consoleLabel || (srv.externalLinks.casaosUrl ? 'CasaOS' : 'Console')}
-                        <ExternalLink className="w-2.5 h-2.5 opacity-75" />
+                        <ExternalLink className="w-2.5 h-2.5 opacity-75 shrink-0" />
                       </a>
                     )}
                     {onDiagnoseHost && (
@@ -325,10 +325,10 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                           e.stopPropagation();
                           onDiagnoseHost(srv.id);
                         }}
-                        className="surface-chip inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium ink-1 cursor-pointer"
+                        className="surface-chip inline-flex min-h-[32px] items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium ink-1 cursor-pointer whitespace-nowrap"
                         title={`Run diagnostics on ${privacy.redactHostName(srv.id, srv.name)}`}
                       >
-                        <Stethoscope className="w-3 h-3 ink-2" /> Doctor
+                        <Stethoscope className="w-3 h-3 ink-2 shrink-0" /> Doctor
                       </button>
                     )}
                     <button
@@ -337,10 +337,10 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                         e.stopPropagation();
                         onBrowseFiles(srv.id);
                       }}
-                      className="surface-chip inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium ink-1 cursor-pointer"
+                      className="surface-chip inline-flex min-h-[32px] items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium ink-1 cursor-pointer whitespace-nowrap"
                       title={`Browse files on ${srv.name}`}
                     >
-                      <FolderOpen className="w-3 h-3 ink-2" /> Files
+                      <FolderOpen className="w-3 h-3 ink-2 shrink-0" /> Files
                     </button>
                     {srv.sshEnabled && !readOnly && (
                       <button
@@ -349,10 +349,10 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                           e.stopPropagation();
                           onOpenTerminal(srv);
                         }}
-                        className="liquid-pill inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium cursor-pointer"
+                        className="liquid-pill inline-flex min-h-[32px] items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium cursor-pointer whitespace-nowrap"
                         title={`SSH into ${privacy.redactHostName(srv.id, srv.name)}`}
                       >
-                        <Terminal className="w-3 h-3 ink-2" /> SSH
+                        <Terminal className="w-3 h-3 ink-2 shrink-0" /> SSH
                       </button>
                     )}
                   </div>
@@ -450,7 +450,7 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                           e.stopPropagation();
                           setInspectServerId(srv.id);
                         }}
-                        className="text-zinc-200 hover:underline cursor-pointer shrink-0 font-sans font-medium"
+                        className="ink-1 hover:underline cursor-pointer shrink-0 font-sans font-medium"
                       >
                         Details
                       </button>
@@ -596,68 +596,71 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
       {/* SUB-TAB 2: CONTAINERS & UPDATES */}
       {activeTab === 'containers' && (
         <section key="containers" className="@container liquid-glass animate-panel-in rounded-3xl p-4 sm:p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="surface-chip flex flex-nowrap sm:flex-wrap items-center gap-1 rounded-2xl p-1 max-w-full overflow-x-auto scrollbar-none">
-              <button
-                type="button"
-                onClick={() => onSelectHostFilter(null)}
-                className={`rounded-xl px-2.5 py-1 text-xs font-medium cursor-pointer shrink-0 whitespace-nowrap ${
-                  selectedHostFilter === null ? 'liquid-pill ink-1' : 'ink-2 hover:ink-1'
-                }`}
-              >
-                All
-              </button>
-              {servers
-                .filter((s) => s.dockerEnabled)
-                .map((s) => (
-                  <button
-                    key={s.id}
-                    type="button"
-                    onClick={() => onSelectHostFilter(selectedHostFilter === s.id ? null : s.id)}
-                    className={`rounded-xl px-2.5 py-1 text-xs font-medium cursor-pointer shrink-0 whitespace-nowrap ${
-                      selectedHostFilter === s.id ? 'liquid-pill ink-1' : 'ink-2 hover:ink-1'
-                    }`}
-                  >
-                    {privacy.redactHostName(s.id, s.name)}
-                  </button>
-                ))}
-              <button
-                type="button"
-                onClick={() => setOnlyUpgrades((u) => !u)}
-                className={`inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-xs font-medium cursor-pointer transition border shrink-0 whitespace-nowrap ${
-                  onlyUpgrades
-                    ? 'pill-warn'
-                    : 'border-transparent text-amber-300 hover:bg-amber-400/10'
-                }`}
-              >
-                <ArrowUpCircle className="w-3 h-3" />
-                Updates ({upgradeableContainers.length})
-              </button>
-              {apps.length > 0 && (
+          <div className="flex flex-col gap-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="surface-chip flex flex-nowrap items-center gap-1 rounded-2xl p-1 max-w-full overflow-x-auto scrollbar-none">
                 <button
                   type="button"
-                  onClick={() => setHideAppLinked((h) => !h)}
-                  title="Hide containers that already have cards in Apps"
-                  className={`inline-flex items-center gap-1 rounded-xl px-2.5 py-1 text-xs font-medium cursor-pointer transition border shrink-0 whitespace-nowrap ${
-                    hideAppLinked
-                      ? 'liquid-pill ink-1 border-white/25'
-                      : 'border-transparent ink-2 hover:ink-1 hover:bg-white/[0.04]'
+                  onClick={() => onSelectHostFilter(null)}
+                  className={`rounded-xl px-2.5 py-1.5 min-h-[30px] text-xs font-medium cursor-pointer shrink-0 whitespace-nowrap ${
+                    selectedHostFilter === null ? 'liquid-pill ink-1' : 'ink-2 hover:ink-1'
                   }`}
                 >
-                  Infra Only
+                  All
                 </button>
-              )}
+                {servers
+                  .filter((s) => s.dockerEnabled)
+                  .map((s) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => onSelectHostFilter(selectedHostFilter === s.id ? null : s.id)}
+                      className={`rounded-xl px-2.5 py-1.5 min-h-[30px] text-xs font-medium cursor-pointer shrink-0 whitespace-nowrap ${
+                        selectedHostFilter === s.id ? 'liquid-pill ink-1' : 'ink-2 hover:ink-1'
+                      }`}
+                    >
+                      {privacy.redactHostName(s.id, s.name)}
+                    </button>
+                  ))}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setOnlyUpgrades((u) => !u)}
+                  className={`inline-flex min-h-[32px] items-center gap-1 rounded-full px-3 py-1 text-xs font-medium cursor-pointer transition border shrink-0 whitespace-nowrap ${
+                    onlyUpgrades ? 'pill-warn' : 'badge-amber hover:brightness-110'
+                  }`}
+                >
+                  <ArrowUpCircle className="w-3.5 h-3.5 shrink-0" />
+                  Updates ({upgradeableContainers.length})
+                </button>
+                {apps.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setHideAppLinked((h) => !h)}
+                    title="Hide containers that already have cards in Apps"
+                    className={`inline-flex min-h-[32px] items-center gap-1 rounded-full px-3 py-1 text-xs font-medium cursor-pointer transition border shrink-0 whitespace-nowrap ${
+                      hideAppLinked
+                        ? 'liquid-pill ink-1 border-[var(--surface-border-strong)]'
+                        : 'surface-chip ink-2 hover:ink-1'
+                    }`}
+                  >
+                    Infra Only
+                  </button>
+                )}
+              </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
-              <div className="relative flex-1 sm:flex-initial sm:w-48">
+            <div className="flex flex-wrap items-center gap-2 w-full">
+              <div className="relative flex-1 min-w-[200px] sm:max-w-xs">
                 <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 ink-3" />
                 <input
                   type="text"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                   placeholder="Filter runtimes..."
-                  className="surface-chip w-full rounded-2xl pl-8 pr-3 py-1.5 text-xs ink-1 placeholder:text-zinc-500 focus:outline-none focus:border-white/30"
+                  className="surface-chip w-full rounded-2xl pl-8 pr-3 py-2 text-xs ink-1 placeholder:text-zinc-500 focus:outline-none focus:border-white/30"
                 />
               </div>
 

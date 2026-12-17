@@ -36,6 +36,10 @@ import {
   parseTailscalePolicyHujson,
   stripHujson,
 } from '../server/collectors/tailmesh/policyParser.js';
+import {
+  mergeTailscaleAclPolicy,
+  stripHujsonComments,
+} from '../scripts/tailscale-acl-sync.mjs';
 import { buildDemoTailmeshSnapshot } from '../server/collectors/tailmesh/demo.js';
 import {
   determinePeerZone,
@@ -200,6 +204,46 @@ describe('Tailmesh HuJSON Policy Parser & Reachability Matrix', () => {
     expect(cloudToHome.ruleTypes).toEqual(expect.arrayContaining(['acl', 'grant']));
     // home-node (idx 2) -> cloud-node (idx 1) is denied
     expect(evalRes.reachabilityMatrix.cells[2][1].access).toBe('denied');
+  });
+
+  it('extracts rich HuJSON policy primitives (groups, hosts, ssh, autoApprovers, nodeAttrs, postures, tests, L7 grant apps)', () => {
+    const policyRaw = `{
+      "groups": { "group:admins": ["ops@example.com"] },
+      "hosts": { "lan": "192.168.1.0/24" },
+      "tagOwners": { "tag:srv": ["group:admins"] },
+      "postures": { "posture:latestMac": ["node:os == 'macos'"] },
+      "grants": [{
+        "src": ["group:admins"],
+        "dst": ["tag:srv"],
+        "ip": ["tcp:443"],
+        "app": { "tailscale.com/cap/drive": [{ "shares": ["ro"] }] }
+      }],
+      "ssh": [{
+        "action": "check",
+        "src": ["group:admins"],
+        "dst": ["tag:srv"],
+        "users": ["autogroup:nonroot", "root"],
+        "checkPeriod": "12h"
+      }],
+      "autoApprovers": {
+        "routes": { "192.168.1.0/24": ["tag:srv"] },
+        "exitNode": ["tag:srv"]
+      },
+      "nodeAttrs": [{ "target": ["tag:srv"], "attr": ["funnel"] }],
+      "tests": [{ "src": "group:admins", "accept": ["tag:srv:443"], "deny": ["lan:22"] }]
+    }`;
+
+    const parsed = parseTailscalePolicyHujson(policyRaw);
+    const evalRes = evaluateTailscalePolicy(parsed, 'local-file', [], []);
+    expect(evalRes.policySummary.groups?.['group:admins']).toEqual(['ops@example.com']);
+    expect(evalRes.policySummary.hosts?.lan).toBe('192.168.1.0/24');
+    expect(evalRes.policySummary.sshCount).toBe(1);
+    expect(evalRes.policySummary.sshRules?.[0].checkPeriod).toBe('12h');
+    expect(evalRes.policySummary.autoApprovers?.exitNode).toEqual(['tag:srv']);
+    expect(evalRes.policySummary.nodeAttrs?.[0].attr).toEqual(['funnel']);
+    expect(evalRes.policySummary.postures?.['posture:latestMac']).toBeTruthy();
+    expect(evalRes.policySummary.policyTests?.[0].deny).toEqual(['lan:22']);
+    expect(evalRes.policySummary.rules[0].grantApps).toBeDefined();
   });
 
   it('parses Tailscale REST API devices and tailscale ping output cleanly', () => {
@@ -1411,5 +1455,46 @@ describe('Zero-Trust ACL Service Health, Tailmesh Routing/Zoning, Audit Posture 
     expect(staticMesh.peers.filter((p) => p.approvedRoutes.length > 0).length).toBe(1);
     expect(staticMesh.peers.find((p) => p.os === 'android')?.zone).toBe('admin');
     expect(Object.values(staticOverview.appHealth).some((h) => h.probeSource === 'docker-fallback')).toBe(true);
+  });
+
+  it('merges tag:cloud -> tag:homeserver SSH/AdGuard ports idempotently across both acls and grants Tailscale schemas', () => {
+    const hujson = [
+      '{',
+      '  // Existing homelab policy',
+      '  "acls": [',
+      '    {"action": "accept", "proto": "tcp", "src": ["tag:cloud"], "dst": ["tag:homeserver:2049,2375"],},',
+      '  ],',
+      '}',
+    ].join('\n');
+    const parsedAcl = JSON.parse(stripHujsonComments(hujson));
+
+    const first = mergeTailscaleAclPolicy(parsedAcl, [
+      { src: 'tag:cloud', dst: 'tag:homeserver', ports: ['22', '8083'], comment: 'SSH + AdGuard' },
+    ]);
+    expect(first.changed).toBe(true);
+    expect(first.added[0].ports).toEqual(['22', '8083']);
+    expect(first.updatedPolicy.acls).toHaveLength(2);
+
+    const second = mergeTailscaleAclPolicy(first.updatedPolicy, [
+      { src: 'tag:cloud', dst: 'tag:homeserver', ports: ['22', '8083'], comment: 'SSH + AdGuard' },
+    ]);
+    expect(second.changed).toBe(false);
+
+    const grantsPolicy = {
+      grants: [
+        { src: ['tag:cloud'], dst: ['tag:homeserver'], ip: ['tcp:2375'] },
+      ],
+    };
+    const mergedGrants = mergeTailscaleAclPolicy(grantsPolicy, [
+      { src: 'tag:cloud', dst: 'tag:homeserver', ports: ['22', '2375', '8083'], comment: 'SSH + AdGuard' },
+    ]);
+    expect(mergedGrants.changed).toBe(true);
+    expect(mergedGrants.added[0].kind).toBe('grant');
+    expect(mergedGrants.added[0].ports).toEqual(['22', '8083']);
+
+    const grantsIdempotent = mergeTailscaleAclPolicy(mergedGrants.updatedPolicy, [
+      { src: 'tag:cloud', dst: 'tag:homeserver', ports: ['22', '2375', '8083'], comment: 'SSH + AdGuard' },
+    ]);
+    expect(grantsIdempotent.changed).toBe(false);
   });
 });

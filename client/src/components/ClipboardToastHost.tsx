@@ -24,10 +24,10 @@ export const ClipboardToastHost: React.FC = () => {
     <div
       role="status"
       aria-live="polite"
-      className="pointer-events-none fixed bottom-20 lg:bottom-6 right-4 sm:right-6 z-[110]"
+      className="pointer-events-none fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] lg:bottom-6 inset-x-4 sm:inset-x-auto sm:right-6 z-[110] flex justify-center sm:justify-end"
     >
       <div
-        className={`glass-chrome flex items-center gap-2 rounded-full border px-3.5 py-2 text-xs font-medium ink-1 shadow-xl ${
+        className={`glass-chrome flex max-w-full items-center gap-2 rounded-full border px-3.5 py-2 text-xs font-medium ink-1 shadow-xl ${
           toast.success ? 'border-emerald-400/40' : 'border-rose-400/40'
         }`}
       >
@@ -36,7 +36,7 @@ export const ClipboardToastHost: React.FC = () => {
         ) : (
           <AlertCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
         )}
-        <span>{toast.message}</span>
+        <span className="truncate">{toast.message}</span>
       </div>
     </div>
   );

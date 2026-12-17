@@ -118,7 +118,38 @@ export interface TailmeshPolicyRuleSummary {
   dst: string[];
   ports: string[];
   ipProto?: string[];
+  grantApps?: Record<string, unknown>;
+  srcPosture?: string[];
   description?: string;
+}
+
+export interface TailmeshSshRuleSummary {
+  index: number;
+  action: 'accept' | 'check';
+  src: string[];
+  dst: string[];
+  users: string[];
+  checkPeriod?: string;
+  recorder?: string[];
+}
+
+export interface TailmeshPolicyTestCase {
+  index: number;
+  src: string;
+  accept?: string[];
+  deny?: string[];
+  srcPosture?: string[];
+}
+
+export interface TailmeshNodeAttrSummary {
+  target: string[];
+  attr: string[];
+  app?: Record<string, unknown>;
+}
+
+export interface TailmeshAutoApproversSummary {
+  routes?: Record<string, string[]>;
+  exitNode?: string[];
 }
 
 export interface TailmeshPolicyWarning {
@@ -136,9 +167,18 @@ export interface TailmeshPolicySummary {
   tagOwnersCount: number;
   aclsCount: number;
   grantsCount: number;
+  sshCount?: number;
+  testsCount?: number;
   tags: string[];
   tagOwners: Record<string, string[]>;
+  groups?: Record<string, string[]>;
+  hosts?: Record<string, string>;
   rules: TailmeshPolicyRuleSummary[];
+  sshRules?: TailmeshSshRuleSummary[];
+  autoApprovers?: TailmeshAutoApproversSummary;
+  nodeAttrs?: TailmeshNodeAttrSummary[];
+  postures?: Record<string, string[]>;
+  policyTests?: TailmeshPolicyTestCase[];
   warnings: TailmeshPolicyWarning[];
   error?: string;
 }

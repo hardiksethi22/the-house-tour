@@ -890,6 +890,17 @@ export function buildStaticDemoTailmeshSnapshot(cfg: SanitizedHomelabConfig): Ta
     { index: 0, ruleType: 'acl', action: 'accept', src: ['autogroup:member'], dst: ['*:*'], ports: ['*'] },
     { index: 1, ruleType: 'acl', action: 'accept', src: ['tag:cloud'], dst: ['tag:homeserver:443,8080,9090,3100'], ports: ['443', '8080', '9090', '3100'] },
     { index: 2, ruleType: 'acl', action: 'accept', src: ['tag:edge'], dst: ['tag:cloud:443,8384'], ports: ['443', '8384'] },
+    {
+      index: 3,
+      ruleType: 'grant',
+      action: 'accept',
+      src: ['tag:cloud'],
+      dst: ['tag:homeserver'],
+      ports: ['443', '8080', '9090', '3100'],
+      grantApps: {
+        'tailscale.com/cap/drive': [{ shares: ['media-ro'], access: 'ro' }],
+      },
+    },
   ];
 
   const peerIds = peers.map((p) => p.id);
@@ -908,7 +919,7 @@ export function buildStaticDemoTailmeshSnapshot(cfg: SanitizedHomelabConfig): Ta
           access: 'scoped',
           ports: ['443', '8080', '9090', '3100'],
           ruleTypes: ['acl', 'grant'],
-          matchingRules: [rules[1]],
+          matchingRules: [rules[1], rules[3]],
           isolationChecks,
         };
       }
@@ -954,18 +965,72 @@ export function buildStaticDemoTailmeshSnapshot(cfg: SanitizedHomelabConfig): Ta
     policySummary: {
       loaded: true,
       source: 'demo',
-      groupsCount: 0,
-      hostsCount: 0,
+      groupsCount: 2,
+      hostsCount: 2,
       tagOwnersCount: 3,
       aclsCount: 3,
       grantsCount: 1,
+      sshCount: 2,
+      testsCount: 2,
       tags: ['tag:cloud', 'tag:homeserver', 'tag:edge'],
       tagOwners: {
-        'tag:cloud': ['autogroup:admin'],
+        'tag:cloud': ['autogroup:admin', 'group:admins'],
         'tag:homeserver': ['autogroup:admin'],
-        'tag:edge': ['autogroup:admin'],
+        'tag:edge': ['group:admins'],
+      },
+      groups: {
+        'group:admins': ['ops@example.com'],
+        'group:operators': ['ops@example.com', 'oncall@example.com'],
+      },
+      hosts: {
+        'home-lan': '192.168.1.0/24',
+        'nas-vault': '100.64.0.20',
       },
       rules,
+      sshRules: [
+        {
+          index: 0,
+          action: 'check',
+          src: ['group:admins'],
+          dst: ['tag:homeserver', 'tag:cloud'],
+          users: ['autogroup:nonroot', 'root'],
+          checkPeriod: '12h',
+        },
+        {
+          index: 1,
+          action: 'accept',
+          src: ['autogroup:member'],
+          dst: ['tag:edge'],
+          users: ['autogroup:nonroot'],
+        },
+      ],
+      autoApprovers: {
+        routes: {
+          '192.168.1.0/24': ['tag:homeserver'],
+        },
+        exitNode: ['tag:cloud', 'tag:homeserver'],
+      },
+      nodeAttrs: [
+        { target: ['tag:cloud'], attr: ['funnel'] },
+        { target: ['autogroup:member'], attr: ['taildrop'] },
+      ],
+      postures: {
+        'posture:latestMac': ["node:os == 'macos'", "node:tsReleaseTrack == 'stable'"],
+      },
+      policyTests: [
+        {
+          index: 0,
+          src: 'tag:cloud',
+          accept: ['tag:homeserver:443', 'tag:homeserver:9090'],
+          deny: ['tag:homeserver:22', 'home-lan:22'],
+        },
+        {
+          index: 1,
+          src: 'tag:edge',
+          accept: ['tag:cloud:443', 'tag:cloud:8384'],
+          deny: ['tag:homeserver:443', 'tag:homeserver:22'],
+        },
+      ],
       warnings: [],
     },
     reachabilityMatrix: { peerIds, cells },

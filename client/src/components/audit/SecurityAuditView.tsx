@@ -644,7 +644,7 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
       <section className="liquid-glass rounded-3xl p-4 sm:p-5 space-y-3.5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
           {/* Severity Tabs */}
-          <div className="surface-chip inline-flex flex-wrap items-center gap-1 rounded-2xl p-1">
+          <div className="surface-chip flex flex-nowrap sm:inline-flex sm:flex-wrap items-center gap-1 rounded-2xl p-1 max-w-full overflow-x-auto scrollbar-none">
             {(
               [
                 { id: 'all', label: `All (${counts.total})` },
@@ -658,19 +658,19 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
                 key={t.id}
                 type="button"
                 onClick={() => setSeverityTab(t.id)}
-                className={`rounded-xl px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
+                className={`rounded-xl px-2.5 py-1.5 min-h-[30px] text-xs font-medium transition cursor-pointer shrink-0 whitespace-nowrap ${
                   severityTab === t.id ? 'liquid-pill ink-1' : 'ink-2 hover:ink-1'
                 }`}
               >
                 {t.label}
               </button>
             ))}
-            <span className="mx-0.5 h-4 w-px bg-white/15" aria-hidden="true" />
+            <span className="mx-0.5 h-4 w-px bg-[var(--surface-border-strong)] shrink-0" aria-hidden="true" />
             <button
               type="button"
               onClick={() => setSeverityTab('accepted')}
               title="Accepted risks are tracked separately from active CRIT/WARN/PASS/INFO counts"
-              className={`rounded-xl px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
+              className={`rounded-xl px-2.5 py-1.5 min-h-[30px] text-xs font-medium transition cursor-pointer shrink-0 whitespace-nowrap ${
                 severityTab === 'accepted' ? 'liquid-pill ink-1' : 'ink-2 hover:ink-1'
               }`}
             >
@@ -679,12 +679,12 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
           </div>
 
           {/* Node, Category, Search */}
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
             {layerFilter && (
               <button
                 type="button"
                 onClick={() => setLayerFilter(null)}
-                className="badge-sky inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] cursor-pointer"
+                className="col-span-2 badge-sky inline-flex items-center justify-center sm:justify-start gap-1 rounded-full border px-2.5 py-1 text-[11px] cursor-pointer"
               >
                 Layer: {layerFilter} ×
               </button>
@@ -694,7 +694,7 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
               value={nodeFilter}
               onChange={(e) => setNodeFilter(e.target.value)}
               aria-label="Filter by node"
-              className="surface-chip rounded-xl px-2.5 py-1.5 text-xs ink-1 focus:outline-none"
+              className="surface-chip w-full sm:w-auto min-h-[34px] rounded-xl px-2.5 py-1.5 text-xs ink-1 focus:outline-none"
             >
               <option value="all">All nodes</option>
               {(auditResult?.nodeSummaries || []).map((ns) => (
@@ -708,7 +708,7 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
               value={categoryFilter}
               onChange={(e) => setCategoryFilter(e.target.value)}
               aria-label="Filter by category"
-              className="surface-chip rounded-xl px-2.5 py-1.5 text-xs ink-1 focus:outline-none"
+              className="surface-chip w-full sm:w-auto min-h-[34px] rounded-xl px-2.5 py-1.5 text-xs ink-1 focus:outline-none"
             >
               <option value="all">All categories</option>
               {Object.entries(CATEGORY_SHORT).map(([k, lbl]) => (
@@ -718,14 +718,14 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
               ))}
             </select>
 
-            <div className="surface-chip flex items-center gap-1.5 rounded-xl px-2.5 py-1.5">
-              <Search className="w-3.5 h-3.5 ink-3" />
+            <div className="col-span-2 surface-chip flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 min-h-[34px]">
+              <Search className="w-3.5 h-3.5 ink-3 shrink-0" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search findings..."
-                className="w-36 sm:w-44 bg-transparent text-xs ink-1 placeholder:text-zinc-500 focus:outline-none"
+                className="w-full sm:w-44 bg-transparent text-xs ink-1 placeholder:text-zinc-500 focus:outline-none"
               />
             </div>
           </div>

@@ -362,23 +362,23 @@ export const OverviewClusterStrip: React.FC<OverviewClusterStripProps> = ({
     <>
       <section
         aria-label="Cluster summary metrics"
-        className="liquid-glass rounded-2xl grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-white/[0.07] overflow-hidden"
+        className="liquid-glass rounded-2xl grid grid-cols-2 lg:grid-cols-4 overflow-hidden"
       >
         {/* 1. Compute */}
-        <div className="px-4 py-3.5 sm:px-5 sm:py-4 flex flex-col justify-between gap-2">
-          <div className="flex items-center justify-between text-xs ink-3">
-            <span className="inline-flex items-center gap-1.5 font-medium">
-              <Cpu className="w-3.5 h-3.5 text-[#8ab4e8]" />
+        <div className="px-3.5 py-3 sm:px-5 sm:py-4 flex flex-col justify-between gap-2 border-r border-b lg:border-b-0 border-white/[0.07] min-w-0">
+          <div className="flex items-center justify-between gap-1 text-xs ink-3">
+            <span className="inline-flex items-center gap-1.5 font-medium truncate">
+              <Cpu className="w-3.5 h-3.5 text-[#8ab4e8] shrink-0" />
               Compute
             </span>
-            <span className="font-mono">{stats.totalCores} cores</span>
+            <span className="font-mono shrink-0">{stats.totalCores}c</span>
           </div>
-          <div className="flex items-baseline justify-between gap-2">
-            <span className="text-2xl font-semibold tracking-tight ink-1 tabular-nums">
+          <div className="flex items-baseline justify-between gap-1.5 min-w-0">
+            <span className="text-xl sm:text-2xl font-semibold tracking-tight ink-1 tabular-nums whitespace-nowrap">
               {stats.avgCpu}%
             </span>
-            <span className="text-xs ink-3 tabular-nums">
-              {stats.onlineNodes}/{servers.length} nodes up
+            <span className="text-[11px] sm:text-xs ink-3 tabular-nums truncate">
+              {stats.onlineNodes}/{servers.length} up
             </span>
           </div>
           <div className="h-[3px] w-full overflow-hidden rounded-full bg-white/[0.07]">
@@ -392,21 +392,21 @@ export const OverviewClusterStrip: React.FC<OverviewClusterStripProps> = ({
         {/* 2. Memory */}
         <div
           title={`${stats.runningContainers}/${stats.totalContainers} containers running across cluster`}
-          className="px-4 py-3.5 sm:px-5 sm:py-4 flex flex-col justify-between gap-2"
+          className="px-3.5 py-3 sm:px-5 sm:py-4 flex flex-col justify-between gap-2 border-b lg:border-b-0 lg:border-r border-white/[0.07] min-w-0"
         >
-          <div className="flex items-center justify-between text-xs ink-3">
-            <span className="inline-flex items-center gap-1.5 font-medium">
-              <MemoryStick className="w-3.5 h-3.5 text-[#7ac4a5]" />
+          <div className="flex items-center justify-between gap-1 text-xs ink-3">
+            <span className="inline-flex items-center gap-1.5 font-medium truncate">
+              <MemoryStick className="w-3.5 h-3.5 text-[#7ac4a5] shrink-0" />
               Memory
             </span>
-            <span className="font-mono tabular-nums">{stats.memPct}%</span>
+            <span className="font-mono tabular-nums shrink-0">{stats.memPct}%</span>
           </div>
-          <div className="flex items-baseline justify-between gap-2">
-            <span className="text-2xl font-semibold tracking-tight ink-1 tabular-nums">
+          <div className="flex items-baseline justify-between gap-1.5 min-w-0">
+            <span className="text-xl sm:text-2xl font-semibold tracking-tight ink-1 tabular-nums whitespace-nowrap">
               {stats.memUsed}
-              <span className="ml-1 text-xs font-normal ink-3">/{stats.memTotal} GiB</span>
+              <span className="ml-0.5 text-[11px] sm:text-xs font-normal ink-3">/{stats.memTotal}G</span>
             </span>
-            <span className="text-xs ink-3 tabular-nums">
+            <span className="text-[11px] sm:text-xs ink-3 tabular-nums shrink-0">
               {stats.runningContainers}/{stats.totalContainers} ct
             </span>
           </div>
@@ -422,21 +422,25 @@ export const OverviewClusterStrip: React.FC<OverviewClusterStripProps> = ({
         <button
           type="button"
           onClick={() => onNavigateServers()}
-          className="px-4 py-3.5 sm:px-5 sm:py-4 flex flex-col justify-between gap-2 text-left hover:bg-white/[0.03] transition cursor-pointer"
+          className="px-3.5 py-3 sm:px-5 sm:py-4 flex flex-col justify-between gap-2 text-left border-r border-white/[0.07] hover:bg-white/[0.03] active:bg-white/[0.05] transition cursor-pointer min-w-0"
         >
-          <div className="flex items-center justify-between w-full text-xs ink-3">
-            <span className="inline-flex items-center gap-1.5 font-medium">
-              <HardDrive className="w-3.5 h-3.5 text-[#dda171]" />
+          <div className="flex items-center justify-between w-full gap-1 text-xs ink-3">
+            <span className="inline-flex items-center gap-1.5 font-medium truncate">
+              <HardDrive className="w-3.5 h-3.5 text-[#dda171] shrink-0" />
               Storage
             </span>
-            <span className="font-mono tabular-nums">{stats.diskPct}%</span>
+            <span className="font-mono tabular-nums shrink-0">{stats.diskPct}%</span>
           </div>
-          <div className="flex items-baseline justify-between gap-2 w-full">
-            <span className="text-2xl font-semibold tracking-tight ink-1 tabular-nums">
+          <div className="flex items-baseline justify-between gap-1.5 w-full min-w-0">
+            <span className="text-xl sm:text-2xl font-semibold tracking-tight ink-1 tabular-nums whitespace-nowrap">
               {stats.diskUsed}
-              <span className="ml-1 text-xs font-normal ink-3">/{stats.diskTotal} GB</span>
+              <span className="ml-0.5 text-[11px] sm:text-xs font-normal ink-3">
+                /{stats.diskTotal}
+                <span className="hidden sm:inline"> GB</span>
+                <span className="sm:hidden">G</span>
+              </span>
             </span>
-            <span className="text-xs ink-3 inline-flex items-center gap-0.5">
+            <span className="text-[11px] sm:text-xs ink-3 inline-flex items-center gap-0.5 shrink-0">
               Disks <ArrowRight className="w-3 h-3" />
             </span>
           </div>
@@ -453,24 +457,24 @@ export const OverviewClusterStrip: React.FC<OverviewClusterStripProps> = ({
           type="button"
           onClick={() => setServicesDrawerOpen(true)}
           title={`Inspect ${stats.reachableCount}/${stats.totalApps} reachable services`}
-          className="px-4 py-3.5 sm:px-5 sm:py-4 flex flex-col justify-between gap-2 text-left hover:bg-white/[0.03] transition cursor-pointer"
+          className="px-3.5 py-3 sm:px-5 sm:py-4 flex flex-col justify-between gap-2 text-left hover:bg-white/[0.03] active:bg-white/[0.05] transition cursor-pointer min-w-0"
         >
-          <div className="flex items-center justify-between w-full text-xs ink-3">
-            <span className="inline-flex items-center gap-1.5 font-medium">
-              <Activity className="w-3.5 h-3.5 text-[#a1a6e3]" />
+          <div className="flex items-center justify-between w-full gap-1 text-xs ink-3">
+            <span className="inline-flex items-center gap-1.5 font-medium truncate">
+              <Activity className="w-3.5 h-3.5 text-[#a1a6e3] shrink-0" />
               Services
             </span>
-            <span className="font-mono tabular-nums">
+            <span className="font-mono tabular-nums shrink-0">
               {stats.avgLatency !== null ? `${stats.avgLatency}ms` : '—'}
             </span>
           </div>
-          <div className="flex items-baseline justify-between gap-2 w-full">
-            <span className="text-2xl font-semibold tracking-tight ink-1 tabular-nums">
+          <div className="flex items-baseline justify-between gap-1.5 w-full min-w-0">
+            <span className="text-xl sm:text-2xl font-semibold tracking-tight ink-1 tabular-nums whitespace-nowrap">
               {stats.checkedCount > 0 ? stats.reachableCount : '—'}
-              <span className="text-xs font-normal ink-3">/{stats.totalApps}</span>
+              <span className="text-[11px] sm:text-xs font-normal ink-3">/{stats.totalApps}</span>
             </span>
             <span
-              className={`text-xs inline-flex items-center gap-1 truncate ${
+              className={`text-[11px] sm:text-xs inline-flex items-center gap-0.5 truncate ${
                 stats.downCount > 0
                   ? 'text-rose-300'
                   : stats.degradedCount > 0
@@ -478,11 +482,13 @@ export const OverviewClusterStrip: React.FC<OverviewClusterStripProps> = ({
                     : 'ink-3'
               }`}
             >
-              {stats.downCount > 0
-                ? `${stats.downCount} down`
-                : stats.degradedCount > 0
-                  ? `${stats.degradedCount} degraded`
-                  : 'All healthy'}
+              <span className="truncate">
+                {stats.downCount > 0
+                  ? `${stats.downCount} down`
+                  : stats.degradedCount > 0
+                    ? `${stats.degradedCount} degraded`
+                    : 'All healthy'}
+              </span>
               <ArrowRight className="w-3 h-3 shrink-0" />
             </span>
           </div>
@@ -503,12 +509,12 @@ export const OverviewClusterStrip: React.FC<OverviewClusterStripProps> = ({
         {/* Unified Cluster Attention Triage + Tailmesh Link Strip */}
         <div
           aria-label="Cluster attention"
-          className="col-span-2 lg:col-span-4 border-t border-white/[0.07] px-4 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs"
+          className="col-span-2 lg:col-span-4 border-t border-white/[0.07] px-3.5 sm:px-5 py-2.5 flex flex-col lg:flex-row lg:items-center justify-between gap-2 text-xs"
         >
-          <div className="flex flex-wrap items-center gap-2 min-w-0">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0">
             {attentionItems.length > 0 ? (
               <>
-                <span className="text-[11px] font-medium uppercase tracking-wider ink-3 mr-0.5">
+                <span className="text-[11px] font-medium uppercase tracking-wider ink-3 mr-0.5 w-full sm:w-auto">
                   Cluster Attention
                 </span>
                 {attentionItems.map((item) => (
@@ -516,7 +522,7 @@ export const OverviewClusterStrip: React.FC<OverviewClusterStripProps> = ({
                     key={item.id}
                     type="button"
                     onClick={() => handleAttentionClick(item)}
-                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition hover:brightness-110 cursor-pointer ${
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition hover:brightness-110 active:scale-[0.98] cursor-pointer ${
                       item.tone === 'critical' ? 'pill-err' : 'pill-warn'
                     }`}
                   >
@@ -543,7 +549,7 @@ export const OverviewClusterStrip: React.FC<OverviewClusterStripProps> = ({
               type="button"
               onClick={onOpenTailmesh}
               title={`Tailnet peers online (${stats.meshOnline} of ${stats.meshTotal}, including self)`}
-              className="inline-flex items-center gap-1.5 font-mono text-xs ink-2 hover:ink-1 cursor-pointer transition shrink-0"
+              className="inline-flex items-center gap-1.5 self-start lg:self-auto font-mono text-xs ink-2 hover:ink-1 cursor-pointer transition shrink-0 py-0.5"
             >
               <Network className="w-3.5 h-3.5 text-emerald-400" />
               <span>

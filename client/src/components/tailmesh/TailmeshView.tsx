@@ -3,6 +3,7 @@ import {
   Activity,
   AlertTriangle,
   ExternalLink,
+  FileCode2,
   Grid,
   KeyRound,
   Network,
@@ -34,8 +35,9 @@ import {
 import { TailmeshGraph } from './TailmeshGraph';
 import { TailmeshMatrix } from './TailmeshMatrix';
 import { TailmeshPeersTable } from './TailmeshPeersTable';
+import { TailmeshPolicyDiagrams } from './TailmeshPolicyDiagrams';
 
-export type TailmeshViewMode = 'graph' | 'matrix' | 'table';
+export type TailmeshViewMode = 'graph' | 'policies' | 'matrix' | 'table';
 type PeerFilter = 'all' | 'servers' | 'direct' | 'derp';
 
 export interface TailmeshSelection {
@@ -547,15 +549,18 @@ export const TailmeshView: React.FC<TailmeshViewProps> = ({
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 w-full lg:w-auto">
             {/* View Mode Segmented Control */}
             <div
               role="group"
               aria-label="Tailmesh view mode"
-              className="surface-chip inline-flex items-center gap-0.5 rounded-2xl p-1"
+              className="surface-chip flex flex-1 sm:flex-initial items-center gap-0.5 rounded-2xl p-1"
             >
               {[
                 { id: 'graph' as const, label: 'Graph', fullTitle: 'Mesh Graph', icon: Network },
+                ...(hasPolicyLoaded || (snapshot?.isolationChecks.length ?? 0) > 0
+                  ? [{ id: 'policies' as const, label: 'Policies', fullTitle: 'Policy & ACL Diagrams', icon: FileCode2 }]
+                  : []),
                 ...(hasPolicyLoaded
                   ? [{ id: 'matrix' as const, label: 'Matrix', fullTitle: 'Reachability Matrix', icon: Grid }]
                   : []),
@@ -570,11 +575,11 @@ export const TailmeshView: React.FC<TailmeshViewProps> = ({
                     aria-pressed={active}
                     title={tab.fullTitle}
                     onClick={() => onChangeViewMode(tab.id)}
-                    className={`inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1 text-xs font-medium transition cursor-pointer ${
+                    className={`inline-flex flex-1 sm:flex-initial justify-center items-center gap-1 sm:gap-1.5 rounded-xl px-2 sm:px-2.5 py-1.5 min-h-[32px] text-[11px] sm:text-xs font-medium transition cursor-pointer whitespace-nowrap ${
                       active ? 'liquid-pill ink-1' : 'ink-2 hover:ink-1'
                     }`}
                   >
-                    <Icon className="w-3.5 h-3.5" />
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
                     <span>{tab.label}</span>
                   </button>
                 );
@@ -586,7 +591,7 @@ export const TailmeshView: React.FC<TailmeshViewProps> = ({
               onClick={() => void pingAllPeers()}
               disabled={pingingAll || !snapshot}
               title="Ping all online peers"
-              className="liquid-pill inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium cursor-pointer disabled:opacity-50"
+              className="liquid-pill inline-flex min-h-[34px] items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium cursor-pointer disabled:opacity-50"
             >
               {pingingAll ? (
                 <RefreshCw className="w-3.5 h-3.5 animate-spin" />
@@ -688,7 +693,7 @@ export const TailmeshView: React.FC<TailmeshViewProps> = ({
             <div
               role="group"
               aria-label="Filter Tailmesh peers"
-              className="surface-chip inline-flex items-center gap-0.5 rounded-full p-0.5"
+              className="surface-chip inline-flex max-w-full items-center gap-0.5 rounded-full p-0.5 overflow-x-auto scrollbar-none"
             >
               {(
                 [
@@ -703,7 +708,7 @@ export const TailmeshView: React.FC<TailmeshViewProps> = ({
                   type="button"
                   aria-pressed={peerFilter === f.id}
                   onClick={() => setPeerFilter(f.id)}
-                  className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium transition cursor-pointer ${
+                  className={`rounded-full px-2.5 py-1 min-h-[28px] text-[11px] font-medium transition cursor-pointer whitespace-nowrap ${
                     peerFilter === f.id ? 'liquid-pill ink-1' : 'ink-2 hover:ink-1'
                   }`}
                 >
@@ -723,7 +728,7 @@ export const TailmeshView: React.FC<TailmeshViewProps> = ({
                   aria-pressed={showSubnetZones}
                   title="Toggle LAN Subnet Zones"
                   onClick={() => setShowSubnetZones((v) => !v)}
-                  className={`rounded-full border px-2.5 py-0.5 font-medium cursor-pointer transition ${
+                  className={`rounded-full border px-2.5 py-1 min-h-[28px] font-medium cursor-pointer transition ${
                     showSubnetZones ? 'badge-peach' : 'surface-chip ink-3 hover:ink-1'
                   }`}
                 >
@@ -734,7 +739,7 @@ export const TailmeshView: React.FC<TailmeshViewProps> = ({
                   aria-pressed={showAclPorts}
                   title="Toggle ACL Port Labels"
                   onClick={() => setShowAclPorts((v) => !v)}
-                  className={`rounded-full border px-2.5 py-0.5 font-medium cursor-pointer transition ${
+                  className={`rounded-full border px-2.5 py-1 min-h-[28px] font-medium cursor-pointer transition ${
                     showAclPorts ? 'badge-sky' : 'surface-chip ink-3 hover:ink-1'
                   }`}
                 >
@@ -745,7 +750,7 @@ export const TailmeshView: React.FC<TailmeshViewProps> = ({
                   aria-pressed={showBlockedBoundaries}
                   title="Toggle Blocked Zero-Trust Boundaries"
                   onClick={() => setShowBlockedBoundaries((v) => !v)}
-                  className={`rounded-full border px-2.5 py-0.5 font-medium cursor-pointer transition ${
+                  className={`rounded-full border px-2.5 py-1 min-h-[28px] font-medium cursor-pointer transition ${
                     showBlockedBoundaries ? 'pill-err' : 'surface-chip ink-3 hover:ink-1'
                   }`}
                 >
@@ -813,6 +818,8 @@ export const TailmeshView: React.FC<TailmeshViewProps> = ({
           onSelectPeer={(peer) => setSelection({ kind: 'peer', peer })}
           onSelectEdge={(edge) => setSelection({ kind: 'edge', edge })}
         />
+      ) : viewMode === 'policies' ? (
+        <TailmeshPolicyDiagrams snapshot={snapshot} />
       ) : viewMode === 'matrix' && hasPolicyLoaded ? (
         <TailmeshMatrix
           snapshot={snapshot}

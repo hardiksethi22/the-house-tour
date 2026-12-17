@@ -44,11 +44,11 @@ export const TailmeshMatrix: React.FC<TailmeshMatrixProps> = ({
         </div>
       </div>
 
-      <div className="overflow-x-auto">
+      <div className="overflow-x-auto scroll-pane">
         <table className="w-full border-collapse text-left text-xs">
           <thead>
-            <tr className="border-b border-white/[0.08] bg-white/[0.02]">
-              <th className="px-3.5 py-2.5 text-[10.5px] font-semibold uppercase tracking-wider ink-3">
+            <tr className="border-b border-[var(--surface-border)] bg-[var(--surface-panel-header)]">
+              <th className="sticky left-0 z-20 bg-[var(--surface-chrome)] backdrop-blur-md px-3.5 py-2.5 text-[10.5px] font-semibold uppercase tracking-wider ink-3 border-r border-[var(--surface-border)]">
                 Source \ Dest
               </th>
               {peerIds.map((dstId) => {
@@ -69,13 +69,13 @@ export const TailmeshMatrix: React.FC<TailmeshMatrixProps> = ({
               })}
             </tr>
           </thead>
-          <tbody className="divide-y divide-white/[0.06]">
+          <tbody className="divide-y divide-[var(--surface-border)]">
             {peerIds.map((srcId, rIdx) => {
               const srcPeer = peerById.get(srcId);
               if (!srcPeer) return null;
               return (
                 <tr key={`row-${srcId}`} className="hover:bg-white/[0.015]">
-                  <th className="px-3.5 py-2.5 font-semibold ink-1 whitespace-nowrap border-r border-white/[0.06] bg-white/[0.015]">
+                  <th className="sticky left-0 z-10 bg-[var(--surface-chrome)] backdrop-blur-md px-3.5 py-2.5 font-semibold ink-1 whitespace-nowrap border-r border-[var(--surface-border)]">
                     <div>{privacy.redactHostName(srcPeer.nodeId || srcPeer.id, srcPeer.hostName)}</div>
                     <div className="font-mono text-[10px] font-normal ink-3">
                       {srcPeer.tags.length > 0 ? srcPeer.tags.join(', ') : privacy.redactIp(srcPeer.tailscaleIp)}
