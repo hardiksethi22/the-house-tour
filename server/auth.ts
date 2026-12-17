@@ -30,6 +30,64 @@ export function getBindHost(): string {
   return host || '127.0.0.1';
 }
 
+export function isAllowInsecureNoAuth(): boolean {
+  return process.env.ALLOW_INSECURE_NO_AUTH === 'true' || process.env.ALLOW_INSECURE_NO_AUTH === '1';
+}
+
+export function isLoopbackHost(host: string): boolean {
+  const clean = normalizeIp(host);
+  if (!clean) return false;
+  if (clean === 'localhost' || clean === '::1') return true;
+  if (net.isIPv4(clean) && clean.startsWith('127.')) return true;
+  return false;
+}
+
+export function canSwitchLiveMode(): { allowed: boolean; reason?: string } {
+  if (isReadOnlyMode()) {
+    return { allowed: false, reason: 'Mode switching is disabled in READ_ONLY mode' };
+  }
+  if (getAuthMode() === 'none' && !isLoopbackHost(getBindHost()) && !isAllowInsecureNoAuth()) {
+    return {
+      allowed: false,
+      reason: 'Switching from demo mode to live mode requires authentication or loopback binding',
+    };
+  }
+  return { allowed: true };
+}
+
+export function validateStartupSecurity(options: {
+  bindHost: string;
+  demoMode: boolean;
+}): { warning?: string } {
+  if (getAuthMode() !== 'none' || isLoopbackHost(options.bindHost)) {
+    return {};
+  }
+
+  if (options.demoMode && !isAllowInsecureNoAuth()) {
+    return {
+      warning: `[homelab-dashboard] WARNING: Starting in DEMO_MODE on non-loopback host (${options.bindHost}) without authentication; switching to live mode is blocked.`,
+    };
+  }
+
+  if (isAllowInsecureNoAuth()) {
+    return {
+      warning: `[homelab-dashboard] LOUD SECURITY WARNING: Starting WITHOUT authentication on non-loopback host (${options.bindHost}) because ALLOW_INSECURE_NO_AUTH=true. Note READ_ONLY does not hide files/logs; configure ADMIN_PASSWORD_HASH or TRUST_PROXY_AUTH=true as soon as possible.`,
+    };
+  }
+
+  throw new Error(
+    [
+      `[homelab-dashboard] Refusing to start: authentication is disabled (no ADMIN_PASSWORD_HASH and TRUST_PROXY_AUTH=false) while HOST=${options.bindHost} is non-loopback.`,
+      `Note: READ_ONLY=true is NOT a substitute for authentication because logs, telemetry, and files remain readable.`,
+      `Fix one of:`,
+      `  1) Leave HOST=127.0.0.1 and proxy via Caddy or Tailscale Serve, OR`,
+      `  2) Set ADMIN_PASSWORD_HASH (via npm run hash-password) or TRUST_PROXY_AUTH=true with TRUSTED_PROXY_IPS, OR`,
+      `  3) Set DEMO_MODE=true (live switching blocked), OR`,
+      `  4) Explicitly opt in with ALLOW_INSECURE_NO_AUTH=true (unsafe).`,
+    ].join('\n'),
+  );
+}
+
 export function normalizeIp(rawIp?: string): string {
   if (!rawIp) return '';
   let clean = rawIp.trim().toLowerCase();

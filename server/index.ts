@@ -4,6 +4,7 @@ import path from 'node:path';
 import express, { type Express } from 'express';
 import type { HomelabConfig } from '../shared/types.js';
 import {
+  canSwitchLiveMode,
   createSessionToken,
   evaluateRequestAuth,
   getAdminPasswordHash,
@@ -11,6 +12,7 @@ import {
   getBindHost,
   isReadOnlyMode,
   SESSION_COOKIE_NAME,
+  validateStartupSecurity,
   verifyPasswordHash,
 } from './auth.js';
 import { clearBeszelMetricsCache } from './beszelMetrics.js';
@@ -126,10 +128,21 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
   });
 
   app.post('/api/mode', (req, res) => {
+    if (isReadOnlyMode()) {
+      res.status(403).json({ error: 'Mode switching is disabled in READ_ONLY mode' });
+      return;
+    }
     const { demoMode } = req.body as { demoMode?: boolean };
     if (typeof demoMode !== 'boolean') {
       res.status(400).json({ error: 'demoMode boolean required' });
       return;
+    }
+    if (!demoMode) {
+      const check = canSwitchLiveMode();
+      if (!check.allowed) {
+        res.status(403).json({ error: check.reason || 'Switching to live mode is not permitted' });
+        return;
+      }
     }
     telemetry.setDemoMode(demoMode);
     res.json({ demoMode: telemetry.isDemoMode() });
@@ -515,9 +528,21 @@ const isMain =
 if (isMain) {
   loadDotEnvIfPresent();
   const loaded = loadHomelabConfig();
-  const { app, telemetry, config } = createAppRuntime(loaded);
   const port = Number(process.env.PORT) || 3000;
   const host = getBindHost();
+  const initialDemoMode = loaded.config.demoMode || process.env.DEMO_MODE === 'true' || process.env.HOMELAB_DEMO === 'true';
+
+  try {
+    const check = validateStartupSecurity({ bindHost: host, demoMode: initialDemoMode });
+    if (check.warning) {
+      console.warn(check.warning);
+    }
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exit(1);
+  }
+
+  const { app, telemetry, config } = createAppRuntime(loaded);
   const server = http.createServer(app);
 
   attachWebSockets(server, config, telemetry);
