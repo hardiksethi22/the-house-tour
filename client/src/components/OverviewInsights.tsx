@@ -32,6 +32,7 @@ export type ClusterAttentionKind =
   | 'offline-hosts'
   | 'down-apps'
   | 'audit-critical'
+  | 'audit-warnings'
   | 'disk-warnings'
   | 'degraded-apps'
   | 'container-updates';
@@ -57,6 +58,7 @@ export interface ClusterAttentionInput {
   apps: AppConfig[];
   appHealth: Record<string, AppHealthStatus>;
   auditCriticalCount?: number;
+  auditWarningCount?: number;
   redactHostName?: (serverId: string, name: string) => string;
 }
 
@@ -71,6 +73,7 @@ export function buildClusterAttentionItems({
   apps,
   appHealth,
   auditCriticalCount = 0,
+  auditWarningCount = 0,
   redactHostName,
 }: ClusterAttentionInput): ClusterAttentionItem[] {
   const formatHost = (srv: SanitizedServerConfig) =>
@@ -141,6 +144,17 @@ export function buildClusterAttentionItems({
     });
   }
 
+  if (auditWarningCount > 0) {
+    items.push({
+      id: 'audit-warnings',
+      kind: 'audit-warnings',
+      tone: 'warning',
+      count: auditWarningCount,
+      label: `${auditWarningCount} audit ${auditWarningCount === 1 ? 'warning' : 'warnings'}`,
+      target: 'audit',
+    });
+  }
+
   const degradedApps = apps.filter((a) => {
     const h = appHealth[a.id];
     return Boolean(h && h.state === 'degraded' && h.reachable !== false);
@@ -184,6 +198,7 @@ interface OverviewClusterStripProps {
   appHealth: Record<string, AppHealthStatus>;
   tailscalePeers?: TailscaleLivePeer[];
   auditCriticalCount?: number;
+  auditWarningCount?: number;
   onNavigateServers: (serverId?: string) => void;
   onInspectUpdates?: () => void;
   onNavigateApps: () => void;
@@ -194,6 +209,7 @@ interface OverviewClusterStripProps {
 function renderAttentionIcon(kind: ClusterAttentionKind) {
   switch (kind) {
     case 'audit-critical':
+    case 'audit-warnings':
       return <ShieldAlert className="w-3.5 h-3.5 shrink-0" />;
     case 'disk-warnings':
       return <HardDrive className="w-3.5 h-3.5 shrink-0" />;
@@ -215,6 +231,7 @@ export const OverviewClusterStrip: React.FC<OverviewClusterStripProps> = ({
   appHealth,
   tailscalePeers = [],
   auditCriticalCount = 0,
+  auditWarningCount = 0,
   onNavigateServers,
   onInspectUpdates,
   onNavigateApps,
@@ -318,9 +335,10 @@ export const OverviewClusterStrip: React.FC<OverviewClusterStripProps> = ({
         apps,
         appHealth,
         auditCriticalCount,
+        auditWarningCount,
         redactHostName: (id, name) => privacy.redactHostName(id, name),
       }),
-    [servers, hosts, containers, apps, appHealth, auditCriticalCount, privacy],
+    [servers, hosts, containers, apps, appHealth, auditCriticalCount, auditWarningCount, privacy],
   );
 
   const handleAttentionClick = (item: ClusterAttentionItem) => {
@@ -773,7 +791,7 @@ export const OverviewInsights: React.FC<OverviewInsightsProps> = ({
         </button>
       </div>
 
-      <div className="grid grid-cols-1 @md:grid-cols-2 @[780px]:grid-cols-4 gap-3">
+      <div className="grid grid-cols-1 @md:grid-cols-2 @[48.75rem]:grid-cols-4 gap-3">
         {spotlightApps.map((app) => {
           const accent = ACCENT_STYLES[app.accent] || ACCENT_STYLES.sky;
           const insight = appInsights[app.id];

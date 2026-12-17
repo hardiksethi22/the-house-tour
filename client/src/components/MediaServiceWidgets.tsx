@@ -78,7 +78,7 @@ export const MediaServiceWidgets: React.FC<MediaServiceWidgetsProps> = ({
           </span>
         </div>
 
-        <div className="grid grid-cols-1 @[760px]:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 @[47.5rem]:grid-cols-2 gap-4">
           {immich && immichApp && (
             <article
               onClick={() => setImmichOpen(true)}

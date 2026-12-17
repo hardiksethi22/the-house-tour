@@ -564,7 +564,7 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
       {/* 3. Node Security Scorecards Grid */}
       {auditResult && auditResult.nodeSummaries.length > 0 && (
         <section className="@container">
-          <div className="grid grid-cols-1 @md:grid-cols-2 @[860px]:grid-cols-4 gap-3">
+          <div className="grid grid-cols-1 @md:grid-cols-2 @[53.75rem]:grid-cols-4 gap-3">
             {auditResult.nodeSummaries.map((ns) => {
               const active = nodeFilter === ns.nodeId;
               const isCloudPlane = ns.nodeId === 'cloud-control-plane';

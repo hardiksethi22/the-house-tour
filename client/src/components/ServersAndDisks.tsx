@@ -509,7 +509,7 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                     {telemetry?.online ? 'No mounted block disks reported' : 'Host offline — storage data unavailable'}
                   </p>
                 ) : (
-                  <div className="grid grid-cols-1 @md:grid-cols-2 @[820px]:grid-cols-3 gap-2.5">
+                  <div className="grid grid-cols-1 @md:grid-cols-2 @[51.25rem]:grid-cols-3 gap-2.5">
                     {disks.map((disk) => {
                       const healthClass =
                         disk.health === 'critical'

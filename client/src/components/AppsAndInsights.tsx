@@ -380,7 +380,7 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
             </button>
           </div>
 
-          <div className="grid grid-cols-1 @md:grid-cols-2 @[820px]:grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-1 @md:grid-cols-2 @[51.25rem]:grid-cols-3 gap-2.5">
             {unmappedContainers.map((c) => {
               const port = inferWebPort(c.ports);
               const meta = inferContainerCategoryAndIcon(c.name, c.image);
@@ -480,7 +480,7 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
                 </span>
               </div>
 
-              <div className="grid grid-cols-1 @md:grid-cols-2 @[720px]:grid-cols-3 @[1080px]:grid-cols-4 gap-3">
+              <div className="grid grid-cols-1 @md:grid-cols-2 @[45rem]:grid-cols-3 @[67.5rem]:grid-cols-4 gap-3">
                 {section.items.map((app) => {
                   const accent = ACCENT_STYLES[app.accent] || ACCENT_STYLES.sky;
                   const health = appHealth[app.id];

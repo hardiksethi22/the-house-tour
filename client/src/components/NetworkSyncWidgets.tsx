@@ -104,7 +104,7 @@ export const NetworkSyncWidgets: React.FC<NetworkSyncWidgetsProps> = ({
           </span>
         </div>
 
-        <div className="grid grid-cols-1 @[760px]:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 @[47.5rem]:grid-cols-2 gap-4">
           {adguard && (
             <article
               onClick={() => setAdguardOpen(true)}

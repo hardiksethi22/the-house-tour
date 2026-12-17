@@ -283,6 +283,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [tailmeshViewMode, setTailmeshViewMode] = useState<TailmeshViewMode>('graph');
   const [auditNodeFilter, setAuditNodeFilter] = useState<string | null>(null);
   const [auditCriticalCount, setAuditCriticalCount] = useState(0);
+  const [auditWarningCount, setAuditWarningCount] = useState(0);
   const [pendingAuditRun, setPendingAuditRun] = useState(false);
 
   const auditRunRef = useRef<((req?: AuditRunRequest) => Promise<void>) | null>(null);
@@ -298,14 +299,19 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
   useEffect(() => {
     if (staticDemo) {
-      setAuditCriticalCount(buildStaticDemoAuditLatest(config).counts.crit);
+      const counts = buildStaticDemoAuditLatest(config).counts;
+      setAuditCriticalCount(counts.crit);
+      setAuditWarningCount(counts.warn);
       return;
     }
     const qs = config.demoMode ? '?demo=1' : '';
     void fetch(`/api/audit${qs}`)
       .then((r) => (r.ok ? (r.json() as Promise<AuditRunResult | null>) : null))
       .then((data) => {
-        if (data?.counts) setAuditCriticalCount(data.counts.crit);
+        if (data?.counts) {
+          setAuditCriticalCount(data.counts.crit);
+          setAuditWarningCount(data.counts.warn);
+        }
       })
       .catch(() => {});
   }, [config, staticDemo]);
@@ -542,8 +548,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       : config.servers.length === 2 || config.servers.length === 4
         ? 'grid-cols-1 @lg:grid-cols-2'
         : config.servers.length === 3
-          ? 'grid-cols-1 @[720px]:grid-cols-3'
-          : 'grid-cols-1 @lg:grid-cols-2 @[820px]:grid-cols-3';
+          ? 'grid-cols-1 @[45rem]:grid-cols-3'
+          : 'grid-cols-1 @lg:grid-cols-2 @[51.25rem]:grid-cols-3';
 
   const isDrawerHostedActive =
     page === 'audit' || page === 'flows' || page === 'files' || page === 'terminals';
@@ -681,17 +687,25 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                     }
                   }}
                   title="Interactive Feature Walkthrough"
-                  aria-label={`Tour ${tourStep + 1}/${TOUR_STEPS.length}: interactive feature walkthrough`}
+                  aria-label={
+                    tourOpen
+                      ? `Tour ${tourStep + 1}/${TOUR_STEPS.length}: interactive feature walkthrough`
+                      : 'Tour: interactive feature walkthrough'
+                  }
                   aria-pressed={tourOpen}
                   className={`inline-flex items-center justify-center gap-1.5 rounded-full h-9 px-2.5 text-xs font-medium border cursor-pointer transition ${
                     tourOpen ? 'liquid-pill ink-1' : 'surface-chip ink-2 hover:ink-1'
                   }`}
                 >
                   <Sparkles className="w-3.5 h-3.5 text-[#8dc7ff] shrink-0" />
-                  <span className="text-[11px] sm:text-xs font-mono tabular-nums">
+                  <span className="text-[11px] sm:text-xs">
                     {/* Trailing space keeps "Tour 1/9" one phrase for the accessible-name check (WCAG 2.5.3). */}
-                    <span className="hidden sm:inline font-sans">Tour </span>
-                    {tourStep + 1}/{TOUR_STEPS.length}
+                    <span className="hidden sm:inline">Tour{tourOpen ? ' ' : ''}</span>
+                    {tourOpen && (
+                      <span className="font-mono tabular-nums">
+                        {tourStep + 1}/{TOUR_STEPS.length}
+                      </span>
+                    )}
                   </span>
                 </button>
               )}
@@ -814,6 +828,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                       appHealth={appHealth}
                       tailscalePeers={overview?.tailscalePeers}
                       auditCriticalCount={auditCriticalCount}
+                      auditWarningCount={auditWarningCount}
                       onNavigateServers={(serverId) => {
                         setServersHostFilter(serverId ?? null);
                         setServersSectionTab('nodes');
@@ -951,6 +966,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                     initialNodeFilter={auditNodeFilter}
                     onAuditUpdated={(res) => {
                       setAuditCriticalCount(res?.counts.crit ?? 0);
+                      setAuditWarningCount(res?.counts.warn ?? 0);
                     }}
                     runTriggerRef={auditRunRef}
                   />
@@ -1672,7 +1688,7 @@ export const App: React.FC = () => {
               <Lock className="w-4 h-4 ink-1" />
             </div>
             <div>
-              <h1 className="text-sm font-semibold ink-1">Homelab Control</h1>
+              <h1 className="text-sm font-semibold ink-1">The House Tour</h1>
               <p className="text-[11px] ink-3">
                 {authRequired.mode === 'proxy'
                   ? 'Reverse-Proxy Authentication Required'
