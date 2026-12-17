@@ -114,8 +114,21 @@ releases may contain behaviour changes; they are always listed under **Changed**
 - The OCI security-list audit treats `::/0` like `0.0.0.0/0`. SSH or
   all-protocol ingress open to the whole IPv6 internet was previously reported
   as "blocks public SSH".
+- Tailmesh peer filters (Servers, Direct, DERP) appeared on the Policies and
+  Matrix views, which ignore them, and a filter that matched no peer blanked
+  those views. The filters now show only on the graph, the table and the
+  peer-only matrix.
+- Security Audit node scorecards can be focused and toggled with the keyboard,
+  and the layer, severity and Accepted toggles announce their pressed state.
+- Duplicate `:focus-visible` and `prefers-reduced-motion` rules in the
+  stylesheet were merged into one of each.
 
 ### Changed
+- Say it once: DNS & Sync engines appear only on Overview, no longer repeated
+  under Apps. The Security Audit KPI cards were removed, because the verdict
+  badge and the severity tabs already show the same counts. Audit layer cards
+  sit two per row on phones.
+- The Tailmesh matrix and peers table use 10px as the smallest text size.
 
 - README screenshots were recaptured from demo mode to match the current
   interface. `npm run screenshots` regenerates them from a throwaway demo

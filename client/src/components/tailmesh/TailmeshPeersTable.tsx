@@ -104,7 +104,7 @@ export const TailmeshPeersTable: React.FC<TailmeshPeersTableProps> = ({
                         {privacy.redactHostName(peer.nodeId || peer.id, peer.hostName)}
                       </span>
                       {peer.connectionType === 'self' && (
-                        <span className="badge-mint rounded-full border px-1.5 py-0 font-mono text-[9.5px] shrink-0">
+                        <span className="badge-mint rounded-full border px-1.5 py-0 font-mono text-[10px] shrink-0">
                           self
                         </span>
                       )}

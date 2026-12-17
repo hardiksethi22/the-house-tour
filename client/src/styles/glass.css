@@ -167,11 +167,6 @@
     background: var(--selection-bg, rgba(141, 199, 255, 0.24));
     color: var(--selection-ink, #f5f5f7);
   }
-
-  *:focus-visible:not(.xterm-helper-textarea) {
-    outline: 2px solid var(--focus-ring, rgba(141, 199, 255, 0.72));
-    outline-offset: 2px;
-  }
 }
 
 /* Text inks as utilities (not component classes) so variants such as hover:ink-1 compile. */
@@ -593,6 +588,20 @@
   .react-flow__edge.animated path {
     animation: none !important;
   }
+  .liquid-glass,
+  .liquid-pill,
+  .surface-chip,
+  .card-interactive,
+  .touch-target,
+  .touch-target-lg {
+    transition: none !important;
+    transform: none !important;
+  }
+  .liquid-pill:active,
+  .surface-chip:active,
+  .card-interactive:active {
+    transform: none !important;
+  }
 }
 
 @media (prefers-reduced-transparency: reduce) {
@@ -853,28 +862,11 @@ button,
   }
 }
 
-/* Focus visibility for keyboard/tab navigation */
+/* Focus visibility for keyboard/tab navigation. Deliberately unlayered so it outranks
+   focus:outline-none utilities and focus always stays visible. */
 *:focus-visible:not(.xterm-helper-textarea) {
   outline: 2px solid var(--focus-ring, rgba(141, 199, 255, 0.72));
   outline-offset: 2px;
-}
-
-/* Reduce motion for accessibility */
-@media (prefers-reduced-motion: reduce) {
-  .liquid-glass,
-  .liquid-pill,
-  .surface-chip,
-  .card-interactive,
-  .touch-target,
-  .touch-target-lg {
-    transition: none !important;
-    transform: none !important;
-  }
-  .liquid-pill:active,
-  .surface-chip:active,
-  .card-interactive:active {
-    transform: none !important;
-  }
 }
 
 /* High contrast forced-colors mode */

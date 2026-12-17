@@ -73,9 +73,30 @@ test.describe('desktop journeys', () => {
     await expectViewSettled(page);
   });
 
+  test('Tailmesh peer filters show only on views they affect', async ({ page }) => {
+    await page.goto('/#/tailmesh');
+    const filters = page.getByRole('group', { name: 'Filter Tailmesh peers' });
+    await filters.getByRole('button', { name: 'DERP', exact: true }).click();
+    await expect(filters.getByRole('button', { name: 'DERP', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    const modes = page.getByRole('group', { name: 'Tailmesh view mode' });
+    for (const mode of ['Policies', 'Matrix']) {
+      await modes.getByRole('button', { name: mode }).click();
+      await expect(filters).toHaveCount(0);
+      await expect(page.getByText(/No peers match/)).toHaveCount(0);
+    }
+    await modes.getByRole('button', { name: 'Table' }).click();
+    await expect(filters).toBeVisible();
+    await expectViewSettled(page);
+  });
+
   test('Security Audit renders read-only findings', async ({ page }) => {
     await page.goto('/#/audit');
     await expect(page.getByRole('heading', { name: 'Read-Only Security Posture & Drift Audit' })).toBeVisible();
+    // Node scorecards filter the findings from the keyboard as well as by click.
+    const node = page.getByRole('button', { name: new RegExp(`^${escapeRegExp(VISIBLE_HOST)}\\b`), pressed: false });
+    await node.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('button', { name: new RegExp(`^${escapeRegExp(VISIBLE_HOST)}\\b`), pressed: true })).toBeVisible();
     await expectViewSettled(page);
   });
 

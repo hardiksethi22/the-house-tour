@@ -193,13 +193,13 @@ export const TailmeshMatrix: React.FC<TailmeshMatrixProps> = ({
                               {shownPorts.map((port) => (
                                 <span
                                   key={port}
-                                  className="rounded bg-black/25 px-1 py-0.2 font-mono text-[9.5px]"
+                                  className="rounded bg-black/25 px-1 font-mono text-[10px]"
                                 >
                                   :{port}
                                 </span>
                               ))}
                               {hiddenPortCount > 0 && (
-                                <span className="font-mono text-[9.5px] opacity-80">
+                                <span className="font-mono text-[10px] opacity-80">
                                   +{hiddenPortCount}
                                 </span>
                               )}
