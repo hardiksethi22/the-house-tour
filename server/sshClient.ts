@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Client, type ClientChannel, type ConnectConfig, type SFTPWrapper } from 'ssh2';
 import type { ServerConfig } from '../shared/types.js';
+import { logger } from './logger.js';
 
 export interface ParsedSshConfigEntry {
   hostName?: string;
@@ -709,7 +710,7 @@ function prepareVerifiedConnectConfig(
   if (!isStrictSshHostKeyEnabled()) {
     if (!strictHostKeyWarningLogged) {
       strictHostKeyWarningLogged = true;
-      console.warn('[security] SSH_STRICT_HOST_KEY=false — SSH host key verification is disabled.');
+      logger.warn('[security] SSH_STRICT_HOST_KEY=false — SSH host key verification is disabled.');
     }
     return { connectConfig: cfg, getHostVerifyError: () => null };
   }
