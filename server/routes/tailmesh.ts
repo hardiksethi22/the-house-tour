@@ -2,6 +2,7 @@ import type { Express, Request } from 'express';
 import { z } from 'zod';
 import type { HomelabConfig, TailmeshSnapshot } from '../../shared/types.js';
 import type { TelemetryService } from '../collectors.js';
+import { openEventStream } from '../compression.js';
 import {
   collectTailmeshSnapshot,
   pingAllTailmeshPeers,
@@ -85,11 +86,7 @@ export function registerTailmeshRoutes(
   });
 
   app.get('/api/tailmesh/stream', (req, res) => {
-    res.setHeader('Content-Type', 'text/event-stream');
-    res.setHeader('Cache-Control', 'no-cache, no-transform');
-    res.setHeader('Connection', 'keep-alive');
-    res.setHeader('X-Accel-Buffering', 'no');
-    res.flushHeaders?.();
+    const stream = openEventStream(req, res);
 
     const demo = isReqDemo(req);
     let closed = false;
@@ -134,13 +131,13 @@ export function registerTailmeshRoutes(
           const changedAfterInit = Boolean(lastSignature) && nextSig !== lastSignature;
           lastSignature = nextSig;
           lastPushAt = now;
-          res.write(`data: ${JSON.stringify(snapshot)}\n\n`);
+          stream.write(`data: ${JSON.stringify(snapshot)}\n\n`);
           if (changedAfterInit && !demo) {
             void telemetry?.refreshTailscaleNow();
           }
         } else if (now - lastPushAt >= SSE_KEEPALIVE_MS) {
           lastPushAt = now;
-          res.write(': keepalive\n\n');
+          stream.write(': keepalive\n\n');
         }
       } catch {
         // Keep stream open across transient tailscaled/SSH blips
@@ -176,7 +173,7 @@ export function registerTailmeshRoutes(
         clearTimeout(pollTimer);
         pollTimer = null;
       }
-      res.end();
+      stream.end();
     });
 
     void pollOnce(true, false);

@@ -18,7 +18,8 @@
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
     "test:e2e": "playwright test",
-    "bench:idle": "node scripts/bench/idle-cost.mjs"
+    "bench:idle": "node scripts/bench/idle-cost.mjs",
+    "bench:scale": "node scripts/bench/scale.mjs"
   },
   "dependencies": {
     "bcryptjs": "^3.0.3",

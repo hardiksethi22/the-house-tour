@@ -19,6 +19,7 @@ import {
   verifyPasswordHash,
 } from './auth.js';
 import { clearBeszelMetricsCache } from './beszelMetrics.js';
+import { compressJsonResponses, openEventStream } from './compression.js';
 import { createDockerClient, TelemetryService } from './collectors.js';
 import { loadHomelabConfig, sanitizeConfig } from './config.js';
 import { buildDemoDiagnosticsReport, buildDemoLogs, buildDemoOverview } from './demoData.js';
@@ -104,6 +105,7 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
   });
 
   app.use(express.json({ limit: '100kb' }));
+  app.use('/api', compressJsonResponses);
 
   const isReqDemo = (req: express.Request): boolean =>
     telemetry.isDemoMode() || req.query.demo === '1' || req.query.demo === 'true';
@@ -231,32 +233,27 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
   });
 
   app.get('/api/stream', (req, res) => {
-    res.setHeader('Content-Type', 'text/event-stream');
-    res.setHeader('Cache-Control', 'no-cache');
-    res.setHeader('Connection', 'keep-alive');
-    res.flushHeaders?.();
-
-    const sendSnapshot = (payload: unknown) => {
-      if (res.writableEnded || res.destroyed) return;
-      res.write(`data: ${JSON.stringify(payload)}\n\n`);
-    };
+    const stream = openEventStream(req, res);
+    const sendSnapshot = (payload: unknown) => stream.write(`data: ${JSON.stringify(payload)}\n\n`);
 
     if (!telemetry.isDemoMode() && isReqDemo(req)) {
       sendSnapshot(buildDemoOverview(config));
       const demoTimer = setInterval(() => sendSnapshot(buildDemoOverview(config)), 4000);
-      req.on('close', () => clearInterval(demoTimer));
+      req.on('close', () => {
+        clearInterval(demoTimer);
+        stream.end();
+      });
       return;
     }
 
     void telemetry.getOverview().then(sendSnapshot).catch(() => {});
     const unsub = telemetry.subscribe(sendSnapshot);
-    const keepAlive = setInterval(() => {
-      if (!res.writableEnded && !res.destroyed) res.write(': keepalive\n\n');
-    }, 15000);
+    const keepAlive = setInterval(() => stream.write(': keepalive\n\n'), 15000);
 
     req.on('close', () => {
       clearInterval(keepAlive);
       unsub();
+      stream.end();
     });
   });
 

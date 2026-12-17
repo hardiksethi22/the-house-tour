@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Smoke-tests a built image in demo mode with the same hardening as docker-compose.yml
 # (read-only root, no capabilities, no-new-privileges). Synthetic data only.
+# Runs exactly like the documented quick start: published port, no authentication.
 #
 # Usage: scripts/ci/container-smoke.sh <image> [host-port]
 set -euo pipefail
@@ -29,7 +30,7 @@ docker run -d --name "$NAME" \
   --read-only --tmpfs /tmp \
   --cap-drop ALL --security-opt no-new-privileges:true \
   -v "$VOLUME":/app/data \
-  -e HOST=0.0.0.0 -e DEMO_MODE=true -e ALLOW_INSECURE_NO_AUTH=true \
+  -e HOST=0.0.0.0 -e DEMO_MODE=true \
   -e HOMELAB_SECRETS=/app/data/secrets.json \
   -p "127.0.0.1:${PORT}:3000" \
   "$IMAGE" >/dev/null
@@ -59,8 +60,14 @@ grep -qi '^content-encoding: br' <<<"$asset_headers" || fail "asset not served b
 grep -qi 'immutable' <<<"$asset_headers" || fail "asset not cacheable as immutable"
 echo "ok   precompressed immutable assets"
 
-curl -fsS -o /dev/null "$BASE/api/overview" || fail "/api/overview failed"
-echo "ok   /api/overview"
+overview_headers="$(curl -fsS -D - -o /dev/null -H 'Accept-Encoding: gzip' "$BASE/api/overview")" || fail "/api/overview failed"
+grep -qi '^content-encoding: gzip' <<<"$overview_headers" || fail "/api/overview not gzip-compressed"
+echo "ok   /api/overview (gzip)"
+
+mode_status="$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+  -d '{"demoMode":false}' "$BASE/api/mode")"
+[ "$mode_status" = "403" ] || fail "unauthenticated public demo could switch to live mode (HTTP ${mode_status})"
+echo "ok   unauthenticated public demo cannot switch to live mode"
 
 runtime="$(docker exec "$NAME" sh -c 'id -u; tr "\0" " " </proc/1/cmdline; echo; grep CapEff /proc/1/status; touch /app/dist/x 2>/dev/null && echo dist-writable; touch /app/data/probe && echo data-writable')"
 grep -qx '1000' <<<"$runtime" || fail "not running as uid 1000: $runtime"
