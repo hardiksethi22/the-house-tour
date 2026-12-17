@@ -51,7 +51,7 @@
     "@vitest/coverage-v8": "^4.1.12",
     "@xterm/addon-fit": "^0.10.0",
     "@xterm/xterm": "^5.5.0",
-    "@xyflow/react": "^12.8.2",
+    "@xyflow/react": "^13.1.0",
     "concurrently": "^9.2.0",
     "eslint": "^10.16.0",
     "lucide-react": "^0.525.0",
