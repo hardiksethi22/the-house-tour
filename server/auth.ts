@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
+import net from 'node:net';
 import bcrypt from 'bcryptjs';
 
 export const SESSION_COOKIE_NAME = 'homelab_session';
@@ -24,8 +25,88 @@ export function getAuthMode(): 'none' | 'proxy' | 'password' {
   return 'none';
 }
 
+export function getBindHost(): string {
+  const host = process.env.HOST?.trim();
+  return host || '127.0.0.1';
+}
+
+export function normalizeIp(rawIp?: string): string {
+  if (!rawIp) return '';
+  let clean = rawIp.trim().toLowerCase();
+  if (clean.startsWith('[') && clean.endsWith(']')) {
+    clean = clean.slice(1, -1);
+  }
+  const zoneIdx = clean.indexOf('%');
+  if (zoneIdx > 0) {
+    clean = clean.slice(0, zoneIdx);
+  }
+  if (clean.startsWith('::ffff:')) {
+    const mapped = clean.slice('::ffff:'.length);
+    if (net.isIPv4(mapped)) {
+      return mapped;
+    }
+  }
+  return clean;
+}
+
+export function getTrustedProxyIps(): string[] {
+  const raw = process.env.TRUSTED_PROXY_IPS?.trim();
+  if (!raw) {
+    return ['127.0.0.1', '::1'];
+  }
+  if (raw.toLowerCase() === 'none') {
+    return [];
+  }
+  return raw
+    .split(',')
+    .map((entry) => {
+      const trimmed = entry.trim();
+      if (!trimmed) return '';
+      const slash = trimmed.indexOf('/');
+      if (slash > 0) {
+        return `${normalizeIp(trimmed.slice(0, slash))}${trimmed.slice(slash)}`;
+      }
+      return normalizeIp(trimmed);
+    })
+    .filter(Boolean);
+}
+
+export function isTrustedProxyRemoteAddress(remoteAddress?: string): boolean {
+  const clientIp = normalizeIp(remoteAddress);
+  if (!clientIp || net.isIP(clientIp) === 0) return false;
+  const family: 'ipv4' | 'ipv6' = net.isIPv4(clientIp) ? 'ipv4' : 'ipv6';
+  const trusted = getTrustedProxyIps();
+
+  for (const entry of trusted) {
+    const slash = entry.indexOf('/');
+    if (slash > 0) {
+      const netAddr = entry.slice(0, slash);
+      const prefix = Number(entry.slice(slash + 1));
+      const netType = net.isIPv4(netAddr) ? 'ipv4' : net.isIPv6(netAddr) ? 'ipv6' : null;
+      if (!netType || netType !== family || Number.isNaN(prefix)) continue;
+      try {
+        const block = new net.BlockList();
+        block.addSubnet(netAddr, prefix, netType);
+        if (block.check(clientIp, family)) return true;
+      } catch {
+        // Ignore invalid CIDR entry
+      }
+      continue;
+    }
+
+    if (entry === clientIp) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function extractProxyUser(req: IncomingMessage): string | undefined {
   if (!isTrustProxyAuth()) return undefined;
+  // Never inspect X-Forwarded-For for proxy trust; verify direct peer socket address only
+  if (!isTrustedProxyRemoteAddress(req.socket?.remoteAddress)) {
+    return undefined;
+  }
   const candidates = [
     req.headers['tailscale-user-login'],
     req.headers['remote-user'],
