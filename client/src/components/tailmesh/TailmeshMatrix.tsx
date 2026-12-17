@@ -34,14 +34,23 @@ export const TailmeshMatrix: React.FC<TailmeshMatrixProps> = ({
     <div className="liquid-glass-subtle rounded-2xl overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.07] px-4 py-2.5 text-[11px] ink-3">
         <span>
-          Source (row) → Destination (column) · Click any cell to inspect matching ACL/grant rules & probe evidence
+          Source (row) → Destination (column) · What your ACLs and grants permit, not observed traffic. Shield icons
+          mark isolation probes that actually ran. Click a cell for matching rules and evidence.
         </span>
         <div className="flex flex-wrap items-center gap-2">
           <span className="pill-ok rounded-full border px-2 py-0.5 text-[10px]">Full *:*</span>
           <span className="badge-sky rounded-full border px-2 py-0.5 text-[10px]">Scoped Ports</span>
-          <span className="pill-err rounded-full border px-2 py-0.5 text-[10px]">Blocked</span>
-          <span className="surface-chip rounded-full px-2 py-0.5 text-[10px]">Unverified</span>
+          <span className="pill-err rounded-full border px-2 py-0.5 text-[10px]">Denied by policy</span>
+          <span className="surface-chip rounded-full px-2 py-0.5 text-[10px]">Unverified (no policy)</span>
           <span className="surface-chip rounded-full px-2 py-0.5 text-[10px]">? Conditional (posture / inferred role)</span>
+          <span className="surface-chip inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px]">
+            <ShieldCheck className="w-3 h-3 text-emerald-300" aria-hidden="true" />
+            Probe matched expectation
+          </span>
+          <span className="surface-chip inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px]">
+            <ShieldAlert className="w-3 h-3 text-rose-300" aria-hidden="true" />
+            Probe contradicts expectation
+          </span>
         </div>
       </div>
 
@@ -121,7 +130,7 @@ export const TailmeshMatrix: React.FC<TailmeshMatrixProps> = ({
                               hiddenPortCount > 0 ? `, +${hiddenPortCount} more` : ''
                             } allowed`
                           : cell.access === 'denied'
-                            ? 'blocked by default deny'
+                            ? 'denied by policy'
                             : 'unverified, no policy loaded';
                     const isoText = isoFail ? ', isolation check failed' : isoPass ? ', isolation probe verified' : '';
                     const srcLabel = privacy.redactHostName(srcPeer.nodeId || srcPeer.id, srcPeer.hostName);
@@ -153,7 +162,7 @@ export const TailmeshMatrix: React.FC<TailmeshMatrixProps> = ({
                               ) : cell.access === 'denied' ? (
                                 <>
                                   <ShieldOff className="w-3 h-3 shrink-0" />
-                                  Blocked
+                                  Denied
                                 </>
                               ) : (
                                 <>
