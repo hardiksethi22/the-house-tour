@@ -12,6 +12,9 @@ export default defineConfig({
       exclude: ['**/*.d.ts'],
       reporter: ['text-summary', 'text', 'json-summary', 'html'],
       reportsDirectory: 'coverage',
+      // Regression floor, set just under the measured baseline (78% statements,
+      // 66% branches, 80% functions, 80% lines). Raise it as coverage grows.
+      thresholds: { statements: 76, branches: 63, functions: 78, lines: 78 },
     },
   },
 });

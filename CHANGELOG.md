@@ -74,6 +74,9 @@ releases may contain behaviour changes; they are always listed under **Changed**
   backdrop blur in Chromium-based browsers: the CSS minifier had dropped the
   unprefixed `backdrop-filter` and shipped only the `-webkit-` form.
 - Tailmesh link chips are drawn above the lines they label and stay legible.
+- The OCI security-list audit treats `::/0` like `0.0.0.0/0`. SSH or
+  all-protocol ingress open to the whole IPv6 internet was previously reported
+  as "blocks public SSH".
 
 ### Changed
 
