@@ -56,6 +56,10 @@ releases may contain behaviour changes; they are always listed under **Changed**
 
 ### Fixed
 
+- `scripts/ci/container-smoke.sh` refuses to start when its host port already
+  answers. Previously a local server on that port silently received the checks
+  meant for the container. A minified-code false positive in git history is
+  listed in `.gitleaksignore`, so the full-history secret scan passes.
 - The Tailmesh graph no longer loads blank in Firefox. On about 1 in 10 cold
   loads every card stayed hidden and no lines were drawn, because a node
   refresh that landed during React Flow's first measurement discarded the

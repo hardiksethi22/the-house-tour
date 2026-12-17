@@ -1,0 +1,2 @@
+# False positive: a since-removed audit note quoted minified xterm code (`r.FourKeyMap=r.TwoKeyMap=void`).
+fe53b6101810d9c95a96feadc19166e4fe9004cf:docs/audit/2026-12-17-final-assessment.md:generic-api-key:27
