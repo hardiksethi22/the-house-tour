@@ -24,36 +24,66 @@ import type {
   SanitizedServerConfig,
 } from '../../shared/types';
 import { AppsAndInsights } from './components/AppsAndInsights';
-import { SecurityAuditView } from './components/audit/SecurityAuditView';
 import { CommandPalette } from './components/CommandPalette';
 import { CozyBackdrop, normalizeBackdropTheme } from './components/CozyBackdrop';
 import { DemoTourGuide, TOUR_STEPS, type TourStep } from './components/DemoTourGuide';
-import { DiagnosticsDrawer } from './components/DiagnosticsDrawer';
-import { FileExplorer } from './components/FileExplorer';
-import { FlowTopology } from './components/FlowTopology';
-import { GoblinDiagramModal } from './components/GoblinDiagramModal';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import type { StreamState } from './components/FreshnessIndicator';
 import { LeftNavRail, WORKSPACE_NAV_ITEMS } from './components/LeftNavRail';
 import { MediaServiceWidgets } from './components/MediaServiceWidgets';
 import { MobileMoreSheet } from './components/MobileMoreSheet';
 import { NetworkSyncWidgets } from './components/NetworkSyncWidgets';
 import { OverviewClusterStrip } from './components/OverviewInsights';
 import { ServerCard } from './components/ServerCard';
-import { ServersAndDisks } from './components/ServersAndDisks';
 import {
   SettingsModal,
   type AppearanceSettings,
   type SaveSecretsResult,
   type SettingsTab,
 } from './components/SettingsModal';
-import {
-  TailmeshView,
-  type TailmeshViewMode,
-} from './components/tailmesh/TailmeshView';
+import type { TailmeshViewMode } from './components/tailmesh/TailmeshView';
 import { WorkspaceDrawer, type DrawerTab } from './components/WorkspaceDrawer';
 import { ClipboardToastHost } from './components/ClipboardToastHost';
 import { getSecretKeyForInsightType } from './utils/integrations';
 import { PrivacyProvider, usePrivacy } from './utils/privacy';
 import { buildStaticDemoAuditLatest, buildStaticDemoOverview, STATIC_DEMO_CONFIG } from './utils/staticDemo';
+
+// Secondary views (and their heavy dependencies such as @xyflow/react) are split
+// out of the entry chunk so the Overview dashboard loads and parses less JavaScript.
+const SecurityAuditView = React.lazy(() =>
+  import('./components/audit/SecurityAuditView').then((m) => ({ default: m.SecurityAuditView })),
+);
+const DiagnosticsDrawer = React.lazy(() =>
+  import('./components/DiagnosticsDrawer').then((m) => ({ default: m.DiagnosticsDrawer })),
+);
+const FileExplorer = React.lazy(() =>
+  import('./components/FileExplorer').then((m) => ({ default: m.FileExplorer })),
+);
+const FlowTopology = React.lazy(() =>
+  import('./components/FlowTopology').then((m) => ({ default: m.FlowTopology })),
+);
+const GoblinDiagramModal = React.lazy(() =>
+  import('./components/GoblinDiagramModal').then((m) => ({ default: m.GoblinDiagramModal })),
+);
+const ServersAndDisks = React.lazy(() =>
+  import('./components/ServersAndDisks').then((m) => ({ default: m.ServersAndDisks })),
+);
+const TailmeshView = React.lazy(() =>
+  import('./components/tailmesh/TailmeshView').then((m) => ({ default: m.TailmeshView })),
+);
+
+const PageLoading: React.FC = () => (
+  <div role="status" className="liquid-glass rounded-2xl px-4 py-6 text-center text-xs ink-3">
+    Loading view…
+  </div>
+);
+
+/** Mounts a lazily loaded overlay on first open and keeps it mounted so close animations still run. */
+function useMountOnFirstOpen(open: boolean): boolean {
+  const [mounted, setMounted] = useState(open);
+  if (open && !mounted) setMounted(true);
+  return mounted;
+}
 
 export type NavPage =
   | 'overview'
@@ -168,7 +198,8 @@ interface WorkspaceShellProps {
   loadError: string | null;
   staticDemo: boolean;
   refreshing: boolean;
-  lastTickAgeSec: number;
+  lastUpdatedAt: number | null;
+  streamState: StreamState;
   appearance: AppearanceSettings;
   setAppearance: React.Dispatch<React.SetStateAction<AppearanceSettings>>;
   onRefresh: () => Promise<void>;
@@ -185,7 +216,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   loadError,
   staticDemo,
   refreshing,
-  lastTickAgeSec,
+  lastUpdatedAt,
+  streamState,
   appearance,
   setAppearance,
   onRefresh,
@@ -200,7 +232,11 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [appsHostFilter, setAppsHostFilter] = useState<string | null>(null);
   const [serversHostFilter, setServersHostFilter] = useState<string | null>(null);
   const [serversSectionTab, setServersSectionTab] = useState<'nodes' | 'containers'>('nodes');
-  const [filesTarget, setFilesTarget] = useState<{ serverId: string; path?: string; nonce: number }>(() => ({
+  const [filesTarget, setFilesTarget] = useState<{
+    serverId: string;
+    path?: string;
+    nonce: number;
+  }>(() => ({
     serverId: config.servers[0]?.id || '',
     nonce: 0,
   }));
@@ -212,6 +248,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [highlightSecretKey, setHighlightSecretKey] = useState<string | null>(null);
   const [goblinOpen, setGoblinOpen] = useState(false);
   const [doctorOpen, setDoctorOpen] = useState(false);
+  const doctorMounted = useMountOnFirstOpen(doctorOpen);
   const [doctorCategory, setDoctorCategory] = useState<DiagnosticCategory | 'all'>('all');
   const [doctorServerId, setDoctorServerId] = useState<string | null>(null);
   const [doctorReport, setDoctorReport] = useState<DiagnosticsReport | null>(null);
@@ -537,7 +574,9 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         activePage={page}
         collapsed={leftCollapsed}
         mobileOpen={mobileNavOpen}
-        lastTickAgeSec={lastTickAgeSec}
+        lastUpdatedAt={lastUpdatedAt}
+        streamState={streamState}
+        staleAfterSec={Math.max(30, appearance.refreshIntervalSec * 3)}
         onCloseMobile={() => setMobileNavOpen(false)}
         onToggleCollapse={() => setLeftCollapsed((c) => !c)}
         onNavigate={navigate}
@@ -634,14 +673,16 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                     }
                   }}
                   title="Interactive Feature Walkthrough"
-                  aria-label="Toggle interactive feature tour"
+                  aria-label={`Tour ${tourStep + 1}/${TOUR_STEPS.length}: interactive feature walkthrough`}
+                  aria-pressed={tourOpen}
                   className={`inline-flex items-center justify-center gap-1.5 rounded-full h-9 px-2.5 text-xs font-medium border cursor-pointer transition ${
                     tourOpen ? 'liquid-pill ink-1' : 'surface-chip ink-2 hover:ink-1'
                   }`}
                 >
                   <Sparkles className="w-3.5 h-3.5 text-[#8dc7ff] shrink-0" />
                   <span className="text-[11px] sm:text-xs font-mono tabular-nums">
-                    <span className="hidden sm:inline font-sans mr-1">Tour</span>
+                    {/* Trailing space keeps "Tour 1/9" one phrase for the accessible-name check (WCAG 2.5.3). */}
+                    <span className="hidden sm:inline font-sans">Tour </span>
                     {tourStep + 1}/{TOUR_STEPS.length}
                   </span>
                 </button>
@@ -669,7 +710,10 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 type="button"
                 onClick={privacy.toggle}
                 title="Privacy / Screenshot Redaction Mode (⌘⇧P / Ctrl+Shift+P)"
-                aria-label="Toggle privacy redaction mode"
+                // Accessible name must contain the visible "Privacy"/"Masked" text (WCAG 2.5.3).
+                aria-label={privacy.enabled ? 'Masked: Privacy Mode on' : 'Privacy Mode'}
+                aria-pressed={privacy.enabled}
+                aria-keyshortcuts="Meta+Shift+P Control+Shift+P"
                 className={`hidden sm:inline-flex items-center justify-center gap-1.5 rounded-full h-9 px-2.5 text-xs font-medium border cursor-pointer transition ${
                   privacy.enabled
                     ? 'pill-ok'
@@ -685,11 +729,15 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 onClick={() => setPaletteOpen(true)}
                 className="liquid-pill inline-flex items-center justify-center gap-1.5 rounded-full h-9 w-9 sm:w-auto sm:px-3 text-xs cursor-pointer"
                 title="Quick Jump (Cmd+K or /)"
-                aria-label="Search commands and destinations"
+                aria-keyshortcuts="Meta+K Control+K /"
               >
-                <Command className="w-3.5 h-3.5 ink-2" />
-                <span className="hidden sm:inline font-medium">Search</span>
-                <kbd className="surface-chip hidden md:inline rounded px-1.5 py-0.5 text-[10px] font-sans ink-2">
+                <Command className="w-3.5 h-3.5 ink-2" aria-hidden="true" />
+                {/* Name comes from this text so it always matches what sighted users see. */}
+                <span className="sr-only sm:not-sr-only font-medium">Search</span>
+                <kbd
+                  aria-hidden="true"
+                  className="surface-chip hidden md:inline rounded px-1.5 py-0.5 text-[10px] font-sans ink-2"
+                >
                   ⌘ K
                 </kbd>
               </button>
@@ -744,224 +792,228 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             </div>
           )}
 
-          <div key={page} className="animate-panel-in space-y-6">
-            {/* PAGE: OVERVIEW */}
-            {page === 'overview' && (
-              <>
-                <OverviewClusterStrip
-                  servers={config.servers}
-                  hosts={hosts}
-                  containers={containers}
-                  apps={combinedApps}
-                  appHealth={appHealth}
-                  tailscalePeers={overview?.tailscalePeers}
-                  auditCriticalCount={auditCriticalCount}
-                  onNavigateServers={(serverId) => {
-                    setServersHostFilter(serverId ?? null);
-                    setServersSectionTab('nodes');
-                    navigate('servers');
-                  }}
-                  onInspectUpdates={() => {
-                    setServersSectionTab('containers');
-                    navigate('servers');
-                  }}
-                  onNavigateApps={() => navigate('apps')}
-                  onNavigateAudit={() => navigate('audit')}
-                  onOpenTailmesh={() => navigate('tailmesh')}
-                />
+          <ErrorBoundary key={page} scope={WORKSPACE_NAV_ITEMS.find((item) => item.id === page)?.label ?? 'This view'}>
+            <React.Suspense fallback={<PageLoading />}>
+              <div className="animate-panel-in space-y-6">
+                {/* PAGE: OVERVIEW */}
+                {page === 'overview' && (
+                  <>
+                    <OverviewClusterStrip
+                      servers={config.servers}
+                      hosts={hosts}
+                      containers={containers}
+                      apps={combinedApps}
+                      appHealth={appHealth}
+                      tailscalePeers={overview?.tailscalePeers}
+                      auditCriticalCount={auditCriticalCount}
+                      onNavigateServers={(serverId) => {
+                        setServersHostFilter(serverId ?? null);
+                        setServersSectionTab('nodes');
+                        navigate('servers');
+                      }}
+                      onInspectUpdates={() => {
+                        setServersSectionTab('containers');
+                        navigate('servers');
+                      }}
+                      onNavigateApps={() => navigate('apps')}
+                      onNavigateAudit={() => navigate('audit')}
+                      onOpenTailmesh={() => navigate('tailmesh')}
+                    />
 
-                <section className="@container">
-                  <div className={`grid gap-4 ${serverGridCols}`}>
-                    {config.servers.map((server) => (
-                      <ServerCard
-                        key={server.id}
-                        server={server}
-                        telemetry={hosts[server.id]}
-                        cpuHistory={cpuHistory[server.id] || []}
-                        showMascots={appearance.showMascots}
-                        compact={appearance.compactCards}
-                        readOnly={config.readOnly}
-                        hostFsPrefix={config.hostFsPrefix}
-                        onOpenTerminal={openTerminal}
-                        onBrowseFiles={(srv) => openFiles(srv.id)}
-                        onInspectDisks={(id) => {
-                          setServersHostFilter(id);
-                          setServersSectionTab('nodes');
-                          navigate('servers');
-                        }}
-                        onDiagnoseHost={(id) => openDoctor('all', id)}
-                      />
-                    ))}
-                  </div>
-                </section>
+                    <section className="@container">
+                      <div className={`grid gap-4 ${serverGridCols}`}>
+                        {config.servers.map((server) => (
+                          <ServerCard
+                            key={server.id}
+                            server={server}
+                            telemetry={hosts[server.id]}
+                            cpuHistory={cpuHistory[server.id] || []}
+                            showMascots={appearance.showMascots}
+                            compact={appearance.compactCards}
+                            readOnly={config.readOnly}
+                            hostFsPrefix={config.hostFsPrefix}
+                            onOpenTerminal={openTerminal}
+                            onBrowseFiles={(srv) => openFiles(srv.id)}
+                            onInspectDisks={(id) => {
+                              setServersHostFilter(id);
+                              setServersSectionTab('nodes');
+                              navigate('servers');
+                            }}
+                            onDiagnoseHost={(id) => openDoctor('all', id)}
+                          />
+                        ))}
+                      </div>
+                    </section>
 
-                <NetworkSyncWidgets
-                  adguard={overview?.adguard}
-                  syncthing={overview?.syncthing}
-                  onConfigureSecret={(insightType) =>
-                    openSettings('integrations', getSecretKeyForInsightType(insightType) ?? null)
-                  }
-                  onRunDiagnostics={(category) => openDoctor(category, null)}
-                />
+                    <NetworkSyncWidgets
+                      adguard={overview?.adguard}
+                      syncthing={overview?.syncthing}
+                      onConfigureSecret={(insightType) =>
+                        openSettings('integrations', getSecretKeyForInsightType(insightType) ?? null)
+                      }
+                      onRunDiagnostics={(category) => openDoctor(category, null)}
+                    />
 
-                <MediaServiceWidgets
-                  immich={appInsights.immich}
-                  jellyfin={appInsights.jellyfin}
-                  immichHealth={appHealth.immich}
-                  jellyfinHealth={appHealth.jellyfin}
-                  immichApp={combinedApps.find((a) => a.id === 'immich')}
-                  jellyfinApp={combinedApps.find((a) => a.id === 'jellyfin')}
-                  onConfigureSecret={(insightType) =>
-                    openSettings('integrations', getSecretKeyForInsightType(insightType) ?? null)
-                  }
-                  onRunDiagnostics={(category) => openDoctor(category, null)}
-                />
-              </>
-            )}
+                    <MediaServiceWidgets
+                      immich={appInsights.immich}
+                      jellyfin={appInsights.jellyfin}
+                      immichHealth={appHealth.immich}
+                      jellyfinHealth={appHealth.jellyfin}
+                      immichApp={combinedApps.find((a) => a.id === 'immich')}
+                      jellyfinApp={combinedApps.find((a) => a.id === 'jellyfin')}
+                      onConfigureSecret={(insightType) =>
+                        openSettings('integrations', getSecretKeyForInsightType(insightType) ?? null)
+                      }
+                      onRunDiagnostics={(category) => openDoctor(category, null)}
+                    />
+                  </>
+                )}
 
-            {/* PAGE: APPS & INSIGHTS */}
-            {page === 'apps' && (
-              <AppsAndInsights
-                apps={config.apps}
-                discoveredApps={discoveredApps}
-                servers={config.servers}
-                hosts={hosts}
-                containers={containers}
-                appHealth={appHealth}
-                appInsights={appInsights}
-                adguard={overview?.adguard}
-                syncthing={overview?.syncthing}
-                selectedHostFilter={appsHostFilter}
-                searchQuery={searchQuery}
-                compact={appearance.compactCards}
-                onSelectHostFilter={setAppsHostFilter}
-                onSearchChange={setSearchQuery}
-                onOpenLogs={openLogs}
-                onConfigureSecret={(insightType) =>
-                  openSettings('integrations', getSecretKeyForInsightType(insightType) ?? null)
-                }
-                onRunDiagnostics={(category) => openDoctor(category, null)}
-              />
-            )}
+                {/* PAGE: APPS & INSIGHTS */}
+                {page === 'apps' && (
+                  <AppsAndInsights
+                    apps={config.apps}
+                    discoveredApps={discoveredApps}
+                    servers={config.servers}
+                    hosts={hosts}
+                    containers={containers}
+                    appHealth={appHealth}
+                    appInsights={appInsights}
+                    adguard={overview?.adguard}
+                    syncthing={overview?.syncthing}
+                    selectedHostFilter={appsHostFilter}
+                    searchQuery={searchQuery}
+                    compact={appearance.compactCards}
+                    onSelectHostFilter={setAppsHostFilter}
+                    onSearchChange={setSearchQuery}
+                    onOpenLogs={openLogs}
+                    onConfigureSecret={(insightType) =>
+                      openSettings('integrations', getSecretKeyForInsightType(insightType) ?? null)
+                    }
+                    onRunDiagnostics={(category) => openDoctor(category, null)}
+                  />
+                )}
 
-            {/* PAGE: FLOWS */}
-            {page === 'flows' && (
-              <FlowTopology
-                flows={config.flows}
-                selectedFlowId={activeFlowId}
-                onSelectFlow={setActiveFlowId}
-                containers={containers}
-                appHealth={appHealth}
-                appInsights={appInsights}
-                hosts={hosts}
-                servers={config.servers}
-                readOnly={config.readOnly}
-                dozzleUrl={config.integrations.dozzleUrl}
-                onOpenLogs={openLogs}
-                onOpenTerminal={openTerminal}
-                onOpenGoblinEasterEgg={() => setGoblinOpen(true)}
-              />
-            )}
+                {/* PAGE: FLOWS */}
+                {page === 'flows' && (
+                  <FlowTopology
+                    flows={config.flows}
+                    selectedFlowId={activeFlowId}
+                    onSelectFlow={setActiveFlowId}
+                    containers={containers}
+                    appHealth={appHealth}
+                    appInsights={appInsights}
+                    hosts={hosts}
+                    servers={config.servers}
+                    readOnly={config.readOnly}
+                    dozzleUrl={config.integrations.dozzleUrl}
+                    onOpenLogs={openLogs}
+                    onOpenTerminal={openTerminal}
+                    onOpenGoblinEasterEgg={() => setGoblinOpen(true)}
+                  />
+                )}
 
-            {/* PAGE: TAILMESH */}
-            {page === 'tailmesh' && (
-              <TailmeshView
-                config={config}
-                demoMode={config.demoMode}
-                staticMode={staticDemo}
-                viewMode={tailmeshViewMode}
-                refreshIntervalMs={appearance.refreshIntervalSec * 1000}
-                overviewTimestamp={overview?.timestamp}
-                onChangeViewMode={setTailmeshViewMode}
-                onViewHost={(serverId) => {
-                  setServersHostFilter(serverId);
-                  setServersSectionTab('nodes');
-                  navigate('servers');
-                }}
-                onViewSecurityFindings={(nodeId) => {
-                  setAuditNodeFilter(nodeId ?? null);
-                  navigate('audit');
-                }}
-                onOpenTerminal={openTerminal}
-              />
-            )}
+                {/* PAGE: TAILMESH */}
+                {page === 'tailmesh' && (
+                  <TailmeshView
+                    config={config}
+                    demoMode={config.demoMode}
+                    staticMode={staticDemo}
+                    viewMode={tailmeshViewMode}
+                    refreshIntervalMs={appearance.refreshIntervalSec * 1000}
+                    overviewTimestamp={overview?.timestamp}
+                    onChangeViewMode={setTailmeshViewMode}
+                    onViewHost={(serverId) => {
+                      setServersHostFilter(serverId);
+                      setServersSectionTab('nodes');
+                      navigate('servers');
+                    }}
+                    onViewSecurityFindings={(nodeId) => {
+                      setAuditNodeFilter(nodeId ?? null);
+                      navigate('audit');
+                    }}
+                    onOpenTerminal={openTerminal}
+                  />
+                )}
 
-            {/* PAGE: SECURITY AUDIT */}
-            {page === 'audit' && (
-              <SecurityAuditView
-                config={config}
-                demoMode={config.demoMode}
-                staticMode={staticDemo}
-                initialNodeFilter={auditNodeFilter}
-                onAuditUpdated={(res) => {
-                  setAuditCriticalCount(res?.counts.crit ?? 0);
-                }}
-                runTriggerRef={auditRunRef}
-              />
-            )}
+                {/* PAGE: SECURITY AUDIT */}
+                {page === 'audit' && (
+                  <SecurityAuditView
+                    config={config}
+                    demoMode={config.demoMode}
+                    staticMode={staticDemo}
+                    initialNodeFilter={auditNodeFilter}
+                    onAuditUpdated={(res) => {
+                      setAuditCriticalCount(res?.counts.crit ?? 0);
+                    }}
+                    runTriggerRef={auditRunRef}
+                  />
+                )}
 
-            {/* PAGE: SERVERS & DISKS */}
-            {page === 'servers' && (
-              <ServersAndDisks
-                servers={config.servers}
-                hosts={hosts}
-                containers={containers}
-                apps={combinedApps}
-                selectedHostFilter={serversHostFilter}
-                activeTab={serversSectionTab}
-                readOnly={config.readOnly}
-                hostFsPrefix={config.hostFsPrefix}
-                onChangeTab={setServersSectionTab}
-                dozzleUrl={config.integrations.dozzleUrl}
-                wudUrl={config.integrations.wudUrl}
-                onSelectHostFilter={setServersHostFilter}
-                onOpenLogs={openLogs}
-                onOpenTerminal={openTerminal}
-                onBrowseFiles={(serverId, path) => openFiles(serverId, path)}
-                onCheckUpdates={onCheckUpdates}
-                onDiagnoseHost={(id) => openDoctor('all', id)}
-              />
-            )}
+                {/* PAGE: SERVERS & DISKS */}
+                {page === 'servers' && (
+                  <ServersAndDisks
+                    servers={config.servers}
+                    hosts={hosts}
+                    containers={containers}
+                    apps={combinedApps}
+                    selectedHostFilter={serversHostFilter}
+                    activeTab={serversSectionTab}
+                    readOnly={config.readOnly}
+                    hostFsPrefix={config.hostFsPrefix}
+                    onChangeTab={setServersSectionTab}
+                    dozzleUrl={config.integrations.dozzleUrl}
+                    wudUrl={config.integrations.wudUrl}
+                    onSelectHostFilter={setServersHostFilter}
+                    onOpenLogs={openLogs}
+                    onOpenTerminal={openTerminal}
+                    onBrowseFiles={(serverId, path) => openFiles(serverId, path)}
+                    onCheckUpdates={onCheckUpdates}
+                    onDiagnoseHost={(id) => openDoctor('all', id)}
+                  />
+                )}
 
-            {/* PAGE: FILES */}
-            {page === 'files' && (
-              <FileExplorer
-                servers={config.servers}
-                hosts={hosts}
-                selectedServerId={filesTarget.serverId || config.servers[0]?.id || ''}
-                initialPath={filesTarget.path || '~'}
-                navigationNonce={filesTarget.nonce}
-                pinRequired={config.terminalPinRequired}
-                demoMode={config.demoMode}
-                staticMode={staticDemo}
-                readOnly={config.readOnly}
-                hostFsPrefix={config.hostFsPrefix}
-                onSelectServer={(serverId) =>
-                  setFilesTarget((prev) => ({ serverId, path: '~', nonce: prev.nonce + 1 }))
-                }
-              />
-            )}
+                {/* PAGE: FILES */}
+                {page === 'files' && (
+                  <FileExplorer
+                    servers={config.servers}
+                    hosts={hosts}
+                    selectedServerId={filesTarget.serverId || config.servers[0]?.id || ''}
+                    initialPath={filesTarget.path || '~'}
+                    navigationNonce={filesTarget.nonce}
+                    pinRequired={config.terminalPinRequired}
+                    demoMode={config.demoMode}
+                    staticMode={staticDemo}
+                    readOnly={config.readOnly}
+                    hostFsPrefix={config.hostFsPrefix}
+                    onSelectServer={(serverId) =>
+                      setFilesTarget((prev) => ({ serverId, path: '~', nonce: prev.nonce + 1 }))
+                    }
+                  />
+                )}
 
-            {/* PAGE: TERMINALS / LOGS */}
-            {page === 'terminals' && (
-              <WorkspaceDrawer
-                tabs={tabs}
-                activeTabId={activeTabId}
-                open={true}
-                fullPage={true}
-                readOnly={config.readOnly}
-                staticMode={staticDemo}
-                servers={config.servers}
-                hosts={hosts}
-                pinRequired={config.terminalPinRequired}
-                dozzleUrl={config.integrations.dozzleUrl}
-                onSelectTab={setActiveTabId}
-                onCloseTab={closeTab}
-                onToggleOpen={() => {}}
-                onOpenTerminal={openTerminal}
-              />
-            )}
-          </div>
+                {/* PAGE: TERMINALS / LOGS */}
+                {page === 'terminals' && (
+                  <WorkspaceDrawer
+                    tabs={tabs}
+                    activeTabId={activeTabId}
+                    open={true}
+                    fullPage={true}
+                    readOnly={config.readOnly}
+                    staticMode={staticDemo}
+                    servers={config.servers}
+                    hosts={hosts}
+                    pinRequired={config.terminalPinRequired}
+                    dozzleUrl={config.integrations.dozzleUrl}
+                    onSelectTab={setActiveTabId}
+                    onCloseTab={closeTab}
+                    onToggleOpen={() => {}}
+                    onOpenTerminal={openTerminal}
+                  />
+                )}
+              </div>
+            </React.Suspense>
+          </ErrorBoundary>
         </main>
 
         {page !== 'terminals' && (
@@ -1139,14 +1191,18 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       />
 
       {/* Easter Egg Blueprint */}
-      <GoblinDiagramModal
-        open={goblinOpen}
-        onClose={() => setGoblinOpen(false)}
-        config={config}
-        hosts={hosts}
-        containers={containers}
-        appHealth={appHealth}
-      />
+      {goblinOpen && (
+        <React.Suspense fallback={null}>
+          <GoblinDiagramModal
+            open={goblinOpen}
+            onClose={() => setGoblinOpen(false)}
+            config={config}
+            hosts={hosts}
+            containers={containers}
+            appHealth={appHealth}
+          />
+        </React.Suspense>
+      )}
 
       {/* Interactive Feature Walkthrough (Static Demo / ?tour=1) */}
       <DemoTourGuide
@@ -1164,16 +1220,20 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       />
 
       {/* Cluster Doctor Diagnostics Drawer */}
-      <DiagnosticsDrawer
-        open={doctorOpen}
-        config={config}
-        staticDemo={staticDemo}
-        initialCategory={doctorCategory}
-        initialServerId={doctorServerId}
-        report={doctorReport}
-        onReportChange={setDoctorReport}
-        onClose={() => setDoctorOpen(false)}
-      />
+      {doctorMounted && (
+        <React.Suspense fallback={null}>
+          <DiagnosticsDrawer
+            open={doctorOpen}
+            config={config}
+            staticDemo={staticDemo}
+            initialCategory={doctorCategory}
+            initialServerId={doctorServerId}
+            report={doctorReport}
+            onReportChange={setDoctorReport}
+            onClose={() => setDoctorOpen(false)}
+          />
+        </React.Suspense>
+      )}
     </div>
   );
 };
@@ -1188,12 +1248,20 @@ export const App: React.FC = () => {
   const [cpuHistory, setCpuHistory] = useState<Record<string, number[]>>({});
   const [loadError, setLoadError] = useState<string | null>(null);
   const [staticDemo, setStaticDemo] = useState<boolean>(() => IS_BUILD_STATIC_DEMO || isUrlDemoRequested());
-  const [authRequired, setAuthRequired] = useState<{ mode: 'proxy' | 'password'; reason?: string } | null>(null);
+  const [authRequired, setAuthRequired] = useState<{
+    mode: 'proxy' | 'password';
+    reason?: string;
+  } | null>(null);
   const [passwordInput, setPasswordInput] = useState('');
   const [loginError, setLoginError] = useState('');
   const [loggingIn, setLoggingIn] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [lastTickAgeSec, setLastTickAgeSec] = useState(0);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(null);
+  const [streamState, setStreamState] = useState<StreamState>(() =>
+    IS_BUILD_STATIC_DEMO || isUrlDemoRequested() ? 'static' : 'connecting',
+  );
+  const authRequiredRef = useRef(false);
+  authRequiredRef.current = authRequired !== null;
 
   const hasSavedAppearanceRef = useRef<boolean>((() => {
     try {
@@ -1220,7 +1288,7 @@ export const App: React.FC = () => {
   const applyOverviewSnapshot = useCallback((data: OverviewPayload) => {
     setOverview(data);
     setLoadError(null);
-    setLastTickAgeSec(0);
+    setLastUpdatedAt(Date.now());
     setCpuHistory((prev) => {
       const next: Record<string, number[]> = { ...prev };
       for (const [id, host] of Object.entries(data.hosts)) {
@@ -1244,8 +1312,14 @@ export const App: React.FC = () => {
     try {
       const res = await fetch(`/api/config${demoSuffix}`);
       if (res.status === 401) {
-        const body = (await res.json().catch(() => ({}))) as { authMode?: 'proxy' | 'password'; error?: string };
-        setAuthRequired({ mode: body.authMode || 'password', reason: body.error });
+        const body = (await res.json().catch(() => ({}))) as {
+          authMode?: 'proxy' | 'password';
+          error?: string;
+        };
+        setAuthRequired({
+          mode: body.authMode || 'password',
+          reason: body.error,
+        });
         setConfig(null);
         return false;
       }
@@ -1300,8 +1374,14 @@ export const App: React.FC = () => {
         const qs = params.toString();
         const res = await fetch(`/api/overview${qs ? `?${qs}` : ''}`);
         if (res.status === 401) {
-          const body = (await res.json().catch(() => ({}))) as { authMode?: 'proxy' | 'password'; error?: string };
-          setAuthRequired({ mode: body.authMode || 'password', reason: body.error });
+          const body = (await res.json().catch(() => ({}))) as {
+            authMode?: 'proxy' | 'password';
+            error?: string;
+          };
+          setAuthRequired({
+            mode: body.authMode || 'password',
+            reason: body.error,
+          });
           return;
         }
         if (!res.ok) throw new Error(`Overview error (${res.status})`);
@@ -1319,13 +1399,37 @@ export const App: React.FC = () => {
   useEffect(() => {
     let es: EventSource | null = null;
     let hideTimer: number | null = null;
+    let reconnectTimer: number | null = null;
+    let reconnectAttempts = 0;
     let mounted = true;
     let serverReady = false;
 
+    if (staticDemo) setStreamState('static');
+
+    const clearReconnect = () => {
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+    };
+
+    const closeStream = () => {
+      clearReconnect();
+      if (es) {
+        es.close();
+        es = null;
+      }
+    };
+
     const connectStream = () => {
-      if (!mounted || staticDemo || !serverReady || es) return;
-      es = new EventSource(`/api/stream${demoSuffix}`);
-      es.onmessage = (ev) => {
+      if (!mounted || staticDemo || !serverReady || es || authRequiredRef.current) return;
+      const source = new EventSource(`/api/stream${demoSuffix}`);
+      es = source;
+      source.onopen = () => {
+        reconnectAttempts = 0;
+        setStreamState('live');
+      };
+      source.onmessage = (ev) => {
         try {
           const payload = JSON.parse(ev.data) as OverviewPayload;
           applyOverviewSnapshot(payload);
@@ -1333,13 +1437,24 @@ export const App: React.FC = () => {
           // ignore keepalive
         }
       };
-    };
-
-    const closeStream = () => {
-      if (es) {
-        es.close();
+      source.onerror = () => {
+        if (es !== source) return;
+        setStreamState('reconnecting');
+        // CONNECTING means the browser is already retrying; CLOSED means it gave up
+        // (non-200 response such as 401/502), so retry ourselves with backoff.
+        if (source.readyState !== EventSource.CLOSED) return;
+        source.close();
         es = null;
-      }
+        if (!mounted || document.visibilityState === 'hidden') return;
+        const delay = Math.min(30000, 2000 * 2 ** reconnectAttempts);
+        reconnectAttempts += 1;
+        clearReconnect();
+        reconnectTimer = window.setTimeout(() => {
+          reconnectTimer = null;
+          // A plain fetch surfaces 401 (session expired) as the login screen.
+          void fetchOverview().then(() => connectStream());
+        }, delay);
+      };
     };
 
     void fetchConfig().then((ok) => {
@@ -1358,6 +1473,7 @@ export const App: React.FC = () => {
         // Disconnect SSE shortly after hiding the tab so server stops SSH/Docker polling while idle
         hideTimer = window.setTimeout(() => {
           closeStream();
+          setStreamState('paused');
         }, 5000);
       } else {
         if (hideTimer !== null) {
@@ -1365,6 +1481,9 @@ export const App: React.FC = () => {
           hideTimer = null;
         }
         if (!es) {
+          reconnectAttempts = 0;
+          clearReconnect();
+          setStreamState('connecting');
           void fetchOverview();
           connectStream();
         }
@@ -1372,13 +1491,11 @@ export const App: React.FC = () => {
     };
 
     document.addEventListener('visibilitychange', onVisibilityChange);
-    const ageTimer = setInterval(() => setLastTickAgeSec((s) => s + 1), 1000);
     return () => {
       mounted = false;
       document.removeEventListener('visibilitychange', onVisibilityChange);
       if (hideTimer !== null) window.clearTimeout(hideTimer);
       closeStream();
-      clearInterval(ageTimer);
     };
   }, [fetchConfig, fetchOverview, applyOverviewSnapshot, demoSuffix, staticDemo]);
 
@@ -1395,7 +1512,9 @@ export const App: React.FC = () => {
     void fetch('/api/poll-interval', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ intervalMs: appearance.refreshIntervalSec * 1000 }),
+      body: JSON.stringify({
+        intervalMs: appearance.refreshIntervalSec * 1000,
+      }),
     }).catch(() => {});
   }, [appearance.refreshIntervalSec, staticDemo, authRequired]);
 
@@ -1497,7 +1616,10 @@ export const App: React.FC = () => {
             authMode?: 'proxy' | 'password';
             error?: string;
           };
-          setAuthRequired({ mode: body.authMode || 'password', reason: body.error });
+          setAuthRequired({
+            mode: body.authMode || 'password',
+            reason: body.error,
+          });
           return { ok: false, error: body.error || 'Authentication required' };
         }
         const body = (await res.json().catch(() => ({}))) as {
@@ -1600,7 +1722,8 @@ export const App: React.FC = () => {
         loadError={loadError}
         staticDemo={staticDemo}
         refreshing={refreshing}
-        lastTickAgeSec={lastTickAgeSec}
+        lastUpdatedAt={lastUpdatedAt}
+        streamState={streamState}
         appearance={appearance}
         setAppearance={setAppearance}
         onRefresh={() => fetchOverview(true)}

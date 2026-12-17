@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import type { BrandConfig } from '../../../shared/types';
 import { usePrivacy } from '../utils/privacy';
+import { FreshnessIndicator, streamStateLabel, type StreamState } from './FreshnessIndicator';
 
 export type LeftNavPage =
   | 'overview'
@@ -72,6 +73,22 @@ export const WORKSPACE_NAV_GROUPS: Array<{
 
 export const WORKSPACE_NAV_ITEMS: WorkspaceNavItem[] = WORKSPACE_NAV_GROUPS.flatMap((g) => g.items);
 
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+// Badges are visual-only counts (aria-hidden); assistive tech gets this description as sr-only text,
+// so the accessible name is still derived from content and always contains the visible label.
+function navBadgeDescription(
+  id: LeftNavPage,
+  counts: { auditCriticalCount: number; upgradesCount: number; tabsCount: number },
+): string | null {
+  if (id === 'audit' && counts.auditCriticalCount > 0)
+    return plural(counts.auditCriticalCount, 'critical finding', 'critical findings');
+  if (id === 'servers' && counts.upgradesCount > 0)
+    return plural(counts.upgradesCount, 'image update available', 'image updates available');
+  if (id === 'terminals' && counts.tabsCount > 0) return plural(counts.tabsCount, 'open tab', 'open tabs');
+  return null;
+}
+
 interface LeftNavRailProps {
   brand: BrandConfig;
   demoMode: boolean;
@@ -82,7 +99,9 @@ interface LeftNavRailProps {
   activePage: LeftNavPage;
   collapsed: boolean;
   mobileOpen: boolean;
-  lastTickAgeSec: number;
+  lastUpdatedAt: number | null;
+  streamState: StreamState;
+  staleAfterSec: number;
   onCloseMobile: () => void;
   onToggleCollapse: () => void;
   onNavigate: (page: LeftNavPage) => void;
@@ -101,7 +120,9 @@ export const LeftNavRail: React.FC<LeftNavRailProps> = ({
   activePage,
   collapsed,
   mobileOpen,
-  lastTickAgeSec,
+  lastUpdatedAt,
+  streamState,
+  staleAfterSec,
   onCloseMobile,
   onToggleCollapse,
   onNavigate,
@@ -170,17 +191,29 @@ export const LeftNavRail: React.FC<LeftNavRailProps> = ({
               <button
                 type="button"
                 onClick={onToggleDemoMode}
+                data-stream-state={streamState}
                 title={`Switch to ${demoMode ? 'Live telemetry' : 'Demo preview'}`}
                 className="inline-flex items-center gap-1.5 text-xs font-medium ink-2 hover:ink-1 cursor-pointer transition"
               >
                 <span
+                  aria-hidden="true"
                   className={`h-2 w-2 rounded-full ${
-                    demoMode ? 'bg-amber-400' : 'bg-emerald-400 animate-pulse'
+                    demoMode
+                      ? 'bg-amber-400'
+                      : streamState === 'live'
+                        ? 'bg-emerald-400 animate-pulse'
+                        : streamState === 'reconnecting'
+                          ? 'bg-rose-400'
+                          : 'bg-slate-400'
                   }`}
                 />
-                <span>{demoMode ? 'Demo Sandbox' : 'Live Stream'}</span>
+                <span role="status">{streamStateLabel(streamState, demoMode)}</span>
               </button>
-              <span className="font-mono text-[11px] ink-3 tabular-nums">{lastTickAgeSec}s</span>
+              <FreshnessIndicator
+                lastUpdatedAt={lastUpdatedAt}
+                streamState={streamState}
+                staleAfterSec={staleAfterSec}
+              />
             </div>
           )}
         </div>
@@ -203,6 +236,11 @@ export const LeftNavRail: React.FC<LeftNavRailProps> = ({
                     const Icon = item.icon;
                     const active = activePage === item.id;
                     const label = item.id === 'terminals' && readOnly ? 'Logs' : item.label;
+                    const badgeDescription = navBadgeDescription(item.id, {
+                      auditCriticalCount,
+                      upgradesCount,
+                      tabsCount,
+                    });
                     return (
                       <button
                         key={item.id}
@@ -225,30 +263,31 @@ export const LeftNavRail: React.FC<LeftNavRailProps> = ({
                           <span className="relative shrink-0">
                             <Icon className={`w-4 h-4 ${active ? 'ink-1' : 'ink-3 group-hover:ink-1'}`} />
                             {slim && item.id === 'audit' && auditCriticalCount > 0 && (
-                              <span className="absolute -top-1 -right-1 h-2 w-2 rounded-full bg-rose-400" />
+                              <span aria-hidden="true" className="absolute -top-1 -right-1 h-2 w-2 rounded-full bg-rose-400" />
                             )}
                             {slim && item.id === 'servers' && upgradesCount > 0 && (
-                              <span className="absolute -top-1 -right-1 h-2 w-2 rounded-full bg-amber-400" />
+                              <span aria-hidden="true" className="absolute -top-1 -right-1 h-2 w-2 rounded-full bg-amber-400" />
                             )}
                           </span>
-                          {!slim && <span className="truncate">{label}</span>}
+                          <span className={slim ? 'sr-only' : 'truncate'}>{label}</span>
+                          {badgeDescription && <span className="sr-only">, {badgeDescription}</span>}
                         </span>
 
                         {/* Show badges ONLY for active/actionable states */}
                         {!slim && (
                           <>
                             {item.id === 'audit' && auditCriticalCount > 0 && (
-                              <span className="pill-err shrink-0 rounded-full border px-1.5 py-0.5 font-mono text-[11px] leading-none tabular-nums">
+                              <span aria-hidden="true" className="pill-err shrink-0 rounded-full border px-1.5 py-0.5 font-mono text-[11px] leading-none tabular-nums">
                                 {auditCriticalCount}
                               </span>
                             )}
                             {item.id === 'servers' && upgradesCount > 0 && (
-                              <span className="pill-warn shrink-0 rounded-full border px-1.5 py-0.5 font-mono text-[11px] leading-none tabular-nums">
+                              <span aria-hidden="true" className="pill-warn shrink-0 rounded-full border px-1.5 py-0.5 font-mono text-[11px] leading-none tabular-nums">
                                 {upgradesCount}
                               </span>
                             )}
                             {item.id === 'terminals' && tabsCount > 0 && (
-                              <span className="surface-chip shrink-0 rounded-md px-1.5 py-0.5 font-mono text-[11px] ink-1 leading-none tabular-nums">
+                              <span aria-hidden="true" className="surface-chip shrink-0 rounded-md px-1.5 py-0.5 font-mono text-[11px] ink-1 leading-none tabular-nums">
                                 {tabsCount}
                               </span>
                             )}

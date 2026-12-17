@@ -9,6 +9,7 @@ COPY tsconfig.server.json tsconfig.client.json ./
 COPY shared ./shared
 COPY server ./server
 COPY client ./client
+COPY scripts/precompress.mjs ./scripts/precompress.mjs
 
 RUN npm run build
 
