@@ -104,6 +104,9 @@ releases may contain behaviour changes; they are always listed under **Changed**
 
 ### Changed
 
+- README screenshots were recaptured from demo mode to match the current
+  interface. `npm run screenshots` regenerates them from a throwaway demo
+  server.
 - End-to-end journeys and accessibility scans also run in Firefox and WebKit
   (Safari's engine), alongside the Chromium desktop and Pixel 7 projects.
 - The sign-in card focuses the password field on load, announces a rejected

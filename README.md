@@ -61,8 +61,8 @@ Across all views:
 <details>
 <summary>More screenshots</summary>
 
-Captured from a live three-node Tailscale cluster with Privacy Mode enabled, except Security
-Audit, which was captured in demo mode with Privacy Mode enabled.
+Captured at 1440×900 from the built-in demo mode (`DEMO_MODE=true`), so every host, address
+and service shown is synthetic.
 
 | Apps | Flows |
 | :---: | :---: |

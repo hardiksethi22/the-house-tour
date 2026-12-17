@@ -79,6 +79,13 @@ docker run --rm -v "$PWD":/repo:ro --workdir /repo rhysd/actionlint:1.7.12 -colo
 docker run --rm -v "$PWD":/repo:ro ghcr.io/gitleaks/gitleaks:v8.30.1 git /repo --redact --no-banner
 ```
 
+README screenshots in `docs/screenshots/` come from demo mode. After a visible UI change,
+recapture them (starts its own demo server on port 3940):
+
+```bash
+npm run build && npm run screenshots
+```
+
 Performance benchmarks (optional; numbers depend on your machine). See
 [docs/performance.md](docs/performance.md):
 
