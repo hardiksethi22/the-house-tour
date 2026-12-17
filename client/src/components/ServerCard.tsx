@@ -13,6 +13,7 @@ import { HostDetailDrawer } from './HostDetailDrawer';
 import { copyToClipboard } from '../utils/clipboard';
 import { formatConnectionPathLabel, formatRelativeTimestamp } from '../utils/health';
 import { hasLiveHostMetrics as hasLiveHostMetricsFor, isHostProbeFailure } from '../utils/hostMetrics';
+import { formatGbUsage } from '../utils/format';
 import { usePrivacy } from '../utils/privacy';
 
 interface ServerCardProps {
@@ -176,12 +177,12 @@ export const ServerCard: React.FC<ServerCardProps> = ({
 
   const ramSublabel =
     hasLiveHostMetrics && telemetry
-      ? `${telemetry.memoryUsedGb.toFixed(1)}/${telemetry.memoryTotalGb}G`
+      ? formatGbUsage(telemetry.memoryUsedGb, telemetry.memoryTotalGb)
       : `${server.specs.memoryGb}G`;
 
   const diskSublabel =
     telemetry?.diskTotalGb !== undefined
-      ? `${telemetry.diskUsedGb}/${telemetry.diskTotalGb}G`
+      ? formatGbUsage(telemetry.diskUsedGb, telemetry.diskTotalGb)
       : `${server.specs.diskGb ?? '—'}G`;
 
   const metaItems: Array<{ text: string; toneClass?: string }> = [

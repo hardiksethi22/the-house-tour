@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Copy,
   Download,
+  Info,
   RefreshCw,
   RotateCcw,
   Search,
@@ -776,6 +777,8 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
                         <ShieldAlert className="w-4 h-4 text-rose-400" />
                       ) : finding.acceptedRisk ? (
                         <ShieldOff className="w-4 h-4 text-indigo-300" />
+                      ) : finding.severity === 'info' ? (
+                        <Info className="w-4 h-4 text-sky-300" />
                       ) : (
                         <AlertTriangle className="w-4 h-4 text-amber-300" />
                       )}

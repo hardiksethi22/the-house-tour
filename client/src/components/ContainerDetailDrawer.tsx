@@ -10,6 +10,7 @@ import {
 import type { AppConfig, ContainerInfo } from '../../../shared/types';
 import { DetailSideCard } from './DetailSideCard';
 import { formatImageUpdateLabel, formatMemoryMb } from '../utils/format';
+import { formatPercent } from '../utils/hostMetrics';
 import { usePrivacy } from '../utils/privacy';
 
 const KNOWN_RESTART_POLICY_LITERALS = new Set(['no', 'always', 'unless-stopped']);
@@ -189,7 +190,7 @@ export const ContainerDetailDrawer: React.FC<ContainerDetailDrawerProps> = ({
           <div className="flex items-center justify-between gap-2 px-4 py-2.5">
             <span className="ink-3">CPU / Memory</span>
             <span className="font-mono font-medium ink-1 text-right tabular-nums">
-              {container.cpuPercent !== null ? `${container.cpuPercent}%` : '—'} ·{' '}
+              {formatPercent(container.cpuPercent)} ·{' '}
               {formatMemoryMb(container.memoryUsedMb)}
               {container.memoryLimitMb ? ` / ${formatMemoryMb(container.memoryLimitMb)}` : ''}
             </span>
