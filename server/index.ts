@@ -27,6 +27,7 @@ import { getLatestDiagnosticsReport, runHomelabDiagnostics } from './diagnostics
 import { DockerStreamDemuxer } from './dockerDemux.js';
 import {
   downloadServerFile,
+  FileExistsError,
   listServerFiles,
   MAX_UPLOAD_BYTES,
   readServerFile,
@@ -572,10 +573,15 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
         return;
       }
 
+      const overwrite = req.query.overwrite === '1' || req.query.overwrite === 'true';
       try {
-        const result = await uploadServerFile(config, server, rawDir, safeName, data, false);
+        const result = await uploadServerFile(config, server, rawDir, safeName, data, false, { overwrite });
         res.status(201).json({ ok: true, ...result });
       } catch (err) {
+        if (err instanceof FileExistsError) {
+          res.status(409).json({ error: err.message, code: err.code });
+          return;
+        }
         const msg = errorMessage(err);
         const status = msg.toLowerCase().includes('invalid') ? 400 : 502;
         res.status(status).json({ error: msg });

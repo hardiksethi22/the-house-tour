@@ -37,7 +37,7 @@ infrastructure. Press `⌘⇧P` / `Ctrl+Shift+P` there to see Privacy Mode.
 | **Tailmesh** | Your tailnet as a live graph: direct and relayed (DERP) connections, subnet routers, offline peers, on-demand `tailscale ping`, and a reachability matrix derived from your ACL policy. |
 | **Security Audit** | Read-only checks across hosts: firewall exposure, effective `sshd` settings, wildcard listeners, Docker socket exposure and your own isolation assertions. Each finding has evidence, history and copyable remediation commands. Findings can be acknowledged with an expiry. |
 | **Servers & Disks** | Per-host hardware, disk and NFS mount health, and SMART status where it is available. |
-| **Files** | A file browser for configured hosts with previews, downloads and uploads, guarded against path traversal and symlink escapes. Sensitive files (`.env`, private keys and tokens) are refused by default. |
+| **Files** | A file browser for configured hosts with previews, downloads and uploads, guarded against path traversal and symlink escapes. Uploads never silently replace an existing file. Sensitive files (`.env`, private keys and tokens) are refused by default. |
 | **Terminals** | In-browser SSH sessions to configured hosts, with strict host-key verification, idle timeouts and an optional PIN. |
 
 Across all views:

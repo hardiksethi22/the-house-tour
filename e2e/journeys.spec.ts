@@ -141,6 +141,45 @@ test.describe('desktop journeys', () => {
     }
   });
 
+  test('uploading over an existing file asks before replacing it', async ({ page, consoleGuard }) => {
+    consoleGuard.allow(/409/);
+    // Uploads are disabled in Demo Mode, so present a writable config and stub the upload endpoint.
+    await page.route('**/api/config*', async (route) => {
+      const res = await route.fetch();
+      await route.fulfill({ response: res, json: { ...(await res.json()), demoMode: false } });
+    });
+    const uploads: string[] = [];
+    await page.route('**/api/files/upload*', (route) => {
+      const params = new URL(route.request().url()).searchParams;
+      const name = params.get('filename') ?? '';
+      uploads.push(`${name}:${params.get('overwrite') ?? '0'}`);
+      if (name === 'notes.txt' && params.get('overwrite') !== '1') {
+        return route.fulfill({
+          status: 409,
+          json: { error: 'A file named notes.txt already exists', code: 'ERR_FILE_EXISTS' },
+        });
+      }
+      return route.fulfill({ status: 201, json: { ok: true, path: `/home/ops/${name}`, name, size: 1, source: 'sftp' } });
+    });
+
+    await page.goto('/#/files');
+    await page.locator('input[type="file"]').setInputFiles([
+      { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('new notes') },
+      { name: 'fresh.txt', mimeType: 'text/plain', buffer: Buffer.from('fresh') },
+    ]);
+
+    const prompt = page.getByRole('group', { name: /already exists/ });
+    await expect(prompt).toContainText('notes.txt already exists in');
+    await expect(page.getByText(/^Uploaded fresh\.txt to /)).toBeVisible();
+    await expect(prompt.getByRole('button', { name: 'Keep existing' })).toBeFocused();
+    expect(uploads).toEqual(['notes.txt:0', 'fresh.txt:0']);
+
+    await prompt.getByRole('button', { name: 'Replace' }).click();
+    await expect(prompt).toHaveCount(0);
+    await expect(page.getByText(/^Uploaded notes\.txt to /)).toBeVisible();
+    expect(uploads).toEqual(['notes.txt:0', 'fresh.txt:0', 'notes.txt:1']);
+  });
+
   test('live stream recovers after the server rejects the event stream', async ({ page, consoleGuard }) => {
     consoleGuard.allow(/502|EventSource/i);
     await page.route('**/api/stream*', (route) => route.fulfill({ status: 502, body: 'bad gateway' }));

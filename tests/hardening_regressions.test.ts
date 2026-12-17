@@ -23,6 +23,7 @@ import {
 } from '../server/collectors.js';
 import { loadHomelabConfig } from '../server/config.js';
 import {
+  FileExistsError,
   isSensitiveFilename,
   isSftpUnavailableError,
   listLocalDirectory,
@@ -247,6 +248,7 @@ describe('Remote file content cannot execute in the dashboard origin (SEC-15)', 
   it('maps file errors to meaningful HTTP status codes', () => {
     expect(fileErrorStatus(new SensitiveFileAccessError('/x/.env'))).toBe(403);
     expect(fileErrorStatus(new NotRegularFileError('/dev/zero'))).toBe(400);
+    expect(fileErrorStatus(new FileExistsError('/srv/a.txt'))).toBe(409);
     expect(fileErrorStatus(new Error('Path not found: /nope'))).toBe(404);
     expect(fileErrorStatus(new Error('SSH connection refused'))).toBe(502);
   });

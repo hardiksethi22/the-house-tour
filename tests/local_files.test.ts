@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
+  FileExistsError,
   MAX_UPLOAD_BYTES,
   canonicalizeLocalDiskPath,
   listLocalDirectory,
@@ -112,6 +113,16 @@ describe.skipIf(!supportsSymlinks)('Local filesystem root containment', () => {
 
     const home = await uploadLocalFile(server, '~', 'home.txt', Buffer.from('h'), root);
     expect(home.path).toBe('/home/ops/home.txt');
+
+    const clash = await uploadLocalFile(server, '/home/ops/docs', 'new.txt', Buffer.from('stale'), root).catch((e: unknown) => e);
+    expect(clash).toBeInstanceOf(FileExistsError);
+    expect(clash).toMatchObject({ statusCode: 409, message: 'A file named new.txt already exists (/home/ops/docs/new.txt)' });
+    expect(fs.readFileSync(path.join(root, 'home/ops/docs/new.txt'), 'utf8')).toBe('fresh');
+    await uploadLocalFile(server, '/home/ops/docs', 'new.txt', Buffer.from('v2'), root, { overwrite: true });
+    expect(fs.readFileSync(path.join(root, 'home/ops/docs/new.txt'), 'utf8')).toBe('v2');
+    await expect(
+      uploadLocalFile(server, '/home/ops', 'escape-file', Buffer.from('pwn'), root, { overwrite: true }),
+    ).rejects.toThrow(/Refusing to overwrite symlink/);
 
     await expect(uploadLocalFile(server, '/home/ops', 'escape-file', Buffer.from('pwn'), root)).rejects.toThrow(
       /Refusing to overwrite symlink/,

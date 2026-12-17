@@ -57,6 +57,20 @@ const SENSITIVE_NAME_RE =
   /^(?:\.env(?:\..+)?|id_(?:ed25519|rsa|ecdsa|dsa)(?:\..*)?|authorized_keys|shadow|gshadow|master\.key)$/i;
 const SENSITIVE_SUBSTR_RE = /(?:\.pem|\.key|\.p12|\.pfx|\.kdbx|secret|credential|token|\.kubeconfig)$/i;
 
+interface UploadConflict {
+  serverId: string;
+  dir: string;
+  files: File[];
+}
+
+function describeUploadConflict(conflict: UploadConflict): string {
+  const names = conflict.files.map((f) => f.name);
+  if (names.length === 1) return `${names[0]} already exists in ${conflict.dir}.`;
+  const shown = names.slice(0, 3).join(', ');
+  const more = names.length > 3 ? ` and ${names.length - 3} more` : '';
+  return `${names.length} files already exist in ${conflict.dir}: ${shown}${more}.`;
+}
+
 function isSensitiveFilenameClient(name: string): boolean {
   return SENSITIVE_NAME_RE.test(name) || SENSITIVE_SUBSTR_RE.test(name);
 }
@@ -130,6 +144,8 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
   const [downloading, setDownloading] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [uploadStatus, setUploadStatus] = useState<string | null>(null);
+  const [uploadConflict, setUploadConflict] = useState<UploadConflict | null>(null);
+  const keepExistingRef = useRef<HTMLButtonElement | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const [previewDragY, setPreviewDragY] = useState(0);
   const [previewDragging, setPreviewDragging] = useState(false);
@@ -139,6 +155,11 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
   );
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const canUpload = !readOnly && !staticMode && !demoMode;
+  const visibleConflict = uploadConflict && uploadConflict.serverId === activeServerId ? uploadConflict : null;
+
+  useEffect(() => {
+    if (visibleConflict) keepExistingRef.current?.focus();
+  }, [visibleConflict]);
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
@@ -351,28 +372,36 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
     }
   };
 
-  const uploadFiles = async (fileList: FileList | File[]) => {
+  const uploadFiles = async (
+    fileList: FileList | File[],
+    options: { overwrite?: boolean; serverId?: string; dir?: string } = {},
+  ) => {
     const files = Array.from(fileList);
-    if (!activeServerId || files.length === 0) return;
+    const serverId = options.serverId ?? activeServerId;
+    if (!serverId || files.length === 0) return;
     if (!canUpload) {
       setListError(readOnly ? 'File uploads are disabled in READ_ONLY mode' : 'File uploads are disabled in Demo Mode');
       return;
     }
-    const targetDir = listing?.serverId === activeServerId ? listing.path : location.path;
+    const targetDir = options.dir ?? (listing?.serverId === serverId ? listing.path : location.path);
     setUploading(true);
     setListError(null);
     setUploadStatus(null);
+    setUploadConflict(null);
     let uploadedCount = 0;
+    let lastUploaded = '';
+    const conflicts: File[] = [];
 
     try {
       for (let i = 0; i < files.length; i++) {
         const f = files[i];
         setUploadStatus(`Uploading ${f.name} (${i + 1}/${files.length})...`);
         const params = new URLSearchParams({
-          serverId: activeServerId,
+          serverId,
           path: targetDir || '~',
           filename: f.name,
         });
+        if (options.overwrite) params.set('overwrite', '1');
         const res = await fetch(`/api/files/upload?${params.toString()}`, {
           method: 'POST',
           headers: {
@@ -385,15 +414,27 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
           setUnlocked(false);
           return;
         }
-        const payload = (await res.json().catch(() => ({}))) as { error?: string; size?: number };
+        const payload = (await res.json().catch(() => ({}))) as { error?: string; code?: string; size?: number };
+        if (res.status === 409 && payload.code === 'ERR_FILE_EXISTS' && !options.overwrite) {
+          conflicts.push(f);
+          continue;
+        }
         if (!res.ok) {
           throw new Error(payload.error || `Upload failed for ${f.name} (${res.status})`);
         }
         uploadedCount++;
+        lastUploaded = f.name;
+      }
+      if (conflicts.length > 0) {
+        setUploadConflict({ serverId, dir: targetDir || '~', files: conflicts });
+      }
+      if (uploadedCount === 0) {
+        setUploadStatus(null);
+        return;
       }
       setUploadStatus(
         uploadedCount === 1
-          ? `Uploaded ${files[0].name} to ${targetDir}`
+          ? `Uploaded ${lastUploaded} to ${targetDir}`
           : `Uploaded ${uploadedCount} files to ${targetDir}`,
       );
       setRefreshNonce((n) => n + 1);
@@ -840,12 +881,52 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
             </div>
           </div>
 
-          {(uploadStatus || listError) && (
+          {(uploadStatus || listError || visibleConflict) && (
             <div className="px-3.5 sm:px-4 pt-3 space-y-2">
               {uploadStatus && (
                 <div className="pill-ok flex items-center gap-2 rounded-2xl border px-3.5 py-2 text-xs">
                   <Upload className="w-3.5 h-3.5 shrink-0" />
                   <span className="truncate">{privacy.redactPath(uploadStatus)}</span>
+                </div>
+              )}
+
+              {visibleConflict && (
+                <div
+                  role="group"
+                  aria-labelledby="upload-conflict-message"
+                  className="pill-warn flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-3.5 py-2 text-xs"
+                >
+                  <span id="upload-conflict-message" role="alert" className="inline-flex items-center gap-2 min-w-0">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                    <span className="min-w-0 break-words">
+                      {describeUploadConflict({ ...visibleConflict, dir: privacy.redactPath(visibleConflict.dir) })}
+                    </span>
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 shrink-0">
+                    <button
+                      ref={keepExistingRef}
+                      type="button"
+                      onClick={() => setUploadConflict(null)}
+                      className="liquid-pill inline-flex items-center rounded-full px-2.5 py-1 text-[11px] font-medium cursor-pointer"
+                    >
+                      Keep existing
+                    </button>
+                    <button
+                      type="button"
+                      disabled={uploading}
+                      onClick={() =>
+                        void uploadFiles(visibleConflict.files, {
+                          overwrite: true,
+                          serverId: visibleConflict.serverId,
+                          dir: visibleConflict.dir,
+                        })
+                      }
+                      className="liquid-pill inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      <Upload className="w-3 h-3" />
+                      {visibleConflict.files.length === 1 ? 'Replace' : `Replace ${visibleConflict.files.length}`}
+                    </button>
+                  </span>
                 </div>
               )}
 
