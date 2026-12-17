@@ -314,16 +314,143 @@ export function evaluateRequestAuth(req: IncomingMessage): AuthEvaluation {
   return { authenticated: false, mode: trustProxy ? 'proxy' : 'password', reason: 'Unauthorized' };
 }
 
-export function isAllowedWsOrigin(req: IncomingMessage): boolean {
-  const origin = req.headers.origin;
-  if (!origin) {
-    return process.env.REQUIRE_WS_ORIGIN !== 'true';
+export interface ParsedHostHeader {
+  hostWithBrackets: string;
+  hostname: string;
+  port: string;
+}
+
+/**
+ * Parse an HTTP Host header or ALLOWED_HOSTS entry without allowing userinfo, paths, or obfuscated IP integers.
+ */
+export function parseHostHeader(rawHost?: string | string[]): ParsedHostHeader | null {
+  const value = Array.isArray(rawHost) ? (rawHost.length === 1 ? rawHost[0] : '') : rawHost;
+  if (!value) return null;
+  const trimmed = value.trim().toLowerCase();
+  if (!trimmed || /[\s/@?#\\,]/.test(trimmed)) return null;
+
+  let rawHostPart: string;
+  let port = '';
+  let bracketedIpv6 = false;
+
+  if (trimmed.startsWith('[')) {
+    const closeIdx = trimmed.indexOf(']');
+    if (closeIdx <= 1) return null;
+    rawHostPart = trimmed.slice(1, closeIdx);
+    bracketedIpv6 = true;
+    const rest = trimmed.slice(closeIdx + 1);
+    if (rest) {
+      if (!rest.startsWith(':')) return null;
+      port = rest.slice(1);
+    }
+  } else {
+    const firstColon = trimmed.indexOf(':');
+    const lastColon = trimmed.lastIndexOf(':');
+    if (firstColon !== -1 && firstColon !== lastColon) {
+      return null;
+    }
+    if (firstColon !== -1) {
+      rawHostPart = trimmed.slice(0, firstColon);
+      port = trimmed.slice(firstColon + 1);
+    } else {
+      rawHostPart = trimmed;
+    }
+  }
+
+  if (!rawHostPart) return null;
+  if (port) {
+    if (!/^\d+$/.test(port)) return null;
+    const portNum = Number(port);
+    if (portNum < 1 || portNum > 65535) return null;
+  }
+
+  if (bracketedIpv6) {
+    if (net.isIP(rawHostPart) !== 6) return null;
+    return { hostWithBrackets: `[${rawHostPart}]`, hostname: rawHostPart, port };
+  }
+
+  // Reject decimal/hex/octal integer host tricks; allow exact IPv4 literals or valid DNS hostnames
+  if (net.isIP(rawHostPart) === 4) {
+    return { hostWithBrackets: rawHostPart, hostname: rawHostPart, port };
+  }
+  if (/^\d+$/.test(rawHostPart) || /^0x[0-9a-f]+$/i.test(rawHostPart)) {
+    return null;
+  }
+
+  try {
+    const parsed = new URL(`http://${rawHostPart}${port ? `:${port}` : ''}`);
+    if (parsed.hostname.toLowerCase() !== rawHostPart) return null;
+    return { hostWithBrackets: rawHostPart, hostname: rawHostPart, port };
+  } catch {
+    return null;
+  }
+}
+
+export function isAllowedHost(req: IncomingMessage): boolean {
+  const parsedHost = parseHostHeader(req.headers.host);
+  if (!parsedHost) return false;
+
+  if (getAuthMode() !== 'none') {
+    return true;
+  }
+
+  if (parsedHost.hostname === 'localhost' || net.isIP(parsedHost.hostname) !== 0) {
+    return true;
+  }
+
+  const allowedEnv = process.env.ALLOWED_HOSTS?.trim();
+  if (!allowedEnv) return false;
+
+  const allowedEntries = allowedEnv
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+
+  for (const entry of allowedEntries) {
+    const parsedEntry = parseHostHeader(entry);
+    if (!parsedEntry) continue;
+    if (parsedEntry.hostWithBrackets !== parsedHost.hostWithBrackets) continue;
+    if (!parsedEntry.port || parsedEntry.port === parsedHost.port) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+export function isAllowedOrigin(
+  req: IncomingMessage,
+  options?: { requireOriginEnv?: string },
+): boolean {
+  const rawOrigin = Array.isArray(req.headers.origin)
+    ? req.headers.origin.length === 1
+      ? req.headers.origin[0]
+      : ''
+    : req.headers.origin;
+
+  if (rawOrigin === undefined) {
+    const envName = options?.requireOriginEnv;
+    return envName ? process.env[envName] !== 'true' : true;
+  }
+  if (!rawOrigin || rawOrigin.endsWith('/')) {
+    return false;
   }
 
   let parsedOrigin: URL;
   try {
-    parsedOrigin = new URL(origin);
+    parsedOrigin = new URL(rawOrigin);
   } catch {
+    return false;
+  }
+
+  if (
+    (parsedOrigin.protocol !== 'http:' && parsedOrigin.protocol !== 'https:') ||
+    parsedOrigin.username ||
+    parsedOrigin.password ||
+    parsedOrigin.pathname !== '/' ||
+    parsedOrigin.search ||
+    parsedOrigin.hash
+  ) {
     return false;
   }
 
@@ -333,16 +460,45 @@ export function isAllowedWsOrigin(req: IncomingMessage): boolean {
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
-    if (allowed.some((item) => item === origin || item === parsedOrigin.host || item === parsedOrigin.hostname)) {
-      return true;
+    for (const item of allowed) {
+      if (item === rawOrigin) {
+        return true;
+      }
+      try {
+        const parsedItem = new URL(item);
+        if (
+          (parsedItem.protocol === 'http:' || parsedItem.protocol === 'https:') &&
+          !parsedItem.username &&
+          !parsedItem.password &&
+          parsedItem.pathname === '/' &&
+          !parsedItem.search &&
+          !parsedItem.hash &&
+          !item.endsWith('/') &&
+          parsedItem.origin === parsedOrigin.origin
+        ) {
+          return true;
+        }
+      } catch {
+        // Ignore invalid/non-exact entries such as bare hostnames
+      }
     }
   }
 
-  const hostHeader = Array.isArray(req.headers.host) ? req.headers.host[0] : req.headers.host;
-  if (!hostHeader) return false;
-  const requestHostname = hostHeader.split(':')[0].toLowerCase();
-  return (
-    parsedOrigin.host.toLowerCase() === hostHeader.toLowerCase() ||
-    parsedOrigin.hostname.toLowerCase() === requestHostname
-  );
+  const parsedHost = parseHostHeader(req.headers.host);
+  if (!parsedHost) return false;
+  if (parsedOrigin.hostname.toLowerCase() !== parsedHost.hostWithBrackets) {
+    return false;
+  }
+
+  const originDefaultPort = parsedOrigin.protocol === 'https:' ? '443' : '80';
+  const effectiveOriginPort = parsedOrigin.port || originDefaultPort;
+  const effectiveHostPort = parsedHost.port || originDefaultPort;
+  return effectiveOriginPort === effectiveHostPort;
+}
+
+export function isAllowedWsOrigin(req: IncomingMessage): boolean {
+  if (!isAllowedHost(req)) {
+    return false;
+  }
+  return isAllowedOrigin(req, { requireOriginEnv: 'REQUIRE_WS_ORIGIN' });
 }
