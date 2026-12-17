@@ -10,6 +10,7 @@ import {
   hashPasswordScrypt,
   isTrustedProxyRemoteAddress,
   SESSION_COOKIE_NAME,
+  validateStartupSecurity,
 } from '../server/auth.js';
 import { loadHomelabConfig } from '../server/config.js';
 import { createAppRuntime } from '../server/index.js';
@@ -159,6 +160,84 @@ describe('Phase 1 Security Hardening — Finding 1: Proxy Header Spoofing & Bind
 
         const cfgRes = await fetch(`${baseUrl}/api/config`, { headers: { Cookie: cookie } });
         expect(cfgRes.status).toBe(200);
+      },
+    );
+  });
+});
+
+describe('Phase 1 Security Hardening — Finding 2: Insecure Defaults & /api/mode Lock', () => {
+  it('blocks POST /api/mode when READ_ONLY=true', async () => {
+    await startTestServer(
+      { READ_ONLY: 'true', DEMO_MODE: 'true' },
+      async (baseUrl) => {
+        const res = await fetch(`${baseUrl}/api/mode`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ demoMode: false }),
+        });
+        expect(res.status).toBe(403);
+
+        const cfgRes = await fetch(`${baseUrl}/api/config`);
+        const cfg = (await cfgRes.json()) as { demoMode: boolean };
+        expect(cfg.demoMode).toBe(true);
+      },
+    );
+  });
+
+  it('blocks switching demo -> live via POST /api/mode when HOST is non-loopback and auth is off', async () => {
+    await startTestServer(
+      {
+        HOST: '0.0.0.0',
+        DEMO_MODE: 'true',
+        TRUST_PROXY_AUTH: undefined,
+        ADMIN_PASSWORD_HASH: undefined,
+        ALLOW_INSECURE_NO_AUTH: undefined,
+      },
+      async (baseUrl) => {
+        const res = await fetch(`${baseUrl}/api/mode`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ demoMode: false }),
+        });
+        expect(res.status).toBe(403);
+
+        const health = await fetch(`${baseUrl}/api/health`);
+        const body = (await health.json()) as { demoMode: boolean };
+        expect(body.demoMode).toBe(true);
+      },
+    );
+  });
+
+  it('refuses non-loopback startup without auth (even when READ_ONLY=true), exempts DEMO_MODE, and warns on ALLOW_INSECURE_NO_AUTH', async () => {
+    await withEnv(
+      {
+        TRUST_PROXY_AUTH: undefined,
+        ADMIN_PASSWORD_HASH: undefined,
+        READ_ONLY: 'true',
+        ALLOW_INSECURE_NO_AUTH: undefined,
+      },
+      () => {
+        expect(() => validateStartupSecurity({ bindHost: '0.0.0.0', demoMode: false })).toThrow(
+          /Refusing to start/i,
+        );
+        expect(() => validateStartupSecurity({ bindHost: '100.85.121.99', demoMode: false })).toThrow(
+          /READ_ONLY=true is NOT a substitute/i,
+        );
+        expect(() => validateStartupSecurity({ bindHost: '127.0.0.1', demoMode: false })).not.toThrow();
+        const demoRes = validateStartupSecurity({ bindHost: '0.0.0.0', demoMode: true });
+        expect(demoRes.warning).toContain('DEMO_MODE');
+      },
+    );
+
+    await withEnv(
+      {
+        TRUST_PROXY_AUTH: undefined,
+        ADMIN_PASSWORD_HASH: undefined,
+        ALLOW_INSECURE_NO_AUTH: 'true',
+      },
+      () => {
+        const res = validateStartupSecurity({ bindHost: '0.0.0.0', demoMode: false });
+        expect(res.warning).toContain('ALLOW_INSECURE_NO_AUTH=true');
       },
     );
   });
