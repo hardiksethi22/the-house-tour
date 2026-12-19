@@ -770,6 +770,24 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                           ? 'Jellyfin, *arr services, qBittorrent, Seerr, and WARP are stopped (0 CPU/RAM).'
                           : 'Stops Jellyfin, Radarr, Sonarr, Prowlarr, qBittorrent, Seerr & WARP without losing config.'}
                       </p>
+                      <div className="flex flex-wrap gap-1 pt-0.5">
+                        {containers
+                          .filter((c) => c.serverId === st.serverId && c.project === st.stack)
+                          .sort((a, b) => a.name.localeCompare(b.name))
+                          .map((c) => (
+                            <span
+                              key={`ks-svc-${c.id}`}
+                              className="liquid-glass-subtle inline-flex items-center gap-1 rounded-lg border border-white/[0.06] px-2 py-0.5 font-mono text-[10.5px] ink-2"
+                            >
+                              <span
+                                className={`h-1.5 w-1.5 rounded-full ${
+                                  c.state === 'running' ? 'bg-emerald-400' : 'bg-zinc-500'
+                                }`}
+                              />
+                              {c.name === 'warp' ? 'WARP' : c.name}
+                            </span>
+                          ))}
+                      </div>
                     </div>
                     <button
                       type="button"
@@ -790,8 +808,8 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                           ? 'Starting Stack…'
                           : 'Stopping Stack…'
                         : st.killed
-                          ? 'Start Media Stack'
-                          : 'Kill Media Stack'}
+                          ? `Start Media Stack (${st.total})`
+                          : `Kill Media Stack (${st.total})`}
                     </button>
                   </div>
                 );

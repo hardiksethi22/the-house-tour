@@ -27,7 +27,7 @@ import { DetailSideCard } from './DetailSideCard';
 import {
   getMediaStackStates,
   getServiceHealthPresentation,
-  isKilledMediaStackContainer,
+  isAppInKilledMediaStack,
 } from '../utils/health';
 import { formatPercent, summarizeClusterResources } from '../utils/hostMetrics';
 import { usePrivacy } from '../utils/privacy';
@@ -108,10 +108,7 @@ export function buildClusterAttentionItems({
   );
 
   const downApps = apps.filter((a) => {
-    const linked = a.containerName
-      ? containers.find((c) => c.serverId === a.serverId && c.name === a.containerName)
-      : undefined;
-    if (isKilledMediaStackContainer(linked, killedMediaServers)) return false;
+    if (isAppInKilledMediaStack(a, containers, killedMediaServers)) return false;
     const h = appHealth[a.id];
     return Boolean(h && (h.state === 'unreachable' || h.state === 'offline' || h.reachable === false));
   });
@@ -283,6 +280,11 @@ export const OverviewClusterStrip: React.FC<OverviewClusterStripProps> = ({
 
     const diskPct = diskTotal > 0 ? Math.round((diskUsed / diskTotal) * 100) : null;
 
+    const killedMediaServers = new Set(
+      getMediaStackStates(containers)
+        .filter((s) => s.killed)
+        .map((s) => s.serverId),
+    );
     const totalApps = apps.length;
     const checked = apps.filter((a) => Boolean(appHealth[a.id]));
     const reachable = apps.filter((a) => {
@@ -294,6 +296,7 @@ export const OverviewClusterStrip: React.FC<OverviewClusterStripProps> = ({
     const basic = apps.filter((a) => appHealth[a.id]?.state === 'basic');
     const degraded = apps.filter((a) => appHealth[a.id]?.state === 'degraded');
     const down = apps.filter((a) => {
+      if (isAppInKilledMediaStack(a, containers, killedMediaServers)) return false;
       const h = appHealth[a.id];
       return Boolean(h && (h.state === 'unreachable' || h.state === 'offline' || h.reachable === false));
     });

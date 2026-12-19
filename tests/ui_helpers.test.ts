@@ -18,6 +18,7 @@ import {
   getAutoUpdateBadge,
   getMediaStackStates,
   getServiceHealthPresentation,
+  isAppInKilledMediaStack,
   isInsightAuthAttention,
   isKilledMediaStackContainer,
 } from '../client/src/utils/health.js';
@@ -736,13 +737,18 @@ describe('Service Health Presentation & Cluster Attention Triage', () => {
     const killedContainers: ContainerInfo[] = [
       { ...sampleContainer, id: 'home-node-jellyfin', name: 'jellyfin', project: 'media-stack', state: 'exited' },
       { ...sampleContainer, id: 'home-node-radarr', name: 'radarr', project: 'media-stack', state: 'exited' },
+      { ...sampleContainer, id: 'home-node-warp', name: 'warp', image: 'caomingjun/warp:latest', project: 'media-stack', state: 'exited' },
     ];
     const mediaStates = getMediaStackStates(killedContainers);
     expect(mediaStates).toEqual([
-      { serverId: 'home-node', stack: 'media-stack', total: 2, running: 0, killed: true },
+      { serverId: 'home-node', stack: 'media-stack', total: 3, running: 0, killed: true },
     ]);
     const killedSet = new Set(mediaStates.filter((s) => s.killed).map((s) => s.serverId));
     expect(isKilledMediaStackContainer(killedContainers[0], killedSet)).toBe(true);
+    expect(isKilledMediaStackContainer(killedContainers[2], killedSet)).toBe(true);
+    expect(
+      isAppInKilledMediaStack({ serverId: 'home-node', containerName: 'radarr' }, killedContainers, killedSet),
+    ).toBe(true);
 
     const attentionWhenKilled = buildClusterAttentionItems({
       servers: [

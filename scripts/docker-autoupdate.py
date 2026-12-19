@@ -3,7 +3,7 @@
 Weekly Docker auto-updater for homelab nodes (compose stacks + standalone containers).
 
 - Updates floating-tag images (:latest, :2, :2-alpine, :stable, etc.) and git-backed
-  local-build services (e.g. cctvql) while keeping pinned semver/digest images untouched.
+  local-build services while keeping pinned semver/digest images untouched.
 - Writes an atomic JSON status report readable by The House Tour dashboard.
 - Sends a concise summary notification to ntfy when configured.
 """

@@ -271,3 +271,18 @@ export function isKilledMediaStackContainer(
 ): boolean {
   return Boolean(container && container.project === 'media-stack' && killedServerIds.has(container.serverId));
 }
+
+/**
+ * Returns true when `app` links to a container inside a killed `media-stack`.
+ */
+export function isAppInKilledMediaStack(
+  app: Pick<AppConfig, 'serverId' | 'containerName'>,
+  containers: ReadonlyArray<ContainerInfo>,
+  killedServerIds: ReadonlySet<string>,
+): boolean {
+  if (!app.containerName || killedServerIds.size === 0) return false;
+  const linked = containers.find(
+    (c) => c.serverId === app.serverId && c.name === app.containerName,
+  );
+  return isKilledMediaStackContainer(linked, killedServerIds);
+}
