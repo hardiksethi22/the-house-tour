@@ -13,9 +13,13 @@ import { resolveContainerNetworkMode } from '../client/src/components/ContainerD
 import { WORKSPACE_NAV_GROUPS, WORKSPACE_NAV_ITEMS } from '../client/src/components/LeftNavRail.js';
 import { buildClusterAttentionItems } from '../client/src/components/OverviewInsights.js';
 import {
+  formatAutoUpdateUtc,
   formatConnectionPathLabel,
+  getAutoUpdateBadge,
+  getMediaStackStates,
   getServiceHealthPresentation,
   isInsightAuthAttention,
+  isKilledMediaStackContainer,
 } from '../client/src/utils/health.js';
 import {
   buildStaticDemoAuditLatest,
@@ -693,6 +697,111 @@ describe('Service Health Presentation & Cluster Attention Triage', () => {
     expect(ov.hosts['home-node']?.healthChecks?.some((h) => h.id === 'home-healthcheck')).toBe(
       true,
     );
+    expect(ov.hosts['home-node']?.autoUpdate?.schedule).toBe('Sundays 04:00 UTC');
+
+    expect(
+      getAutoUpdateBadge({
+        schedule: 'Sundays 03:30 UTC',
+        timerActive: true,
+        status: 'ok',
+        checkedCount: 15,
+        updatedCount: 2,
+        upToDateCount: 12,
+        skippedPinnedCount: 1,
+        errorCount: 0,
+        updated: [],
+        pinned: [],
+        errors: [],
+      }),
+    ).toEqual({ label: '2 updated', pillClass: 'pill-ok' });
+
+    expect(
+      getAutoUpdateBadge({
+        schedule: 'Sundays 03:30 UTC',
+        timerActive: false,
+        status: 'scheduled',
+        checkedCount: 0,
+        updatedCount: 0,
+        upToDateCount: 0,
+        skippedPinnedCount: 0,
+        errorCount: 0,
+        updated: [],
+        pinned: [],
+        errors: [],
+      }),
+    ).toEqual({ label: 'timer off', pillClass: 'pill-err' });
+
+    expect(formatAutoUpdateUtc('2026-12-20T03:30:00+00:00')).toBe('2026-12-20 03:30 UTC');
+
+    const killedContainers: ContainerInfo[] = [
+      { ...sampleContainer, id: 'home-node-jellyfin', name: 'jellyfin', project: 'media-stack', state: 'exited' },
+      { ...sampleContainer, id: 'home-node-radarr', name: 'radarr', project: 'media-stack', state: 'exited' },
+    ];
+    const mediaStates = getMediaStackStates(killedContainers);
+    expect(mediaStates).toEqual([
+      { serverId: 'home-node', stack: 'media-stack', total: 2, running: 0, killed: true },
+    ]);
+    const killedSet = new Set(mediaStates.filter((s) => s.killed).map((s) => s.serverId));
+    expect(isKilledMediaStackContainer(killedContainers[0], killedSet)).toBe(true);
+
+    const attentionWhenKilled = buildClusterAttentionItems({
+      servers: [
+        {
+          id: 'home-node',
+          name: 'Home',
+          hostname: 'home',
+          role: 'Media',
+          mascot: 'home-kun',
+          accent: 'peach',
+          os: 'Ubuntu',
+          arch: 'x86_64',
+          tailscaleIp: '100.64.0.20',
+          specs: { cores: 4, cpuModel: 'i5', memoryGb: 16 },
+          metricsMode: 'ssh-linux',
+          sshEnabled: true,
+          dockerEnabled: true,
+          dockerMode: 'tcp',
+        },
+      ],
+      hosts: {
+        'home-node': {
+          serverId: 'home-node',
+          online: true,
+          source: 'live',
+          lastUpdated: '2026-12-19T18:00:00Z',
+          uptime: 'up 5d',
+          cpuPercent: 10,
+          memoryUsedGb: 4,
+          memoryTotalGb: 16,
+          memoryPercent: 25,
+          containersRunning: 0,
+          containersTotal: 2,
+        },
+      },
+      containers: killedContainers,
+      apps: [
+        {
+          id: 'radarr',
+          name: 'Radarr',
+          description: 'Movies',
+          category: 'media',
+          serverId: 'home-node',
+          containerName: 'radarr',
+          url: 'http://100.64.0.20:7878',
+          icon: 'film',
+          accent: 'amber',
+        },
+      ],
+      appHealth: {
+        radarr: {
+          appId: 'radarr',
+          state: 'unreachable',
+          reachable: false,
+          checkedAt: '2026-12-19T18:00:00Z',
+        },
+      },
+    });
+    expect(attentionWhenKilled.find((item) => item.kind === 'down-apps')).toBeUndefined();
 
     const doc = buildStaticDemoDiagnosticsReport(STATIC_DEMO_CONFIG, {
       category: 'syncthing-edge',

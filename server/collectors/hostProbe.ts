@@ -4,6 +4,7 @@ import type {
   DiskMountHealth,
   EdgeAndroidTelemetry,
   EdgeStorageStats,
+  HostAutoUpdateStatus,
   HostServiceCheck,
   HostTelemetry,
   ServerConfig,
@@ -72,6 +73,7 @@ export const LINUX_HOST_HEALTH_PROBE_SCRIPT = [
   'echo "__HC_TS__"; tailscale debug prefs 2>/dev/null | grep -m1 "CorpDNS" || true',
   'echo "__HC_ADGUARD__"; if docker ps --format "{{.Names}}" 2>/dev/null | grep -qi adguard || ss -ltn 2>/dev/null | grep -q ":8083 "; then echo "ADGUARD_HTTP=$(ss -ltn 2>/dev/null | grep -q ":8083 " && echo 1 || echo 0)"; echo "DNS_53=$(ss -lun 2>/dev/null | grep -E "(\\*|0\\.0\\.0\\.0|100\\.[0-9.]+|192\\.168\\.[0-9.]+):53 " >/dev/null && echo 1 || echo 0)"; fi',
   'echo "__HC_DOCKER__"; docker info --format "{{.ServerVersion}}|{{.ContainersRunning}}|{{.Containers}}" 2>/dev/null || true',
+  'echo "__HC_AUTOUPDATE__"; if systemctl list-unit-files docker-autoupdate.timer 2>/dev/null | grep -q docker-autoupdate; then echo "AU_SCHEDULER=systemd"; echo "AU_TIMER=$(systemctl is-active docker-autoupdate.timer 2>/dev/null || echo inactive)"; elif [ -f /hostfs/etc/systemd/system/docker-autoupdate.timer ]; then echo "AU_SCHEDULER=systemd"; if ls /hostfs/etc/systemd/system/timers.target.wants/docker-autoupdate.timer >/dev/null 2>&1; then echo "AU_TIMER=active"; else echo "AU_TIMER=inactive"; fi; elif crontab -l 2>/dev/null | grep -q "docker-autoupdate.py"; then echo "AU_SCHEDULER=cron"; echo "AU_TIMER=active"; fi; for f in /hostfs/var/lib/docker-autoupdate/status.json /var/lib/docker-autoupdate/status.json "$HOME/.local/state/docker-autoupdate/status.json"; do if [ -r "$f" ]; then printf "AU_JSON="; tr -d "\\r\\n" < "$f"; echo ""; break; fi; done',
 ].join('; ');
 
 export const SMART_PROBE_SCRIPT =
@@ -581,12 +583,116 @@ export function parseAndroidEdgeHealth(raw: string): {
   };
 }
 
-export function parseLinuxHostHealth(raw: string, disks: DiskMountHealth[] = []): HostServiceCheck[] {
+function parseLinuxHostAutoUpdateBlock(block: string): HostAutoUpdateStatus | undefined {
+  const trimmed = block.trim();
+  if (!trimmed) return undefined;
+
+  const schedulerRaw = trimmed.match(/^AU_SCHEDULER=(\S+)/m)?.[1];
+  const timerRaw = trimmed.match(/^AU_TIMER=(\S+)/m)?.[1];
+  const jsonLine = trimmed.match(/^AU_JSON=(.+)$/m)?.[1];
+
+  const scheduler: HostAutoUpdateStatus['scheduler'] =
+    schedulerRaw === 'systemd' || schedulerRaw === 'cron' ? schedulerRaw : undefined;
+  const timerActive = timerRaw ? timerRaw === 'active' : undefined;
+
+  let parsed: Record<string, unknown> | null = null;
+  if (jsonLine) {
+    try {
+      const candidate = JSON.parse(jsonLine) as unknown;
+      if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+        parsed = candidate as Record<string, unknown>;
+      }
+    } catch {
+      parsed = null;
+    }
+  }
+
+  if (!parsed && !scheduler && timerActive === undefined) {
+    return undefined;
+  }
+
+  const rawStatus = typeof parsed?.status === 'string' ? parsed.status : undefined;
+  const status: HostAutoUpdateStatus['status'] =
+    rawStatus === 'ok' || rawStatus === 'partial' || rawStatus === 'error'
+      ? rawStatus
+      : timerActive
+        ? 'scheduled'
+        : 'unknown';
+
+  const toEntryArray = (val: unknown): HostAutoUpdateStatus['updated'] =>
+    Array.isArray(val)
+      ? val
+          .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+          .map((item) => ({
+            name: String(item.name || ''),
+            image: String(item.image || ''),
+            ...(typeof item.kind === 'string' ? { kind: item.kind } : {}),
+            ...(typeof item.fromDigest === 'string' ? { fromDigest: item.fromDigest } : {}),
+            ...(typeof item.toDigest === 'string' ? { toDigest: item.toDigest } : {}),
+          }))
+          .filter((item) => Boolean(item.name))
+      : [];
+
+  const toErrorArray = (val: unknown): HostAutoUpdateStatus['errors'] =>
+    Array.isArray(val)
+      ? val
+          .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+          .map((item) => ({
+            name: String(item.name || 'host'),
+            error: String(item.error || 'Unknown error'),
+          }))
+      : [];
+
+  const toRunsArray = (val: unknown): HostAutoUpdateStatus['recentRuns'] =>
+    Array.isArray(val)
+      ? val
+          .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+          .map((item) => ({
+            runAt: String(item.runAt || ''),
+            status: (item.status === 'error' || item.status === 'partial' ? item.status : 'ok') as
+              | 'ok'
+              | 'partial'
+              | 'error',
+            updatedCount: Number(item.updatedCount) || 0,
+            errorCount: Number(item.errorCount) || 0,
+            ...(typeof item.durationSec === 'number' ? { durationSec: item.durationSec } : {}),
+            updatedNames: Array.isArray(item.updatedNames) ? item.updatedNames.map(String) : [],
+          }))
+          .filter((item) => Boolean(item.runAt))
+      : undefined;
+
+  return {
+    ...(typeof parsed?.host === 'string' ? { host: parsed.host } : {}),
+    schedule: typeof parsed?.schedule === 'string' && parsed.schedule ? parsed.schedule : 'Weekly (Sundays)',
+    ...(scheduler ? { scheduler } : {}),
+    ...(timerActive !== undefined ? { timerActive } : {}),
+    ...(typeof parsed?.nextRunAt === 'string' ? { nextRunAt: parsed.nextRunAt } : {}),
+    ...(typeof parsed?.lastRunAt === 'string' ? { lastRunAt: parsed.lastRunAt } : {}),
+    ...(typeof parsed?.durationSec === 'number' ? { durationSec: parsed.durationSec } : {}),
+    status,
+    checkedCount: Number(parsed?.checkedCount) || 0,
+    updatedCount: Number(parsed?.updatedCount) || 0,
+    upToDateCount: Number(parsed?.upToDateCount) || 0,
+    skippedPinnedCount: Number(parsed?.skippedPinnedCount) || 0,
+    errorCount: Number(parsed?.errorCount) || 0,
+    updated: toEntryArray(parsed?.updated),
+    ...(Array.isArray(parsed?.upToDate) ? { upToDate: parsed.upToDate.map(String) } : {}),
+    pinned: toEntryArray(parsed?.pinned),
+    errors: toErrorArray(parsed?.errors),
+    ...(typeof parsed?.prunedSpace === 'string' ? { prunedSpace: parsed.prunedSpace } : {}),
+    recentRuns: toRunsArray(parsed?.recentRuns),
+  };
+}
+
+export function parseLinuxHostHealthReport(
+  raw: string,
+  disks: DiskMountHealth[] = [],
+): { healthChecks: HostServiceCheck[]; autoUpdate?: HostAutoUpdateStatus } {
   const checkedAt = new Date().toISOString();
   const sections: Record<string, string> = {};
   let current = '';
   for (const line of raw.split(/\r?\n/)) {
-    const m = line.match(/^__(HC_SERVICE|HC_TS|HC_ADGUARD|HC_DOCKER)__$/);
+    const m = line.match(/^__(HC_SERVICE|HC_TS|HC_ADGUARD|HC_DOCKER|HC_AUTOUPDATE)__$/);
     if (m) {
       current = m[1];
       sections[current] = '';
@@ -674,5 +780,46 @@ export function parseLinuxHostHealth(raw: string, disks: DiskMountHealth[] = [])
     });
   }
 
-  return checks;
+  const autoUpdate = sections.HC_AUTOUPDATE ? parseLinuxHostAutoUpdateBlock(sections.HC_AUTOUPDATE) : undefined;
+  if (autoUpdate) {
+    const checkStatus: HostServiceCheck['status'] =
+      autoUpdate.status === 'error' || autoUpdate.timerActive === false
+        ? 'offline'
+        : autoUpdate.status === 'partial' || autoUpdate.errorCount > 0
+          ? 'degraded'
+          : 'healthy';
+    const summaryParts = [autoUpdate.schedule];
+    if (autoUpdate.lastRunAt) {
+      summaryParts.push(
+        `${autoUpdate.checkedCount} checked · ${autoUpdate.updatedCount} updated · ${autoUpdate.skippedPinnedCount} pinned`,
+      );
+      if (autoUpdate.errorCount > 0) {
+        summaryParts.push(`${autoUpdate.errorCount} errors`);
+      }
+    } else if (autoUpdate.timerActive) {
+      summaryParts.push(`${autoUpdate.scheduler || 'schedule'} active · awaiting first run`);
+    } else {
+      summaryParts.push('schedule inactive');
+    }
+    const updatedNames = autoUpdate.updated.map((u) => u.name);
+    checks.push({
+      id: 'docker-autoupdate',
+      name: 'Weekly Docker Auto-Update',
+      status: checkStatus,
+      summary: summaryParts.join(' · '),
+      detail:
+        updatedNames.length > 0
+          ? `Updated: ${updatedNames.join(', ')}`
+          : autoUpdate.nextRunAt
+            ? `Next: ${autoUpdate.nextRunAt.slice(0, 16).replace('T', ' ')} UTC`
+            : undefined,
+      checkedAt,
+    });
+  }
+
+  return { healthChecks: checks, autoUpdate };
+}
+
+export function parseLinuxHostHealth(raw: string, disks: DiskMountHealth[] = []): HostServiceCheck[] {
+  return parseLinuxHostHealthReport(raw, disks).healthChecks;
 }

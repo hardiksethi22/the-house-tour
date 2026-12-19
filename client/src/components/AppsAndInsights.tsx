@@ -7,6 +7,8 @@ import {
   ExternalLink,
   KeyRound,
   PackagePlus,
+  Power,
+  RefreshCw,
   ScrollText,
   Search,
   X,
@@ -31,8 +33,10 @@ import {
 } from '../../../shared/autoApps';
 import { formatImageUpdateLabel, formatMemoryMb } from '../utils/format';
 import {
+  getMediaStackStates,
   getServiceHealthPresentation,
   isInsightAuthAttention,
+  isKilledMediaStackContainer,
   type ServiceHealthPresentation,
 } from '../utils/health';
 import { getSecretKeyForInsightType } from '../utils/integrations';
@@ -50,10 +54,12 @@ interface AppsAndInsightsProps {
   selectedHostFilter: string | null;
   searchQuery: string;
   compact?: boolean;
+  readOnly?: boolean;
   onSelectHostFilter: (hostId: string | null) => void;
   onSearchChange: (q: string) => void;
   onOpenLogs: (serverId: string, containerName: string) => void;
   onConfigureSecret?: (insightType: string) => void;
+  onControlStack?: (serverId: string, stack: string, action: 'stop' | 'start') => Promise<void>;
 }
 
 const CATEGORY_ORDER: AppCategory[] = [
@@ -129,16 +135,41 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
   selectedHostFilter,
   searchQuery,
   compact = false,
+  readOnly = false,
   onSelectHostFilter,
   onSearchChange,
   onOpenLogs,
   onConfigureSecret,
+  onControlStack,
 }) => {
   const privacy = usePrivacy();
   const [category, setCategory] = useState<'all' | AppCategory>('all');
   const [showUnmapped, setShowUnmapped] = useState(false);
   const [copiedYamlId, setCopiedYamlId] = useState<string | null>(null);
   const [inspectApp, setInspectApp] = useState<AppConfig | null>(null);
+  const [togglingMediaStack, setTogglingMediaStack] = useState<string | null>(null);
+
+  const mediaStackStates = useMemo(
+    () =>
+      getMediaStackStates(containers).filter(
+        (st) => !selectedHostFilter || st.serverId === selectedHostFilter,
+      ),
+    [containers, selectedHostFilter],
+  );
+  const killedMediaServers = useMemo(
+    () => new Set(mediaStackStates.filter((st) => st.killed).map((st) => st.serverId)),
+    [mediaStackStates],
+  );
+
+  const handleToggleMediaStack = async (serverId: string, action: 'stop' | 'start') => {
+    if (!onControlStack) return;
+    setTogglingMediaStack(serverId);
+    try {
+      await onControlStack(serverId, 'media-stack', action);
+    } finally {
+      setTogglingMediaStack(null);
+    }
+  };
 
   const serverById = useMemo(() => new Map(servers.map((s) => [s.id, s])), [servers]);
 
@@ -454,6 +485,43 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
                   {section.title}
                 </h2>
                 <div className="h-px flex-1 bg-white/[0.07]" />
+                {section.id === 'media' &&
+                  onControlStack &&
+                  mediaStackStates.map((st) => {
+                    const busy = togglingMediaStack === st.serverId;
+                    const nextAction = st.killed ? 'start' : 'stop';
+                    return (
+                      <button
+                        key={`media-ks-${st.serverId}`}
+                        type="button"
+                        disabled={busy || readOnly}
+                        onClick={() => void handleToggleMediaStack(st.serverId, nextAction)}
+                        title={
+                          readOnly
+                            ? 'Disabled in READ_ONLY mode'
+                            : st.killed
+                              ? 'Start Jellyfin & Media stack'
+                              : 'Kill Jellyfin & Media stack to save resources'
+                        }
+                        className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition cursor-pointer disabled:opacity-50 shrink-0 ${
+                          st.killed ? 'pill-ok hover:brightness-110' : 'pill-err hover:brightness-110'
+                        }`}
+                      >
+                        {busy ? (
+                          <RefreshCw className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Power className="w-3 h-3" />
+                        )}
+                        {busy
+                          ? st.killed
+                            ? 'Starting…'
+                            : 'Killing…'
+                          : st.killed
+                            ? 'Start Stack'
+                            : 'Kill Switch'}
+                      </button>
+                    );
+                  })}
                 <span className="font-mono text-xs ink-3 shrink-0">
                   {section.items.length}
                 </span>
@@ -467,22 +535,37 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
                   const linkedContainer = app.containerName
                     ? containerByKey.get(`${app.serverId}:${app.containerName}`)
                     : undefined;
-                  const status = getServiceHealthPresentation(
+                  const isStandbyMedia = isKilledMediaStackContainer(linkedContainer, killedMediaServers);
+                  const rawStatus = getServiceHealthPresentation(
                     app,
                     health,
                     insight,
                     linkedContainer,
                     hosts[app.serverId]?.online,
                   );
+                  const status = isStandbyMedia
+                    ? {
+                        ...rawStatus,
+                        label: 'Standby',
+                        dotClass: 'bg-zinc-500',
+                        reason: 'Media stack killed to save resources',
+                      }
+                    : rawStatus;
                   const hasAuthAttention = Boolean(
                     getSecretKeyForInsightType(app.insightConfig?.type) &&
                       isInsightAuthAttention(insight),
                   );
-                  const attentionBadge = resolveAppAttentionBadge(
-                    status,
-                    linkedContainer,
-                    hasAuthAttention,
-                  );
+                  const attentionBadge = isStandbyMedia
+                    ? {
+                        label: 'Standby',
+                        className: 'surface-chip ink-3 border border-white/[0.08]',
+                        title: 'Media stack is stopped via kill switch',
+                      }
+                    : resolveAppAttentionBadge(
+                        status,
+                        linkedContainer,
+                        hasAuthAttention,
+                      );
 
                   return (
                     <div

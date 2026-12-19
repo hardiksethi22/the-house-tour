@@ -3,6 +3,7 @@ import type {
   AppHealthStatus,
   AppInsight,
   ContainerInfo,
+  HostAutoUpdateStatus,
   ServiceHealthState,
 } from '../../../shared/types';
 
@@ -192,4 +193,81 @@ export function formatRelativeTimestamp(iso?: string): string | null {
   const diffHr = Math.round(diffMin / 60);
   if (diffHr < 48) return `${diffHr}h ago`;
   return `${Math.round(diffHr / 24)}d ago`;
+}
+
+/**
+ * Resolves a concise badge label and Liquid Glass pill style for a host's auto-update state.
+ */
+export function getAutoUpdateBadge(autoUpdate: HostAutoUpdateStatus): {
+  label: string;
+  pillClass: string;
+} {
+  if (autoUpdate.timerActive === false || autoUpdate.status === 'error') {
+    return {
+      label: autoUpdate.timerActive === false ? 'timer off' : 'error',
+      pillClass: 'pill-err',
+    };
+  }
+  if (autoUpdate.status === 'partial' || autoUpdate.errorCount > 0) {
+    return { label: `${autoUpdate.errorCount} error${autoUpdate.errorCount === 1 ? '' : 's'}`, pillClass: 'pill-warn' };
+  }
+  if (autoUpdate.status === 'scheduled') {
+    return { label: 'scheduled', pillClass: 'surface-chip ink-2' };
+  }
+  if (autoUpdate.status === 'ok') {
+    return {
+      label: autoUpdate.updatedCount > 0 ? `${autoUpdate.updatedCount} updated` : 'up to date',
+      pillClass: 'pill-ok',
+    };
+  }
+  return { label: 'unknown', pillClass: 'surface-chip ink-3' };
+}
+
+/**
+ * Formats an ISO UTC timestamp for weekly schedule / run displays.
+ */
+export function formatAutoUpdateUtc(iso?: string): string | null {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  return `${d.toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+}
+
+export interface MediaStackState {
+  serverId: string;
+  stack: string;
+  total: number;
+  running: number;
+  killed: boolean;
+}
+
+/**
+ * Summarizes `media-stack` compose state per server; treats a multi-container stack as
+ * intentionally standby/killed when all containers are exited cleanly.
+ */
+export function getMediaStackStates(containers: ReadonlyArray<ContainerInfo>): MediaStackState[] {
+  const byServer = new Map<string, ContainerInfo[]>();
+  for (const c of containers) {
+    if (c.project !== 'media-stack') continue;
+    const list = byServer.get(c.serverId);
+    if (list) list.push(c);
+    else byServer.set(c.serverId, [c]);
+  }
+  const out: MediaStackState[] = [];
+  for (const [serverId, items] of byServer.entries()) {
+    const running = items.filter((c) => c.state === 'running').length;
+    const killed = items.length >= 2 && running === 0 && items.every((c) => c.state === 'exited');
+    out.push({ serverId, stack: 'media-stack', total: items.length, running, killed });
+  }
+  return out;
+}
+
+/**
+ * Returns true when `container` belongs to a `media-stack` stopped via kill switch.
+ */
+export function isKilledMediaStackContainer(
+  container: ContainerInfo | undefined,
+  killedServerIds: ReadonlySet<string>,
+): boolean {
+  return Boolean(container && container.project === 'media-stack' && killedServerIds.has(container.serverId));
 }

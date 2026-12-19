@@ -22,6 +22,7 @@ import {
   Shield,
   Smartphone,
   Sparkles,
+  Terminal,
   Tv,
   UploadCloud,
   Workflow,
@@ -54,6 +55,7 @@ const ICON_MAP: Record<string, React.ComponentType<{ className?: string }>> = {
   'layout-grid': LayoutGrid,
   smartphone: Smartphone,
   server: Server,
+  terminal: Terminal,
 };
 
 export const AppIcon: React.FC<{ name: string; className?: string }> = ({ name, className = 'w-4 h-4' }) => {

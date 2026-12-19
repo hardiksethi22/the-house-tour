@@ -312,6 +312,45 @@ export interface HostServiceCheck {
   checkedAt?: string;
 }
 
+export interface HostAutoUpdateEntry {
+  name: string;
+  image: string;
+  kind?: string;
+  fromDigest?: string;
+  toDigest?: string;
+}
+
+export interface HostAutoUpdateRunSummary {
+  runAt: string;
+  status: 'ok' | 'partial' | 'error';
+  updatedCount: number;
+  errorCount: number;
+  durationSec?: number;
+  updatedNames: string[];
+}
+
+export interface HostAutoUpdateStatus {
+  host?: string;
+  schedule: string;
+  scheduler?: 'systemd' | 'cron' | 'unknown';
+  timerActive?: boolean;
+  nextRunAt?: string;
+  lastRunAt?: string;
+  durationSec?: number;
+  status: 'ok' | 'partial' | 'error' | 'scheduled' | 'unknown';
+  checkedCount: number;
+  updatedCount: number;
+  upToDateCount: number;
+  skippedPinnedCount: number;
+  errorCount: number;
+  updated: HostAutoUpdateEntry[];
+  upToDate?: string[];
+  pinned: HostAutoUpdateEntry[];
+  errors: Array<{ name: string; error: string }>;
+  prunedSpace?: string;
+  recentRuns?: HostAutoUpdateRunSummary[];
+}
+
 export interface EdgeStorageStats {
   stagedFilesCount?: number;
   stagedSizeMb?: number;
@@ -364,6 +403,7 @@ export interface HostTelemetry {
   temperatureC?: number;
   android?: EdgeAndroidTelemetry;
   healthChecks?: HostServiceCheck[];
+  autoUpdate?: HostAutoUpdateStatus;
   containersRunning: number;
   containersTotal: number;
 }

@@ -33,6 +33,7 @@ import { pruneContainerCaches, sshDockerCache } from './collectors/docker.js';
 import {
   buildUnavailableHost,
   collectServerLive,
+  hostHealthCache,
   lastSeenByServer,
   termuxCache,
 } from './collectors/hostCollector.js';
@@ -65,6 +66,7 @@ export {
   parseAndroidEdgeHealth,
   parseCpuPercent,
   parseLinuxHostHealth,
+  parseLinuxHostHealthReport,
   parseProbeOutput,
 } from './collectors/hostProbe.js';
 export {
@@ -92,6 +94,16 @@ let appProbeCache: {
   discoveredSig: string;
   fetchedAt: number;
 } | null = null;
+
+/**
+ * Drops per-server Docker, host health, and app probe caches after a user-initiated stack toggle.
+ */
+export function invalidateServerCaches(serverId: string): void {
+  sshDockerCache.delete(serverId);
+  hostHealthCache.delete(serverId);
+  termuxCache.delete(serverId);
+  appProbeCache = null;
+}
 
 export async function collectLiveOverview(
   config: HomelabConfig,

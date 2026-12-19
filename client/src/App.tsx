@@ -149,6 +149,7 @@ interface WorkspaceShellProps {
   onRefresh: () => Promise<void>;
   onToggleDemoMode: () => Promise<void>;
   onCheckUpdates: () => Promise<void>;
+  onControlStack?: (serverId: string, stack: string, action: 'stop' | 'start') => Promise<void>;
   onSaveSecrets: (updates: Record<string, string>) => Promise<SaveSecretsResult>;
   onLogout?: () => Promise<void>;
 }
@@ -167,6 +168,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   onRefresh,
   onToggleDemoMode,
   onCheckUpdates,
+  onControlStack,
   onSaveSecrets,
   onLogout,
 }) => {
@@ -704,9 +706,11 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                     selectedHostFilter={appsHostFilter}
                     searchQuery={searchQuery}
                     compact={appearance.compactCards}
+                    readOnly={config.readOnly}
                     onSelectHostFilter={setAppsHostFilter}
                     onSearchChange={setSearchQuery}
                     onOpenLogs={openLogs}
+                    onControlStack={onControlStack}
                     onConfigureSecret={(insightType) =>
                       openSettings('integrations', getSecretKeyForInsightType(insightType) ?? null)
                     }
@@ -788,6 +792,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                     onOpenTerminal={openTerminal}
                     onBrowseFiles={(serverId, path) => openFiles(serverId, path)}
                     onCheckUpdates={onCheckUpdates}
+                    onControlStack={onControlStack}
                     onDiagnoseHost={(id) => openDoctor('all', id)}
                     onViewSecurityFindings={viewSecurityFindings}
                     onShowInTailmesh={showInTailmesh}
@@ -1335,6 +1340,48 @@ export const App: React.FC = () => {
     }
   };
 
+  const controlStack = async (serverId: string, stack: string, action: 'stop' | 'start') => {
+    if (staticDemo) {
+      const nextState = action === 'stop' ? 'exited' : 'running';
+      setOverview((prev) =>
+        prev
+          ? {
+              ...prev,
+              containers: prev.containers.map((c) =>
+                c.serverId === serverId && c.project === stack
+                  ? {
+                      ...c,
+                      state: nextState,
+                      status: action === 'stop' ? 'Exited (0) just now' : 'Up just now',
+                      cpuPercent: action === 'stop' ? 0 : c.cpuPercent,
+                    }
+                  : c,
+              ),
+            }
+          : prev,
+      );
+      return;
+    }
+
+    const res = await fetch(`/api/stacks/control${demoSuffix}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ serverId, stack, action }),
+    });
+    const body = (await res.json().catch(() => ({}))) as {
+      error?: string;
+      overview?: OverviewPayload;
+    };
+    if (!res.ok) {
+      throw new Error(body.error || `Request failed (${res.status})`);
+    }
+    if (body.overview) {
+      applyOverviewSnapshot(body.overview);
+    } else {
+      await fetchOverview(true);
+    }
+  };
+
   const handleSaveSecrets = useCallback(
     async (updates: Record<string, string>): Promise<SaveSecretsResult> => {
       if (!config) {
@@ -1460,6 +1507,7 @@ export const App: React.FC = () => {
         onRefresh={() => fetchOverview(true)}
         onToggleDemoMode={toggleDemoMode}
         onCheckUpdates={checkUpdatesNow}
+        onControlStack={controlStack}
         onSaveSecrets={handleSaveSecrets}
         onLogout={handleLogout}
       />

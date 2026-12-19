@@ -29,6 +29,7 @@ import {
   buildFastProbeScript,
   parseAndroidEdgeHealth,
   parseLinuxHostHealth,
+  parseLinuxHostHealthReport,
   parseProbeOutput,
   parseTailscaleStatusJson,
   probeAppHealth,
@@ -54,6 +55,7 @@ import { findNewerSemverTag, normalizeWudContainerUpdate, parseImageRef } from '
 import { createAppRuntime } from '../server/index.js';
 import { validateAndNormalizeConfig } from '../server/schema.js';
 import { ALLOWED_SECRET_KEYS, getConfiguredSecretKeys, loadSecrets, saveSecrets } from '../server/secrets.js';
+import { controlDockerStack, resolveComposeConfigFiles } from '../server/stackControl.js';
 import { parseSshConfig } from '../server/sshClient.js';
 import { attachWebSockets, CONTAINER_NAME_RE, verifyTerminalPin } from '../server/wsHandlers.js';
 import { formatImageUpdateLabel, formatMemoryMb } from '../client/src/utils/format.js';
@@ -2157,6 +2159,53 @@ describe('Android Edge Telemetry, ProxyJump & AdGuard/Syncthing/Doctor', () => {
     const linuxChecks = parseLinuxHostHealth(rawLinuxHealth);
     expect(linuxChecks).toHaveLength(4);
     expect(linuxChecks.every((c) => c.status === 'healthy')).toBe(true);
+
+    const sampleAutoUpdateJson = JSON.stringify({
+      host: 'oraclecloudserver',
+      schedule: 'Sundays 03:30 UTC',
+      nextRunAt: '2026-12-20T03:30:00+00:00',
+      lastRunAt: '2026-12-19T17:49:31Z',
+      durationSec: 12.4,
+      status: 'ok',
+      checkedCount: 20,
+      updatedCount: 1,
+      upToDateCount: 12,
+      skippedPinnedCount: 7,
+      errorCount: 0,
+      updated: [{ name: 'dozzle', image: 'amir20/dozzle:latest', kind: 'standalone' }],
+      pinned: [{ name: 'immich-server', image: 'ghcr.io/immich-app/immich-server:v4.0.0' }],
+      errors: [],
+      prunedSpace: '512MB',
+      recentRuns: [
+        {
+          runAt: '2026-12-19T17:49:31Z',
+          status: 'ok',
+          updatedCount: 1,
+          errorCount: 0,
+          durationSec: 12.4,
+          updatedNames: ['dozzle'],
+        },
+      ],
+    });
+    const reportOk = parseLinuxHostHealthReport(
+      `${rawLinuxHealth}\n__HC_AUTOUPDATE__\nAU_SCHEDULER=systemd\nAU_TIMER=active\nAU_JSON=${sampleAutoUpdateJson}`,
+    );
+    expect(reportOk.healthChecks).toHaveLength(5);
+    const auCheckOk = reportOk.healthChecks.find((c) => c.id === 'docker-autoupdate');
+    expect(auCheckOk?.status).toBe('healthy');
+    expect(auCheckOk?.detail).toContain('Updated: dozzle');
+    expect(reportOk.autoUpdate?.scheduler).toBe('systemd');
+    expect(reportOk.autoUpdate?.timerActive).toBe(true);
+    expect(reportOk.autoUpdate?.checkedCount).toBe(20);
+    expect(reportOk.autoUpdate?.updated).toHaveLength(1);
+    expect(reportOk.autoUpdate?.recentRuns?.[0]?.updatedNames).toEqual(['dozzle']);
+
+    const reportInactive = parseLinuxHostHealthReport(
+      '__HC_AUTOUPDATE__\nAU_SCHEDULER=systemd\nAU_TIMER=inactive\n',
+    );
+    expect(reportInactive.autoUpdate?.status).toBe('unknown');
+    expect(reportInactive.autoUpdate?.timerActive).toBe(false);
+    expect(reportInactive.healthChecks[0]?.status).toBe('offline');
   });
 
   it('parses ProxyJump without letting wildcard Host * override explicit stanza fields, and normalizes platform/jumpHost in YAML', () => {
@@ -2483,6 +2532,107 @@ describe('Android Edge Telemetry, ProxyJump & AdGuard/Syncthing/Doctor', () => {
       if (prevOverride === undefined) delete process.env.HOMELAB_SECRETS_OVERRIDE;
       else process.env.HOMELAB_SECRETS_OVERRIDE = prevOverride;
       fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('validates compose project paths safely and executes stack start/stop via controlDockerStack and /api/stacks/control', async () => {
+    const lsRaw = JSON.stringify([
+      { Name: 'media-stack', Status: 'running(7)', ConfigFiles: '/DATA/media-stack/docker-compose.yml' },
+      { Name: 'bad-stack', Status: 'running(1)', ConfigFiles: '/DATA/bad;rm -rf/docker-compose.yml' },
+    ]);
+    expect(resolveComposeConfigFiles(lsRaw, 'media-stack')).toEqual([
+      '/DATA/media-stack/docker-compose.yml',
+    ]);
+    expect(() => resolveComposeConfigFiles(lsRaw, 'bad-stack')).toThrow(/Unsafe compose config path/);
+    expect(() => resolveComposeConfigFiles(lsRaw, 'missing-stack')).toThrow(/not found/);
+
+    const ran: string[] = [];
+    const mockServer: ServerConfig = {
+      id: 'home-node',
+      name: 'Home',
+      hostname: 'home',
+      role: 'Media',
+      mascot: 'home-kun',
+      accent: 'peach',
+      os: 'Ubuntu',
+      arch: 'x86_64',
+      tailscaleIp: '100.64.0.20',
+      specs: { cores: 4, cpuModel: 'i5', memoryGb: 16 },
+      docker: { mode: 'tcp', host: '100.64.0.20', port: 2375 },
+      ssh: { enabled: true, host: '100.64.0.20', username: 'sethi', port: 22 },
+      metricsMode: 'ssh-linux',
+    };
+
+    const transport = {
+      async runCommand(_srv: ServerConfig, command: string) {
+        ran.push(command);
+        if (command.startsWith('docker compose ls')) return lsRaw;
+        return '';
+      },
+    };
+
+    const stopped = await controlDockerStack(mockServer, 'media-stack', 'stop', transport);
+    expect(stopped.action).toBe('stop');
+    expect(ran.at(-1)).toContain("--project-directory '/DATA/media-stack'");
+    expect(ran.at(-1)).toContain("-f '/DATA/media-stack/docker-compose.yml' stop");
+
+    const started = await controlDockerStack(mockServer, 'media-stack', 'start', transport);
+    expect(started.action).toBe('start');
+    expect(ran.at(-1)).toContain("-f '/DATA/media-stack/docker-compose.yml' up -d");
+
+    const prevDemo = process.env.DEMO_MODE;
+    const prevReadOnly = process.env.READ_ONLY;
+    const prevNoAuth = process.env.ALLOW_INSECURE_NO_AUTH;
+    const prevConfig = process.env.CONFIG_PATH;
+    process.env.DEMO_MODE = 'true';
+    process.env.READ_ONLY = 'false';
+    process.env.ALLOW_INSECURE_NO_AUTH = 'true';
+    delete process.env.CONFIG_PATH;
+
+    const runtime = createAppRuntime();
+    const dockerServerId =
+      runtime.config.servers.find((s) => s.docker.mode !== 'none')?.id || 'home-node';
+    const appHttp = http.createServer(runtime.app);
+    await new Promise<void>((resolve) => appHttp.listen(0, '127.0.0.1', resolve));
+    const addr = appHttp.address();
+    if (!addr || typeof addr === 'string') throw new Error('Bind fail');
+    const base = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      const okRes = await fetch(`${base}/api/stacks/control?demo=1`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ serverId: dockerServerId, stack: 'media-stack', action: 'stop' }),
+      });
+      expect(okRes.status).toBe(200);
+      const okBody = (await okRes.json()) as { ok: boolean; demoMode: boolean; action: string };
+      expect(okBody).toMatchObject({ ok: true, demoMode: true, action: 'stop' });
+
+      const badRes = await fetch(`${base}/api/stacks/control`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ serverId: dockerServerId, stack: 'bad;stack', action: 'stop' }),
+      });
+      expect(badRes.status).toBe(400);
+
+      process.env.READ_ONLY = 'true';
+      const roRes = await fetch(`${base}/api/stacks/control`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ serverId: dockerServerId, stack: 'media-stack', action: 'stop' }),
+      });
+      expect(roRes.status).toBe(403);
+    } finally {
+      runtime.telemetry.stop();
+      await new Promise<void>((resolve) => appHttp.close(() => resolve()));
+      if (prevDemo === undefined) delete process.env.DEMO_MODE;
+      else process.env.DEMO_MODE = prevDemo;
+      if (prevReadOnly === undefined) delete process.env.READ_ONLY;
+      else process.env.READ_ONLY = prevReadOnly;
+      if (prevNoAuth === undefined) delete process.env.ALLOW_INSECURE_NO_AUTH;
+      else process.env.ALLOW_INSECURE_NO_AUTH = prevNoAuth;
+      if (prevConfig === undefined) delete process.env.CONFIG_PATH;
+      else process.env.CONFIG_PATH = prevConfig;
     }
   });
 });

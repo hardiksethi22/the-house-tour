@@ -13,6 +13,7 @@ import {
   FolderOpen,
   HardDrive,
   Network,
+  Power,
   RefreshCw,
   ScrollText,
   Search,
@@ -27,7 +28,13 @@ import { AppIcon } from './AppIcon';
 import { DetailSideCard } from './DetailSideCard';
 import { HostDetailDrawer } from './HostDetailDrawer';
 import { formatGbUsage, formatImageUpdateLabel, formatMemoryMb, normalizeDisplayMountPath } from '../utils/format';
-import { formatConnectionPathLabel, formatRelativeTimestamp } from '../utils/health';
+import {
+  formatAutoUpdateUtc,
+  formatConnectionPathLabel,
+  formatRelativeTimestamp,
+  getAutoUpdateBadge,
+  getMediaStackStates,
+} from '../utils/health';
 import { hasLiveHostMetrics as hasLiveHostMetricsFor, formatPercent, isHostProbeFailure } from '../utils/hostMetrics';
 import { copyToClipboard } from '../utils/clipboard';
 import { usePrivacy } from '../utils/privacy';
@@ -49,6 +56,7 @@ interface ServersAndDisksProps {
   onOpenTerminal: (server: SanitizedServerConfig) => void;
   onBrowseFiles: (serverId: string, path?: string) => void;
   onCheckUpdates: () => Promise<void>;
+  onControlStack?: (serverId: string, stack: string, action: 'stop' | 'start') => Promise<void>;
   onDiagnoseHost?: (serverId: string) => void;
   onViewSecurityFindings?: (serverId: string) => void;
   onShowInTailmesh?: (serverId: string) => void;
@@ -71,6 +79,7 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
   onOpenTerminal,
   onBrowseFiles,
   onCheckUpdates,
+  onControlStack,
   onDiagnoseHost,
   onViewSecurityFindings,
   onShowInTailmesh,
@@ -83,6 +92,30 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [inspectServerId, setInspectServerId] = useState<string | null>(null);
   const [inspectContainer, setInspectContainer] = useState<ContainerInfo | null>(null);
+  const [togglingStackKey, setTogglingStackKey] = useState<string | null>(null);
+  const [stackControlError, setStackControlError] = useState<string | null>(null);
+
+  const mediaStackStates = useMemo(
+    () =>
+      getMediaStackStates(containers).filter(
+        (st) => !selectedHostFilter || st.serverId === selectedHostFilter,
+      ),
+    [containers, selectedHostFilter],
+  );
+
+  const handleControlStack = async (serverId: string, stack: string, action: 'stop' | 'start') => {
+    if (!onControlStack) return;
+    const key = `${serverId}:${stack}`;
+    setTogglingStackKey(key);
+    setStackControlError(null);
+    try {
+      await onControlStack(serverId, stack, action);
+    } catch (err) {
+      setStackControlError(err instanceof Error ? err.message : 'Failed to toggle stack');
+    } finally {
+      setTogglingStackKey(null);
+    }
+  };
 
   const upgradeableContainers = useMemo(
     () =>
@@ -701,6 +734,156 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
             </div>
           </div>
 
+          {/* Media Stack Kill Switch */}
+          {onControlStack && mediaStackStates.length > 0 && (
+            <div className="surface-chip rounded-2xl border border-white/[0.08] p-3 space-y-2">
+              {mediaStackStates.map((st) => {
+                const key = `${st.serverId}:${st.stack}`;
+                const busy = togglingStackKey === key;
+                const action = st.killed ? 'start' : 'stop';
+                const hostLabel =
+                  servers.find((s) => s.id === st.serverId)?.name || st.serverId;
+                return (
+                  <div
+                    key={`ks-${key}`}
+                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2 text-xs font-semibold ink-1">
+                        <Power className={`w-3.5 h-3.5 shrink-0 ${st.killed ? 'ink-3' : 'text-emerald-400'}`} />
+                        <span>Media Stack Kill Switch</span>
+                        <span className="surface-chip rounded-md px-1.5 py-0.5 font-mono text-[10.5px] ink-3">
+                          {privacy.redactHostName(st.serverId, hostLabel)}
+                        </span>
+                        <span
+                          className={`rounded-full border px-2 py-0.5 text-[10.5px] font-medium ${
+                            st.killed ? 'surface-chip ink-3' : 'pill-ok'
+                          }`}
+                        >
+                          {st.killed
+                            ? `Standby · 0/${st.total} running`
+                            : `Active · ${st.running}/${st.total} running`}
+                        </span>
+                      </div>
+                      <p className="text-[11px] ink-3">
+                        {st.killed
+                          ? 'Jellyfin, *arr services, qBittorrent, Seerr, and WARP are stopped (0 CPU/RAM).'
+                          : 'Stops Jellyfin, Radarr, Sonarr, Prowlarr, qBittorrent, Seerr & WARP without losing config.'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busy || readOnly}
+                      onClick={() => void handleControlStack(st.serverId, st.stack, action)}
+                      title={readOnly ? 'Disabled while READ_ONLY=true' : undefined}
+                      className={`inline-flex min-h-[34px] items-center justify-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-medium cursor-pointer transition disabled:opacity-50 shrink-0 whitespace-nowrap ${
+                        st.killed ? 'pill-ok hover:brightness-110' : 'pill-err hover:brightness-110'
+                      }`}
+                    >
+                      {busy ? (
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+                      ) : (
+                        <Power className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                      {busy
+                        ? st.killed
+                          ? 'Starting Stack…'
+                          : 'Stopping Stack…'
+                        : st.killed
+                          ? 'Start Media Stack'
+                          : 'Kill Media Stack'}
+                    </button>
+                  </div>
+                );
+              })}
+              {stackControlError && (
+                <p className="text-xs text-rose-300 font-mono">{privacy.redactText(stackControlError)}</p>
+              )}
+            </div>
+          )}
+
+          {/* Weekly Auto-Update Schedule Strip */}
+          {(() => {
+            const auServers = servers.filter(
+              (s) =>
+                s.dockerEnabled &&
+                hosts[s.id]?.autoUpdate &&
+                (!selectedHostFilter || s.id === selectedHostFilter),
+            );
+            if (auServers.length === 0) return null;
+            return (
+              <div className="surface-chip rounded-2xl border border-white/[0.08] p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-semibold ink-1">
+                    <RefreshCw className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    Weekly Docker Auto-Update
+                  </div>
+                  <span className="text-[11px] ink-3">
+                    Floating tags auto-pulled · pinned versions skipped
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                  {auServers.map((s) => {
+                    const au = hosts[s.id]!.autoUpdate!;
+                    const badge = getAutoUpdateBadge(au);
+                    const lastRel = formatRelativeTimestamp(au.lastRunAt);
+                    const nextUtc = formatAutoUpdateUtc(au.nextRunAt);
+                    return (
+                      <div
+                        key={`au-${s.id}`}
+                        className="liquid-glass-subtle rounded-xl border border-white/[0.06] px-3 py-2.5 space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="text-xs font-semibold ink-1 truncate">
+                              {privacy.redactHostName(s.id, s.name)}
+                            </span>
+                            {au.scheduler && (
+                              <span className="surface-chip rounded-md px-1.5 py-0.5 font-mono text-[10px] ink-3 shrink-0">
+                                {au.scheduler}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className={`rounded-full border px-2 py-0.5 text-[10.5px] font-medium ${badge.pillClass}`}>
+                              {badge.label}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setInspectServerId(s.id)}
+                              className="surface-chip rounded-full px-2 py-0.5 text-[10.5px] font-medium ink-2 hover:ink-1 cursor-pointer"
+                            >
+                              Details
+                            </button>
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono ink-2">
+                          <span>{au.schedule}</span>
+                          {au.lastRunAt && (
+                            <span className="ink-3">
+                              Last: {lastRel || formatAutoUpdateUtc(au.lastRunAt)}
+                            </span>
+                          )}
+                          {nextUtc && <span className="ink-3">Next: {nextUtc}</span>}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] ink-3">
+                          <span>
+                            {au.checkedCount} checked · {au.updatedCount} updated · {au.skippedPinnedCount} pinned
+                          </span>
+                          {au.updated.length > 0 && (
+                            <span className="font-mono ink-2 truncate">
+                              ({au.updated.map((u) => u.name).join(', ')})
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
+
           {/* Pending Upgrades Strip */}
           {upgradeableContainers.length > 0 && (
             <div className="pill-warn rounded-2xl border p-3 space-y-2">
@@ -769,9 +952,30 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                         {privacy.redactHostName(group.serverId, group.serverId)}
                       </span>
                     </div>
-                    <span className="font-mono text-xs ink-3 shrink-0">
-                      {group.items.filter((i) => i.state === 'running').length}/{group.items.length} running
-                    </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {group.stack === 'media-stack' && onControlStack && (() => {
+                        const runningCount = group.items.filter((i) => i.state === 'running').length;
+                        const isStopped = runningCount === 0 && group.items.every((i) => i.state === 'exited');
+                        const key = `${group.serverId}:${group.stack}`;
+                        const busy = togglingStackKey === key;
+                        return (
+                          <button
+                            type="button"
+                            disabled={busy || readOnly}
+                            onClick={() => void handleControlStack(group.serverId, group.stack, isStopped ? 'start' : 'stop')}
+                            className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-medium cursor-pointer disabled:opacity-50 ${
+                              isStopped ? 'pill-ok' : 'pill-err'
+                            }`}
+                          >
+                            <Power className="w-3 h-3" />
+                            {busy ? '…' : isStopped ? 'Start' : 'Kill'}
+                          </button>
+                        );
+                      })()}
+                      <span className="font-mono text-xs ink-3 shrink-0">
+                        {group.items.filter((i) => i.state === 'running').length}/{group.items.length} running
+                      </span>
+                    </div>
                   </div>
 
                   <div className="divide-y divide-white/[0.06]">

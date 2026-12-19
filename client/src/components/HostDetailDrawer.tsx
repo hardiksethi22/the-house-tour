@@ -3,7 +3,12 @@ import { ArrowUpRight, FolderOpen, Network, ShieldCheck, Stethoscope, Terminal }
 import type { HostTelemetry, SanitizedServerConfig } from '../../../shared/types';
 import { DetailSideCard } from './DetailSideCard';
 import { formatGb, formatGbUsage, normalizeDisplayMountPath } from '../utils/format';
-import { formatConnectionPathLabel, formatRelativeTimestamp } from '../utils/health';
+import {
+  formatAutoUpdateUtc,
+  formatConnectionPathLabel,
+  formatRelativeTimestamp,
+  getAutoUpdateBadge,
+} from '../utils/health';
 import { hasLiveHostMetrics as hasLiveHostMetricsFor, formatPercent, isHostProbeFailure } from '../utils/hostMetrics';
 import { usePrivacy } from '../utils/privacy';
 
@@ -294,6 +299,95 @@ export const HostDetailDrawer: React.FC<HostDetailDrawerProps> = ({
           </div>
         </section>
       )}
+
+      {telemetry?.autoUpdate && (() => {
+        const au = telemetry.autoUpdate;
+        const badge = getAutoUpdateBadge(au);
+        const lastRel = formatRelativeTimestamp(au.lastRunAt);
+        const nextUtc = formatAutoUpdateUtc(au.nextRunAt);
+        return (
+          <section className="space-y-2">
+            <div className="flex items-center justify-between gap-2 px-0.5">
+              <h3 className="text-xs font-medium ink-3">Weekly Docker Auto-Update</h3>
+              <span className={`rounded-full border px-2 py-0.5 text-[10.5px] font-medium shrink-0 ${badge.pillClass}`}>
+                {badge.label}
+              </span>
+            </div>
+            <div className="liquid-glass-subtle rounded-2xl divide-y divide-white/[0.06] overflow-hidden text-xs">
+              <div className="flex items-center justify-between gap-2 px-4 py-2.5">
+                <span className="ink-3">Schedule</span>
+                <span className="font-mono ink-1 text-right">
+                  {au.schedule}
+                  {au.scheduler ? ` (${au.scheduler})` : ''}
+                </span>
+              </div>
+              {nextUtc && (
+                <div className="flex items-center justify-between gap-2 px-4 py-2.5">
+                  <span className="ink-3">Next Run</span>
+                  <span className="font-mono ink-1 tabular-nums">{nextUtc}</span>
+                </div>
+              )}
+              {au.lastRunAt && (
+                <div className="flex items-center justify-between gap-2 px-4 py-2.5">
+                  <span className="ink-3">Last Run</span>
+                  <span className="font-mono ink-1 tabular-nums">
+                    {lastRel || formatAutoUpdateUtc(au.lastRunAt)}
+                    {au.durationSec !== undefined ? ` · ${au.durationSec}s` : ''}
+                  </span>
+                </div>
+              )}
+              <div className="px-4 py-2.5 space-y-1.5">
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
+                  <span className="surface-chip rounded-lg px-2 py-0.5 ink-1">{au.checkedCount} checked</span>
+                  <span className="surface-chip rounded-lg px-2 py-0.5 ink-1">{au.updatedCount} updated</span>
+                  <span className="surface-chip rounded-lg px-2 py-0.5 ink-2">{au.skippedPinnedCount} pinned</span>
+                  {au.errorCount > 0 && (
+                    <span className="pill-err rounded-lg border px-2 py-0.5">{au.errorCount} errors</span>
+                  )}
+                  {au.prunedSpace && (
+                    <span className="surface-chip rounded-lg px-2 py-0.5 ink-3">Pruned {au.prunedSpace}</span>
+                  )}
+                </div>
+                {au.updated.length > 0 && (
+                  <p className="text-[11px] ink-2">
+                    Updated: <span className="font-mono ink-1">{au.updated.map((u) => u.name).join(', ')}</span>
+                  </p>
+                )}
+                {au.pinned.length > 0 && (
+                  <p className="text-[11px] ink-3">
+                    Pinned skipped:{' '}
+                    <span className="font-mono">{privacy.redactText(au.pinned.map((p) => p.name).join(', '))}</span>
+                  </p>
+                )}
+                {au.errors.map((err, i) => (
+                  <p key={`${err.name}-${i}`} className="text-[11px] text-rose-300 font-mono break-all">
+                    {err.name}: {privacy.redactText(err.error)}
+                  </p>
+                ))}
+              </div>
+              {au.recentRuns && au.recentRuns.length > 0 && (
+                <div className="px-4 py-2.5 space-y-1.5">
+                  <span className="text-[11px] ink-3 block">Recent Runs</span>
+                  <div className="space-y-1">
+                    {au.recentRuns.slice(0, 4).map((run, idx) => (
+                      <div key={`${run.runAt}-${idx}`} className="flex items-center justify-between gap-2 text-[11px] font-mono">
+                        <span className="ink-2 truncate">
+                          {formatAutoUpdateUtc(run.runAt) || run.runAt}
+                          {run.updatedNames.length > 0 ? ` · ${run.updatedNames.join(', ')}` : ''}
+                        </span>
+                        <span className="ink-3 shrink-0">
+                          {run.status}
+                          {run.durationSec !== undefined ? ` · ${run.durationSec}s` : ''}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </section>
+        );
+      })()}
 
       {healthChecks.length > 0 && (
         <section className="space-y-2">

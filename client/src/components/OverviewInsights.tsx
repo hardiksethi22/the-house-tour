@@ -24,7 +24,11 @@ import type {
 } from '../../../shared/types';
 import { ACCENT_STYLES, AppIcon } from './AppIcon';
 import { DetailSideCard } from './DetailSideCard';
-import { getServiceHealthPresentation } from '../utils/health';
+import {
+  getMediaStackStates,
+  getServiceHealthPresentation,
+  isKilledMediaStackContainer,
+} from '../utils/health';
 import { formatPercent, summarizeClusterResources } from '../utils/hostMetrics';
 import { usePrivacy } from '../utils/privacy';
 
@@ -97,7 +101,17 @@ export function buildClusterAttentionItems({
     });
   }
 
+  const killedMediaServers = new Set(
+    getMediaStackStates(containers)
+      .filter((s) => s.killed)
+      .map((s) => s.serverId),
+  );
+
   const downApps = apps.filter((a) => {
+    const linked = a.containerName
+      ? containers.find((c) => c.serverId === a.serverId && c.name === a.containerName)
+      : undefined;
+    if (isKilledMediaStackContainer(linked, killedMediaServers)) return false;
     const h = appHealth[a.id];
     return Boolean(h && (h.state === 'unreachable' || h.state === 'offline' || h.reachable === false));
   });

@@ -20,7 +20,7 @@ import {
 } from './auth.js';
 import { clearBeszelMetricsCache } from './beszelMetrics.js';
 import { compressJsonResponses, openEventStream } from './compression.js';
-import { createDockerClient, TelemetryService } from './collectors.js';
+import { createDockerClient, invalidateServerCaches, TelemetryService } from './collectors.js';
 import { loadHomelabConfig, sanitizeConfig } from './config.js';
 import { buildDemoDiagnosticsReport, buildDemoLogs, buildDemoOverview } from './demoData.js';
 import { getLatestDiagnosticsReport, runHomelabDiagnostics } from './diagnostics.js';
@@ -44,6 +44,7 @@ import { isHashedAsset, precompressedAssets } from './staticAssets.js';
 import { registerAuditRoutes } from './routes/audit.js';
 import { registerTailmeshRoutes } from './routes/tailmesh.js';
 import { NodeIdSchema } from './validation.js';
+import { controlDockerStack } from './stackControl.js';
 import { attachWebSockets, CONTAINER_NAME_RE, verifyTerminalPin } from './wsHandlers.js';
 
 const SecretsUpdateSchema = z
@@ -61,6 +62,12 @@ const DiagnosticsRunSchema = z
   });
 
 const PollIntervalSchema = z.object({ intervalMs: z.number().finite() });
+
+const StackControlSchema = z.object({
+  serverId: NodeIdSchema,
+  stack: NodeIdSchema,
+  action: z.enum(['stop', 'start']),
+});
 
 /** Upper bound on operator-facing error detail returned to authenticated clients. */
 const MAX_ERROR_MESSAGE_CHARS = 500;
@@ -352,6 +359,39 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
       res.json(data);
     } catch (err) {
       res.status(500).json({ error: errorMessage(err) });
+    }
+  });
+
+  app.post('/api/stacks/control', async (req, res) => {
+    if (isReadOnlyMode()) {
+      res.status(403).json({ error: 'Stack control is disabled in READ_ONLY mode' });
+      return;
+    }
+    if (!requireFilePin(req, res)) return;
+    const parsed = StackControlSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: firstZodIssue(parsed.error) });
+      return;
+    }
+    const { serverId, stack, action } = parsed.data;
+    const server = config.servers.find((s) => s.id === serverId);
+    if (!server || server.docker.mode === 'none') {
+      res.status(404).json({ error: 'Docker-enabled server not found' });
+      return;
+    }
+    if (isReqDemo(req)) {
+      res.json({ ok: true, demoMode: true, serverId, stack, action, configFiles: [] });
+      return;
+    }
+    try {
+      const result = await controlDockerStack(server, stack, action);
+      invalidateServerCaches(server.id);
+      const overview = await telemetry.getOverview(true, { fresh: true });
+      res.json({ ok: true, ...result, overview });
+    } catch (err) {
+      const msg = errorMessage(err);
+      const status = msg.toLowerCase().includes('not found') ? 404 : 502;
+      res.status(status).json({ error: msg });
     }
   });
 

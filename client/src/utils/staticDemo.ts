@@ -319,6 +319,13 @@ export function buildStaticDemoOverview(cfg: SanitizedHomelabConfig): OverviewPa
               summary: 'DNS :53 listening · UI :8083 up',
               checkedAt: now,
             },
+            {
+              id: 'docker-autoupdate',
+              name: 'Weekly Docker Auto-Update',
+              status: 'healthy',
+              summary: 'Sundays 04:00 UTC · 14 checked · 1 updated · 1 pinned',
+              checkedAt: now,
+            },
           ]
         : [
             {
@@ -326,6 +333,13 @@ export function buildStaticDemoOverview(cfg: SanitizedHomelabConfig): OverviewPa
               name: 'Docker Engine',
               status: 'healthy',
               summary: 'Containers active & healthy',
+              checkedAt: now,
+            },
+            {
+              id: 'docker-autoupdate',
+              name: 'Weekly Docker Auto-Update',
+              status: 'healthy',
+              summary: 'Sundays 03:30 UTC · 18 checked · 1 updated · 5 pinned',
               checkedAt: now,
             },
           ];
@@ -395,6 +409,33 @@ export function buildStaticDemoOverview(cfg: SanitizedHomelabConfig): OverviewPa
           ? { swapUsedGb: 0.65, swapTotalGb: 4, batteryPercent: 100, batteryStatus: 'Full', temperatureC: 44.2 }
           : { temperatureC: 38.6 }),
       healthChecks,
+      ...(!isEdge
+        ? {
+            autoUpdate: {
+              host: srv.hostname,
+              schedule: idx === 1 ? 'Sundays 04:00 UTC' : 'Sundays 03:30 UTC',
+              scheduler: idx === 1 ? ('cron' as const) : ('systemd' as const),
+              timerActive: true,
+              lastRunAt: new Date(Date.now() - 4 * 24 * 3600 * 1000).toISOString(),
+              nextRunAt: new Date(Date.now() + 3 * 24 * 3600 * 1000).toISOString(),
+              durationSec: idx === 1 ? 18.4 : 14.1,
+              status: 'ok' as const,
+              checkedCount: idx === 1 ? 15 : 20,
+              updatedCount: 1,
+              upToDateCount: idx === 1 ? 13 : 14,
+              skippedPinnedCount: idx === 1 ? 1 : 5,
+              errorCount: 0,
+              updated: [
+                idx === 1
+                  ? { name: 'radarr', image: 'lscr.io/linuxserver/radarr:latest', kind: 'compose' }
+                  : { name: 'dozzle', image: 'amir20/dozzle:latest', kind: 'standalone' },
+              ],
+              pinned: [],
+              errors: [],
+              prunedSpace: idx === 1 ? '412 MB' : '680 MB',
+            },
+          }
+        : {}),
       containersRunning: srv.dockerEnabled ? 2 : 0,
       containersTotal: srv.dockerEnabled ? 2 : 0,
     };

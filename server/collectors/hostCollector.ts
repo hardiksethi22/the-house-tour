@@ -4,6 +4,7 @@ import { promisify } from 'node:util';
 import type {
   ContainerInfo,
   EdgeAndroidTelemetry,
+  HostAutoUpdateStatus,
   HostServiceCheck,
   HostTelemetry,
   ServerConfig,
@@ -23,7 +24,7 @@ import {
   isAndroidServer,
   LINUX_HOST_HEALTH_PROBE_SCRIPT,
   parseAndroidEdgeHealth,
-  parseLinuxHostHealth,
+  parseLinuxHostHealthReport,
   parseProbeOutput,
   SMART_PROBE_SCRIPT,
 } from './hostProbe.js';
@@ -38,9 +39,14 @@ const TERMUX_CACHE_TTL_MS = 25 * 1000;
 
 const smartCache = new Map<string, { raw: string; fetchedAt: number }>();
 const diskCache = new Map<string, { raw: string; fetchedAt: number }>();
-const hostHealthCache = new Map<
+export const hostHealthCache = new Map<
   string,
-  { healthChecks: HostServiceCheck[]; android?: EdgeAndroidTelemetry; fetchedAt: number }
+  {
+    healthChecks: HostServiceCheck[];
+    autoUpdate?: HostAutoUpdateStatus;
+    android?: EdgeAndroidTelemetry;
+    fetchedAt: number;
+  }
 >();
 // lastSeenByServer and termuxCache are shared with the overview orchestrator.
 export const lastSeenByServer = new Map<string, string>();
@@ -183,6 +189,9 @@ export async function collectServerLive(
     const cachedHealth = hostHealthCache.get(server.id);
     if (!bypassProbeCaches && cachedHealth && now - cachedHealth.fetchedAt < HEALTH_PROBE_CACHE_TTL_MS) {
       host.healthChecks = cachedHealth.healthChecks;
+      if (cachedHealth.autoUpdate) {
+        host.autoUpdate = cachedHealth.autoUpdate;
+      }
       if (cachedHealth.android) {
         host.android = { ...host.android, ...cachedHealth.android };
       }
@@ -209,9 +218,12 @@ export async function collectServerLive(
             rawLinuxHealth = await execSshCommand(server, LINUX_HOST_HEALTH_PROBE_SCRIPT, 4500);
           }
           if (rawLinuxHealth) {
-            const healthChecks = parseLinuxHostHealth(rawLinuxHealth, host.disks || []);
+            const { healthChecks, autoUpdate } = parseLinuxHostHealthReport(rawLinuxHealth, host.disks || []);
             host.healthChecks = healthChecks;
-            hostHealthCache.set(server.id, { healthChecks, fetchedAt: now });
+            if (autoUpdate) {
+              host.autoUpdate = autoUpdate;
+            }
+            hostHealthCache.set(server.id, { healthChecks, autoUpdate, fetchedAt: now });
           }
         }
       } catch {

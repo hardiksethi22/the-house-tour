@@ -13,6 +13,7 @@ import type {
   FileListResponse,
   FileReadResponse,
   HomelabConfig,
+  HostAutoUpdateStatus,
   HostServiceCheck,
   HostTelemetry,
   OverviewPayload,
@@ -424,6 +425,14 @@ export function buildDemoOverview(config: HomelabConfig): OverviewPayload {
               summary: `/ at ${primaryDisk?.usedPercent ?? 34}% (PASSED)`,
               checkedAt: now,
             },
+            {
+              id: 'docker-autoupdate',
+              name: 'Weekly Docker Auto-Update',
+              status: 'healthy',
+              summary: 'Sundays 04:00 UTC · 14 checked · 1 updated · 1 pinned',
+              detail: 'Updated: radarr',
+              checkedAt: now,
+            },
           ]
         : [
             {
@@ -440,7 +449,88 @@ export function buildDemoOverview(config: HomelabConfig): OverviewPayload {
               summary: 'CorpDNS: false (cloud relay clean)',
               checkedAt: now,
             },
+            {
+              id: 'docker-autoupdate',
+              name: 'Weekly Docker Auto-Update',
+              status: 'healthy',
+              summary: 'Sundays 03:30 UTC · 18 checked · 1 updated · 5 pinned',
+              detail: 'Updated: dozzle',
+              checkedAt: now,
+            },
           ];
+
+    const autoUpdate: HostAutoUpdateStatus | undefined = isMobile
+      ? undefined
+      : isHome
+        ? {
+            host: server.hostname,
+            schedule: 'Sundays 04:00 UTC',
+            scheduler: 'cron',
+            timerActive: true,
+            lastRunAt: new Date(Date.now() - 4 * 24 * 3600 * 1000).toISOString(),
+            nextRunAt: new Date(Date.now() + 3 * 24 * 3600 * 1000).toISOString(),
+            durationSec: 18.4,
+            status: 'ok',
+            checkedCount: templates.length,
+            updatedCount: 1,
+            upToDateCount: Math.max(0, templates.length - 2),
+            skippedPinnedCount: 1,
+            errorCount: 0,
+            updated: [{ name: 'radarr', image: 'lscr.io/linuxserver/radarr:latest', kind: 'compose' }],
+            pinned: [{ name: 'filedrop', image: 'noecl/filedrop:1.0.1' }],
+            errors: [],
+            prunedSpace: '412 MB',
+            recentRuns: [
+              {
+                runAt: new Date(Date.now() - 4 * 24 * 3600 * 1000).toISOString(),
+                status: 'ok',
+                updatedCount: 1,
+                errorCount: 0,
+                durationSec: 18.4,
+                updatedNames: ['radarr'],
+              },
+              {
+                runAt: new Date(Date.now() - 11 * 24 * 3600 * 1000).toISOString(),
+                status: 'ok',
+                updatedCount: 0,
+                errorCount: 0,
+                durationSec: 9.2,
+                updatedNames: [],
+              },
+            ],
+          }
+        : {
+            host: server.hostname,
+            schedule: 'Sundays 03:30 UTC',
+            scheduler: 'systemd',
+            timerActive: true,
+            lastRunAt: new Date(Date.now() - 4 * 24 * 3600 * 1000).toISOString(),
+            nextRunAt: new Date(Date.now() + 3 * 24 * 3600 * 1000).toISOString(),
+            durationSec: 14.1,
+            status: 'ok',
+            checkedCount: templates.length,
+            updatedCount: 1,
+            upToDateCount: Math.max(0, templates.length - 6),
+            skippedPinnedCount: 5,
+            errorCount: 0,
+            updated: [{ name: 'dozzle', image: 'amir20/dozzle:latest', kind: 'standalone' }],
+            pinned: [
+              { name: 'immich-server', image: 'ghcr.io/immich-app/immich-server:v4.0.0' },
+              { name: 'n8n', image: 'n8nio/n8n:3.7.4' },
+            ],
+            errors: [],
+            prunedSpace: '680 MB',
+            recentRuns: [
+              {
+                runAt: new Date(Date.now() - 4 * 24 * 3600 * 1000).toISOString(),
+                status: 'ok',
+                updatedCount: 1,
+                errorCount: 0,
+                durationSec: 14.1,
+                updatedNames: ['dozzle'],
+              },
+            ],
+          };
 
     hosts[server.id] = {
       serverId: server.id,
@@ -492,6 +582,7 @@ export function buildDemoOverview(config: HomelabConfig): OverviewPayload {
           ? { batteryPercent: 100, batteryStatus: 'Full', temperatureC: 46.2 }
           : { temperatureC: 39.8 }),
       healthChecks,
+      ...(autoUpdate ? { autoUpdate } : {}),
       containersRunning: templates.length,
       containersTotal: templates.length,
     };
