@@ -35,6 +35,7 @@ import type {
 } from '../../../../shared/types';
 import { DonutRing } from '../ChartPrimitives';
 import { DetailSideCard } from '../DetailSideCard';
+import { GlassSelect } from '../GlassSelect';
 import { copyToClipboard } from '../../utils/clipboard';
 import { formatRelativeTimestamp } from '../../utils/health';
 import { usePrivacy } from '../../utils/privacy';
@@ -1188,19 +1189,17 @@ export const JobsView: React.FC<JobsViewProps> = ({
 
             <div className="space-y-1.5">
               <label className="block font-medium ink-2" htmlFor="job-server">Target Server</label>
-              <select
+              <GlassSelect
                 id="job-server"
                 disabled={form.mode === 'edit'}
+                ariaLabel="Target server"
                 value={form.serverId}
-                onChange={(e) => setForm({ ...form, serverId: e.target.value })}
-                className="glass-input w-full rounded-xl px-3 py-2 ink-1 disabled:opacity-60"
-              >
-                {linuxServers.map((s) => (
-                  <option key={s.id} value={s.id} className="bg-zinc-900 text-zinc-100">
-                    {privacy.redactHostName(s.id, s.name)}
-                  </option>
-                ))}
-              </select>
+                onChange={(val) => setForm({ ...form, serverId: val })}
+                options={linuxServers.map((s) => ({
+                  value: s.id,
+                  label: privacy.redactHostName(s.id, s.name),
+                }))}
+              />
             </div>
 
             <div className="space-y-1.5">
@@ -1272,20 +1271,24 @@ export const JobsView: React.FC<JobsViewProps> = ({
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <label className="font-medium ink-2" htmlFor="job-script-lang">Script</label>
-                  <select
+                  <GlassSelect
                     id="job-script-lang"
+                    size="sm"
+                    menuAlign="right"
+                    className="w-36"
+                    ariaLabel="Script language"
                     value={form.scriptLanguage}
-                    onChange={(e) => {
-                      const lang = e.target.value as ScriptLang;
+                    onChange={(val) => {
+                      const lang = val as ScriptLang;
                       setForm({ ...form, scriptLanguage: lang, scriptContent: SCRIPT_TEMPLATES[lang] });
                     }}
-                    className="glass-input rounded-lg px-2 py-1 text-[11px] ink-1"
-                  >
-                    <option value="bash" className="bg-zinc-900">Bash (.sh)</option>
-                    <option value="python" className="bg-zinc-900">Python (.py)</option>
-                    <option value="sh" className="bg-zinc-900">POSIX sh</option>
-                    <option value="node" className="bg-zinc-900">Node (.mjs)</option>
-                  </select>
+                    options={[
+                      { value: 'bash', label: 'Bash', hint: '.sh' },
+                      { value: 'python', label: 'Python', hint: '.py' },
+                      { value: 'sh', label: 'POSIX sh', hint: '.sh' },
+                      { value: 'node', label: 'Node', hint: '.mjs' },
+                    ]}
+                  />
                 </div>
                 <textarea
                   value={form.scriptContent}

@@ -142,6 +142,7 @@ interface WorkspaceShellProps {
   config: SanitizedHomelabConfig;
   overview: OverviewPayload | null;
   cpuHistory: Record<string, number[]>;
+  latencyHistory: Record<string, number[]>;
   loadError: string | null;
   staticDemo: boolean;
   refreshing: boolean;
@@ -153,6 +154,10 @@ interface WorkspaceShellProps {
   onToggleDemoMode: () => Promise<void>;
   onCheckUpdates: () => Promise<void>;
   onControlStack?: (serverId: string, stack: string, action: 'stop' | 'start') => Promise<void>;
+  onControlContainers?: (
+    targets: Array<{ serverId: string; containerName: string }>,
+    action: 'stop' | 'start' | 'restart',
+  ) => Promise<void>;
   onSaveSecrets: (updates: Record<string, string>) => Promise<SaveSecretsResult>;
   onLogout?: () => Promise<void>;
 }
@@ -161,6 +166,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   config,
   overview,
   cpuHistory,
+  latencyHistory,
   loadError,
   staticDemo,
   refreshing,
@@ -172,6 +178,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   onToggleDemoMode,
   onCheckUpdates,
   onControlStack,
+  onControlContainers,
   onSaveSecrets,
   onLogout,
 }) => {
@@ -191,6 +198,29 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     nonce: 0,
   }));
   const [activeFlowId, setActiveFlowId] = useState<string>(() => config.flows[0]?.id || '');
+  const [favoriteAppIds, setFavoriteAppIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('homelab_favorites_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as unknown;
+        if (Array.isArray(parsed)) return parsed.filter((x): x is string => typeof x === 'string');
+      }
+    } catch {
+      // ignore
+    }
+    return [];
+  });
+  const toggleFavoriteApp = useCallback((appId: string) => {
+    setFavoriteAppIds((cur) => {
+      const next = cur.includes(appId) ? cur.filter((id) => id !== appId) : [...cur, appId];
+      try {
+        localStorage.setItem('homelab_favorites_v1', JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
   const [searchQuery, setSearchQuery] = useState('');
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -368,6 +398,26 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         return [...prev, { id: tabId, kind: 'logs', serverId, containerName }];
       });
       setActiveTabId(tabId);
+      if (page !== 'terminals') setDrawerOpen(true);
+    },
+    [page],
+  );
+
+  const openMultipleLogs = useCallback(
+    (targets: Array<{ serverId: string; containerName: string }>) => {
+      if (targets.length === 0) return;
+      setTabs((prev) => {
+        const next = [...prev];
+        for (const t of targets) {
+          const tabId = `logs-${t.serverId}-${t.containerName}`;
+          if (!next.some((item) => item.id === tabId)) {
+            next.push({ id: tabId, kind: 'logs', serverId: t.serverId, containerName: t.containerName });
+          }
+        }
+        return next;
+      });
+      const last = targets[targets.length - 1];
+      setActiveTabId(`logs-${last.serverId}-${last.containerName}`);
       if (page !== 'terminals') setDrawerOpen(true);
     },
     [page],
@@ -652,6 +702,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                       containers={containers}
                       appHealth={appHealth}
                       appInsights={appInsights}
+                      favoriteIds={favoriteAppIds}
+                      onToggleFavorite={toggleFavoriteApp}
                       readOnly={config.readOnly}
                       onNavigateApps={() => navigate('apps')}
                       onOpenLogs={openLogs}
@@ -731,7 +783,12 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                     onSelectHostFilter={setAppsHostFilter}
                     onSearchChange={setSearchQuery}
                     onOpenLogs={openLogs}
+                    onOpenMultipleLogs={openMultipleLogs}
                     onControlStack={onControlStack}
+                    onControlContainers={onControlContainers}
+                    latencyHistory={latencyHistory}
+                    favoriteIds={favoriteAppIds}
+                    onToggleFavorite={toggleFavoriteApp}
                     onConfigureSecret={(insightType) =>
                       openSettings('integrations', getSecretKeyForInsightType(insightType) ?? null)
                     }
@@ -814,6 +871,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                     onBrowseFiles={(serverId, path) => openFiles(serverId, path)}
                     onCheckUpdates={onCheckUpdates}
                     onControlStack={onControlStack}
+                    onControlContainers={onControlContainers}
                     onDiagnoseHost={(id) => openDoctor('all', id)}
                     onViewSecurityFindings={viewSecurityFindings}
                     onShowInTailmesh={showInTailmesh}
@@ -1046,6 +1104,7 @@ export const App: React.FC = () => {
     IS_BUILD_STATIC_DEMO ? buildStaticDemoOverview(STATIC_DEMO_CONFIG) : null,
   );
   const [cpuHistory, setCpuHistory] = useState<Record<string, number[]>>({});
+  const [latencyHistory, setLatencyHistory] = useState<Record<string, number[]>>({});
   const [loadError, setLoadError] = useState<string | null>(null);
   const [staticDemo, setStaticDemo] = useState<boolean>(() => IS_BUILD_STATIC_DEMO || isUrlDemoRequested());
   const [authRequired, setAuthRequired] = useState<{
@@ -1094,6 +1153,16 @@ export const App: React.FC = () => {
       for (const [id, host] of Object.entries(data.hosts)) {
         const list = next[id] ? [...next[id], host.cpuPercent] : [host.cpuPercent];
         next[id] = list.slice(-24);
+      }
+      return next;
+    });
+    setLatencyHistory((prev) => {
+      const next: Record<string, number[]> = { ...prev };
+      for (const [id, status] of Object.entries(data.appHealth || {})) {
+        if (typeof status.latencyMs === 'number' && Number.isFinite(status.latencyMs)) {
+          const list = next[id] ? [...next[id], status.latencyMs] : [status.latencyMs];
+          next[id] = list.slice(-24);
+        }
       }
       return next;
     });
@@ -1414,6 +1483,65 @@ export const App: React.FC = () => {
     }
   };
 
+  const controlContainers = async (
+    targets: Array<{ serverId: string; containerName: string }>,
+    action: 'stop' | 'start' | 'restart',
+  ) => {
+    if (targets.length === 0) return;
+    if (staticDemo) {
+      const keySet = new Set(targets.map((t) => `${t.serverId}:${t.containerName}`));
+      const nextState = action === 'stop' ? 'exited' : 'running';
+      setOverview((prev) =>
+        prev
+          ? {
+              ...prev,
+              containers: prev.containers.map((c) =>
+                keySet.has(`${c.serverId}:${c.name}`)
+                  ? {
+                      ...c,
+                      state: nextState,
+                      status:
+                        action === 'stop'
+                          ? 'Exited (0) just now'
+                          : action === 'restart'
+                            ? 'Up 1 second'
+                            : 'Up just now',
+                      cpuPercent: action === 'stop' ? 0 : c.cpuPercent,
+                    }
+                  : c,
+              ),
+            }
+          : prev,
+      );
+      return;
+    }
+
+    const res = await fetch(`/api/containers/control${demoSuffix}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targets, action }),
+    });
+    const body = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      error?: string;
+      results?: Array<{ serverId: string; ok: boolean; error?: string }>;
+      overview?: OverviewPayload;
+    };
+    if (body.overview) {
+      applyOverviewSnapshot(body.overview);
+    } else if (res.ok) {
+      await fetchOverview(true);
+    }
+    const failures = (body.results || []).filter((r) => !r.ok);
+    if (!res.ok || failures.length > 0) {
+      throw new Error(
+        body.error ||
+          failures.map((f) => `${f.serverId}: ${f.error || 'failed'}`).join(' · ') ||
+          `Request failed (${res.status})`,
+      );
+    }
+  };
+
   const handleSaveSecrets = useCallback(
     async (updates: Record<string, string>): Promise<SaveSecretsResult> => {
       if (!config) {
@@ -1529,6 +1657,7 @@ export const App: React.FC = () => {
         config={config}
         overview={overview}
         cpuHistory={cpuHistory}
+        latencyHistory={latencyHistory}
         loadError={loadError}
         staticDemo={staticDemo}
         refreshing={refreshing}
@@ -1540,6 +1669,7 @@ export const App: React.FC = () => {
         onToggleDemoMode={toggleDemoMode}
         onCheckUpdates={checkUpdatesNow}
         onControlStack={controlStack}
+        onControlContainers={controlContainers}
         onSaveSecrets={handleSaveSecrets}
         onLogout={handleLogout}
       />

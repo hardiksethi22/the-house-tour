@@ -2,17 +2,20 @@ import React, { useMemo, useState } from 'react';
 import {
   ArrowUpRight,
   Check,
+  CheckSquare,
   ChevronRight,
   Copy,
   ExternalLink,
   KeyRound,
-  LayoutGrid,
-  List,
   PackagePlus,
+  Play,
   Power,
   RefreshCw,
+  RotateCw,
   ScrollText,
   Search,
+  Square,
+  Star,
   X,
 } from 'lucide-react';
 import type {
@@ -25,6 +28,7 @@ import type {
   SanitizedServerConfig,
 } from '../../../shared/types';
 import { AppIcon, BrandMark, getBrandTint, hasBrandIcon } from './AppIcon';
+import { AreaSparkline } from './ChartPrimitives';
 import { DetailSideCard } from './DetailSideCard';
 import {
   buildAutoDiscoveredApps,
@@ -60,8 +64,16 @@ interface AppsAndInsightsProps {
   onSelectHostFilter: (hostId: string | null) => void;
   onSearchChange: (q: string) => void;
   onOpenLogs: (serverId: string, containerName: string) => void;
+  onOpenMultipleLogs?: (targets: Array<{ serverId: string; containerName: string }>) => void;
   onConfigureSecret?: (insightType: string) => void;
   onControlStack?: (serverId: string, stack: string, action: 'stop' | 'start') => Promise<void>;
+  onControlContainers?: (
+    targets: Array<{ serverId: string; containerName: string }>,
+    action: 'stop' | 'start' | 'restart',
+  ) => Promise<void>;
+  latencyHistory?: Record<string, number[]>;
+  favoriteIds?: string[];
+  onToggleFavorite?: (appId: string) => void;
 }
 
 const CATEGORY_ORDER: AppCategory[] = [
@@ -141,30 +153,25 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
   onSelectHostFilter,
   onSearchChange,
   onOpenLogs,
+  onOpenMultipleLogs,
   onConfigureSecret,
   onControlStack,
+  onControlContainers,
+  latencyHistory = {},
+  favoriteIds = [],
+  onToggleFavorite,
 }) => {
   const privacy = usePrivacy();
+  const favSet = useMemo(() => new Set(favoriteIds), [favoriteIds]);
   const [category, setCategory] = useState<'all' | AppCategory>('all');
-  const [viewMode, setViewMode] = useState<'tiles' | 'grid'>(() => {
-    try {
-      return localStorage.getItem('homelab_apps_view_v1') === 'grid' ? 'grid' : 'tiles';
-    } catch {
-      return 'tiles';
-    }
-  });
-  const toggleViewMode = (mode: 'tiles' | 'grid') => {
-    setViewMode(mode);
-    try {
-      localStorage.setItem('homelab_apps_view_v1', mode);
-    } catch {
-      // ignore
-    }
-  };
   const [showUnmapped, setShowUnmapped] = useState(false);
   const [copiedYamlId, setCopiedYamlId] = useState<string | null>(null);
   const [inspectApp, setInspectApp] = useState<AppConfig | null>(null);
   const [togglingMediaStack, setTogglingMediaStack] = useState<string | null>(null);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
+  const [busyKeys, setBusyKeys] = useState<Set<string>>(() => new Set());
+  const [controlFeedback, setControlFeedback] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
 
   const mediaStackStates = useMemo(
     () =>
@@ -185,6 +192,55 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
       await onControlStack(serverId, 'media-stack', action);
     } finally {
       setTogglingMediaStack(null);
+    }
+  };
+
+  const containerKey = (serverId: string, containerName: string) => `${serverId}:${containerName}`;
+
+  const toggleSelectKey = (key: string) => {
+    setSelectedKeys((cur) => {
+      const next = new Set(cur);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const runContainerAction = async (
+    targets: Array<{ serverId: string; containerName: string }>,
+    action: 'stop' | 'start' | 'restart',
+    clearSelectionOnOk = false,
+  ) => {
+    if (!onControlContainers || targets.length === 0) return;
+    const keys = targets.map((t) => containerKey(t.serverId, t.containerName));
+    setControlFeedback(null);
+    setBusyKeys((cur) => {
+      const next = new Set(cur);
+      keys.forEach((k) => next.add(k));
+      return next;
+    });
+    try {
+      await onControlContainers(targets, action);
+      const verb = action === 'stop' ? 'Stopped' : action === 'start' ? 'Started' : 'Restarted';
+      setControlFeedback({
+        tone: 'ok',
+        text: `${verb} ${targets.length} ${targets.length === 1 ? 'app' : 'apps'}`,
+      });
+      if (clearSelectionOnOk) {
+        setSelectedKeys(new Set());
+        setSelectMode(false);
+      }
+    } catch (err) {
+      setControlFeedback({
+        tone: 'err',
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setBusyKeys((cur) => {
+        const next = new Set(cur);
+        keys.forEach((k) => next.delete(k));
+        return next;
+      });
     }
   };
 
@@ -309,6 +365,26 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
 
   const hasFilters = Boolean(selectedHostFilter || category !== 'all' || q);
 
+  const selectableTargets = useMemo(() => {
+    const out: Array<{ serverId: string; containerName: string; key: string }> = [];
+    const seen = new Set<string>();
+    for (const app of filteredApps) {
+      if (!app.containerName) continue;
+      const key = containerKey(app.serverId, app.containerName);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ serverId: app.serverId, containerName: app.containerName, key });
+    }
+    return out;
+  }, [filteredApps]);
+
+  const selectedTargets = useMemo(
+    () => selectableTargets.filter((t) => selectedKeys.has(t.key)),
+    [selectableTargets, selectedKeys],
+  );
+  const showingSelection = selectMode || selectedKeys.size > 0;
+  const anyBatchBusy = selectedTargets.some((t) => busyKeys.has(t.key));
+
   // Pre-compute brand tints for reachable summary
   const reachableTint = '#34d399';
   const warningTint = '#fbbf24';
@@ -370,31 +446,30 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
           )}
         </div>
 
-        {/* Right: Infra Toggle + Reachability Ring + Search */}
+        {/* Right: Select Toggle + Infra Toggle + Reachability Pill + Search */}
         <div className="lg:ml-auto flex flex-wrap items-center gap-2 w-full lg:w-auto justify-between lg:justify-end min-w-0">
           <div className="flex items-center gap-2 shrink-0">
-            <div role="group" aria-label="Apps layout" className="glass-segment">
+            {selectableTargets.length > 0 && (onControlContainers || onOpenMultipleLogs) && (
               <button
                 type="button"
-                aria-pressed={viewMode === 'tiles'}
-                onClick={() => toggleViewMode('tiles')}
-                title="Detailed cards"
-                aria-label="Detailed cards view"
-                className={`rounded-full p-1.5 cursor-pointer transition ${viewMode === 'tiles' ? 'ink-1' : 'ink-3 hover:ink-1'}`}
+                aria-pressed={showingSelection}
+                onClick={() => {
+                  if (showingSelection) {
+                    setSelectMode(false);
+                    setSelectedKeys(new Set());
+                  } else {
+                    setSelectMode(true);
+                  }
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-medium transition cursor-pointer whitespace-nowrap ${
+                  showingSelection ? 'liquid-pill ink-1' : 'surface-chip ink-2 hover:ink-1'
+                }`}
+                title="Select multiple apps to stop, start, restart, or open logs together"
               >
-                <List className="w-3.5 h-3.5" />
+                <CheckSquare className="w-3 h-3" />
+                {selectedTargets.length > 0 ? `Selected (${selectedTargets.length})` : 'Select'}
               </button>
-              <button
-                type="button"
-                aria-pressed={viewMode === 'grid'}
-                onClick={() => toggleViewMode('grid')}
-                title="Icon grid"
-                aria-label="Icon grid view"
-                className={`rounded-full p-1.5 cursor-pointer transition ${viewMode === 'grid' ? 'ink-1' : 'ink-3 hover:ink-1'}`}
-              >
-                <LayoutGrid className="w-3.5 h-3.5" />
-              </button>
-            </div>
+            )}
             {unmappedContainers.length > 0 && (
               <button
                 type="button"
@@ -409,53 +484,58 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
               </button>
             )}
 
-            {/* Reachability Summary Ring */}
-            <span
-              className="relative inline-flex items-center gap-2 shrink-0"
-              title={`${summaryStats.healthy} full telemetry · ${Math.max(0, summaryStats.reachable - summaryStats.healthy)} reachable awaiting API token · ${summaryStats.down} down`}
-            >
-              <svg viewBox="0 0 36 36" className="w-7 h-7 shrink-0" aria-hidden="true">
-                <circle
-                  cx="18"
-                  cy="18"
-                  r="14.5"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.8"
-                  className="text-zinc-700 dark:text-zinc-800 opacity-30"
-                />
-                <circle
-                  cx="18"
-                  cy="18"
-                  r="14.5"
-                  fill="none"
-                  stroke={summaryStats.down > 0 ? dangerTint : summaryStats.reachable > summaryStats.healthy ? warningTint : reachableTint}
-                  strokeWidth="2.8"
-                  strokeLinecap="round"
-                  strokeDasharray={`${Math.max(0, (summaryStats.reachable / Math.max(1, summaryStats.total)) * 91.1)} 91.1`}
-                  style={{ transform: 'rotate(-90deg)', transformOrigin: 'center' }}
-                  className="transition-all duration-500"
-                />
-                <text
-                  x="18"
-                  y="18.5"
-                  textAnchor="middle"
-                  dominantBaseline="middle"
-                  fontSize="8.5"
-                  fontWeight="600"
-                  fontFamily="monospace"
-                  fill="currentColor"
-                  className="ink-1"
+            {/* Reachability Summary Pill (clean ring without cramped inline text) */}
+            {(() => {
+              const pct =
+                summaryStats.total > 0
+                  ? Math.round((summaryStats.reachable / summaryStats.total) * 100)
+                  : 0;
+              const ringColor =
+                summaryStats.down > 0
+                  ? dangerTint
+                  : summaryStats.reachable > summaryStats.healthy
+                    ? warningTint
+                    : reachableTint;
+              const circumference = 2 * Math.PI * 6;
+              const dash = Math.max(
+                0,
+                (summaryStats.reachable / Math.max(1, summaryStats.total)) * circumference,
+              );
+              return (
+                <span
+                  className="surface-chip inline-flex items-center gap-2 rounded-full px-2.5 py-1 text-[11px] font-mono tabular-nums shrink-0 whitespace-nowrap"
+                  title={`${summaryStats.healthy} full telemetry · ${Math.max(0, summaryStats.reachable - summaryStats.healthy)} reachable awaiting API token · ${summaryStats.down} down`}
                 >
-                  {summaryStats.total > 0 ? Math.round((summaryStats.reachable / summaryStats.total) * 100) : 0}%
-                </text>
-              </svg>
-              <span className="hidden lg:inline-flex items-center gap-1 font-mono text-[11px] ink-3">
-                <span className="text-emerald-400">{summaryStats.healthy}</span>
-                <span className="text-zinc-500">/</span>
-                <span className="text-sky-400">{summaryStats.total}</span>
-              </span>
-            </span>
+                  <svg viewBox="0 0 16 16" className="w-4 h-4 shrink-0" aria-hidden="true">
+                    <circle
+                      cx="8"
+                      cy="8"
+                      r="6"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      className="ink-3 opacity-25"
+                    />
+                    <circle
+                      cx="8"
+                      cy="8"
+                      r="6"
+                      fill="none"
+                      stroke={ringColor}
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeDasharray={`${dash} ${circumference}`}
+                      style={{ transform: 'rotate(-90deg)', transformOrigin: 'center' }}
+                      className="transition-all duration-500"
+                    />
+                  </svg>
+                  <span className="font-semibold ink-1">
+                    {summaryStats.reachable}/{summaryStats.total}
+                  </span>
+                  <span className="ink-3">{pct}%</span>
+                </span>
+              );
+            })()}
           </div>
 
           <div className="relative min-w-0 w-full sm:w-56 lg:w-64">
@@ -471,6 +551,24 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
           </div>
         </div>
       </div>
+
+      {controlFeedback && (
+        <div
+          className={`flex items-center justify-between gap-3 rounded-2xl border px-4 py-2 text-xs ${
+            controlFeedback.tone === 'err' ? 'pill-err' : 'pill-ok'
+          }`}
+        >
+          <span className="truncate">{privacy.redactText(controlFeedback.text)}</span>
+          <button
+            type="button"
+            onClick={() => setControlFeedback(null)}
+            aria-label="Dismiss status message"
+            className="rounded-lg p-0.5 opacity-80 hover:opacity-100 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Headless / Infrastructure Containers Drawer */}
       {showUnmapped && unmappedContainers.length > 0 && (
@@ -639,13 +737,7 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
                 </span>
               </div>
 
-              <div
-                className={
-                  viewMode === 'grid'
-                    ? 'grid grid-cols-2 @sm:grid-cols-3 @md:grid-cols-4 @[50rem]:grid-cols-5 @[64rem]:grid-cols-6 gap-2.5'
-                    : 'grid grid-cols-1 @md:grid-cols-2 @[52rem]:grid-cols-3 @[78rem]:grid-cols-4 gap-3'
-                }
-              >
+              <div className="grid grid-cols-1 @md:grid-cols-2 @[52rem]:grid-cols-3 @[78rem]:grid-cols-4 gap-3">
                 {section.items.map((app) => {
                   const health = appHealth[app.id];
                   const insight = appInsights[app.id];
@@ -686,55 +778,10 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
 
                   const brandTint = getBrandTint(app.id, app.icon);
                   const useBrandMark = hasBrandIcon(app.id, app.icon);
-
-                  if (viewMode === 'grid') {
-                    const topMetric = insight?.status === 'ok' ? insight.metrics[0] : undefined;
-                    return (
-                      <div
-                        key={app.id}
-                        className="glass-tile card-interactive group relative rounded-[20px] p-3.5 flex flex-col items-center text-center gap-2.5 overflow-hidden"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => setInspectApp(app)}
-                          aria-label={`Inspect ${app.name}`}
-                          title={`Inspect ${app.name}`}
-                          className="tile-actions absolute top-2 right-2 z-10 flex h-7 w-7 items-center justify-center rounded-lg surface-chip ink-3 hover:ink-1 cursor-pointer"
-                        >
-                          <ChevronRight className="w-3.5 h-3.5" />
-                        </button>
-                        <a
-                          {...privacy.linkProps(app.url)}
-                          title={`${privacy.redactText(app.name)} · ${status.label}`}
-                          className="flex flex-col items-center gap-2.5 w-full min-w-0"
-                        >
-                          <div className="relative">
-                            <BrandMark
-                              name={app.icon}
-                              appId={app.id}
-                              featured={attentionBadge?.label === 'Update'}
-                              className="h-14 w-14"
-                            />
-                            <span
-                              className={`absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-[var(--bg-canvas)] ${status.dotClass}`}
-                            />
-                          </div>
-                          <div className="w-full min-w-0 space-y-0.5">
-                            <div className="truncate text-[13px] font-semibold tracking-tight ink-1">
-                              {privacy.redactText(app.name)}
-                            </div>
-                            <div className="truncate font-mono text-[11px] ink-3 tabular-nums">
-                              {isStandbyMedia
-                                ? 'Standby'
-                                : topMetric
-                                  ? privacy.redactText(topMetric.value)
-                                  : privacy.redactHostName(app.serverId, app.serverId)}
-                            </div>
-                          </div>
-                        </a>
-                      </div>
-                    );
-                  }
+                  const cKey = app.containerName ? containerKey(app.serverId, app.containerName) : null;
+                  const isSelected = Boolean(cKey && selectedKeys.has(cKey));
+                  const isBusy = Boolean(cKey && busyKeys.has(cKey));
+                  const isRunning = linkedContainer?.state === 'running';
 
                   return (
                     <div
@@ -750,10 +797,36 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
                           ? `\n${insight.metrics.map((m) => `${m.label}: ${privacy.redactText(m.value)}`).join(' · ')}`
                           : ''
                       }`}
+                      onClick={() => {
+                        if (showingSelection && cKey) toggleSelectKey(cKey);
+                      }}
                       className={`glass-tile card-interactive group relative overflow-hidden rounded-[20px] ${
                         compact ? 'p-2.5' : 'px-3.5 py-3'
-                      } flex items-center gap-3`}
+                      } flex items-center gap-3 ${showingSelection && cKey ? 'cursor-pointer' : ''} ${
+                        isSelected ? 'ring-1 ring-[#6ba8f5]/80' : ''
+                      }`}
                     >
+                      {/* Multi-select Checkbox */}
+                      {showingSelection && cKey && (
+                        <button
+                          type="button"
+                          role="checkbox"
+                          aria-checked={isSelected}
+                          aria-label={`Select ${app.name}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleSelectKey(cKey);
+                          }}
+                          className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border transition cursor-pointer ${
+                            isSelected
+                              ? 'border-[#6ba8f5] bg-[#6ba8f5] text-white'
+                              : 'border-white/20 surface-chip hover:border-white/40'
+                          }`}
+                        >
+                          {isSelected && <Check className="w-3.5 h-3.5 stroke-[2.5]" />}
+                        </button>
+                      )}
+
                       {/* Subtle brand-tinted top sheen on hover */}
                       <span
                         aria-hidden="true"
@@ -768,6 +841,11 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
                       {/* Icon + Body */}
                       <a
                         {...privacy.linkProps(app.url)}
+                        onClick={(e) => {
+                          if (showingSelection && cKey) {
+                            e.preventDefault();
+                          }
+                        }}
                         className="flex flex-1 items-center gap-3 min-w-0"
                       >
                         <div className="relative shrink-0">
@@ -833,8 +911,53 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
                         </div>
                       </a>
 
-                      {/* Side Actions */}
-                      <div className="flex items-center gap-0.5 shrink-0 opacity-0 sm:opacity-55 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-200">
+                      {/* Side Actions (hover-reveal keeps subtitles readable) */}
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5 rounded-xl glass-popover px-1 py-1 shrink-0 opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto transition-opacity duration-150"
+                      >
+                        {onToggleFavorite && (
+                          <button
+                            type="button"
+                            onClick={() => onToggleFavorite(app.id)}
+                            title={favSet.has(app.id) ? `Unpin ${app.name} from Quick Launch` : `Pin ${app.name} to Quick Launch`}
+                            aria-label={favSet.has(app.id) ? `Unpin ${app.name}` : `Pin ${app.name}`}
+                            className={`flex h-7 w-7 items-center justify-center rounded-lg transition cursor-pointer ${
+                              favSet.has(app.id)
+                                ? 'text-amber-400 hover:bg-amber-400/15'
+                                : 'ink-3 hover:bg-white/[0.08] hover:text-amber-300'
+                            }`}
+                          >
+                            <Star className={`w-3.5 h-3.5 ${favSet.has(app.id) ? 'fill-current' : ''}`} />
+                          </button>
+                        )}
+                        {onControlContainers && app.containerName && linkedContainer && !readOnly && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() =>
+                              void runContainerAction(
+                                [{ serverId: app.serverId, containerName: app.containerName! }],
+                                isRunning ? 'stop' : 'start',
+                              )
+                            }
+                            title={isRunning ? `Stop ${app.name}` : `Start ${app.name}`}
+                            aria-label={isRunning ? `Stop ${app.name}` : `Start ${app.name}`}
+                            className={`flex h-7 w-7 items-center justify-center rounded-lg transition cursor-pointer disabled:opacity-50 ${
+                              isRunning
+                                ? 'ink-2 hover:bg-rose-500/15 hover:text-rose-400'
+                                : 'ink-2 hover:bg-emerald-500/15 hover:text-emerald-400'
+                            }`}
+                          >
+                            {isBusy ? (
+                              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                            ) : isRunning ? (
+                              <Square className="w-3 h-3 fill-current" />
+                            ) : (
+                              <Play className="w-3.5 h-3.5 fill-current" />
+                            )}
+                          </button>
+                        )}
                         {app.containerName && (
                           <button
                             type="button"
@@ -862,6 +985,78 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
               </div>
             </section>
           ))}
+        </div>
+      )}
+
+      {/* Sticky Multi-App Batch Action Bar */}
+      {selectedTargets.length > 0 && (
+        <div
+          role="region"
+          aria-label="Selected app actions"
+          className="sticky bottom-3 z-30 mx-auto w-fit max-w-full glass-popover animate-panel-in rounded-2xl px-3 py-2 flex flex-wrap items-center gap-2"
+        >
+          <span className="text-xs font-semibold ink-1 tabular-nums px-1">
+            {selectedTargets.length} selected
+          </span>
+          <button
+            type="button"
+            onClick={() => setSelectedKeys(new Set(selectableTargets.map((t) => t.key)))}
+            className="surface-chip rounded-full px-2.5 py-1 text-[11px] font-medium ink-2 hover:ink-1 cursor-pointer"
+          >
+            All ({selectableTargets.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedKeys(new Set());
+              setSelectMode(false);
+            }}
+            className="surface-chip rounded-full px-2.5 py-1 text-[11px] font-medium ink-2 hover:ink-1 cursor-pointer"
+          >
+            Clear
+          </button>
+          {onControlContainers && (
+            <>
+              <button
+                type="button"
+                disabled={anyBatchBusy || readOnly}
+                onClick={() => void runContainerAction(selectedTargets, 'stop', true)}
+                className="pill-err inline-flex items-center gap-1 rounded-full border px-3 py-1 text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+              >
+                <Square className="w-3 h-3 fill-current" />
+                Stop
+              </button>
+              <button
+                type="button"
+                disabled={anyBatchBusy || readOnly}
+                onClick={() => void runContainerAction(selectedTargets, 'start', true)}
+                className="pill-ok inline-flex items-center gap-1 rounded-full border px-3 py-1 text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+              >
+                <Play className="w-3 h-3 fill-current" />
+                Start
+              </button>
+              <button
+                type="button"
+                disabled={anyBatchBusy || readOnly}
+                onClick={() => void runContainerAction(selectedTargets, 'restart', true)}
+                className="surface-chip inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-semibold ink-1 cursor-pointer disabled:opacity-50"
+              >
+                <RotateCw className={`w-3 h-3 ${anyBatchBusy ? 'animate-spin' : ''}`} />
+                Restart
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              if (onOpenMultipleLogs) onOpenMultipleLogs(selectedTargets);
+              else selectedTargets.forEach((t) => onOpenLogs(t.serverId, t.containerName));
+            }}
+            className="liquid-pill inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-semibold cursor-pointer"
+          >
+            <ScrollText className="w-3 h-3" />
+            Logs
+          </button>
         </div>
       )}
 
@@ -903,6 +1098,43 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
                   >
                     Open LAN <ExternalLink className="w-3.5 h-3.5" />
                   </a>
+                )}
+                {onControlContainers && app.containerName && linked && !readOnly && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={busyKeys.has(containerKey(app.serverId, app.containerName))}
+                      onClick={() =>
+                        void runContainerAction(
+                          [{ serverId: app.serverId, containerName: app.containerName! }],
+                          linked.state === 'running' ? 'stop' : 'start',
+                        )
+                      }
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium cursor-pointer disabled:opacity-50 ${
+                        linked.state === 'running' ? 'pill-err' : 'pill-ok'
+                      }`}
+                    >
+                      {linked.state === 'running' ? (
+                        <Square className="w-3 h-3 fill-current" />
+                      ) : (
+                        <Play className="w-3 h-3 fill-current" />
+                      )}
+                      {linked.state === 'running' ? 'Stop' : 'Start'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyKeys.has(containerKey(app.serverId, app.containerName))}
+                      onClick={() =>
+                        void runContainerAction(
+                          [{ serverId: app.serverId, containerName: app.containerName! }],
+                          'restart',
+                        )
+                      }
+                      className="surface-chip inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium ink-1 cursor-pointer disabled:opacity-50"
+                    >
+                      <RotateCw className="w-3 h-3" /> Restart
+                    </button>
+                  </>
                 )}
                 {app.containerName && (
                   <button
@@ -958,6 +1190,29 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
                   <p className="break-all font-mono ink-1">{privacy.redactUrl(app.url)}</p>
                 </div>
               </div>
+
+              {(latencyHistory[app.id]?.length ?? 0) >= 2 && (() => {
+                const samples = latencyHistory[app.id];
+                const minL = Math.min(...samples);
+                const maxL = Math.max(...samples);
+                const avgL = Math.round(samples.reduce((a, b) => a + b, 0) / samples.length);
+                return (
+                  <div className="surface-chip rounded-xl p-3.5 space-y-2">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-medium ink-2">Latency Trend</span>
+                      <span className="font-mono ink-3 tabular-nums">
+                        {minL}–{maxL}ms · avg {avgL}ms
+                      </span>
+                    </div>
+                    <AreaSparkline
+                      values={samples}
+                      stroke="#68b897"
+                      height={56}
+                      unit="ms"
+                    />
+                  </div>
+                );
+              })()}
 
               {showConfigureSecretCta && (
                 <div className="pill-warn rounded-xl border px-3.5 py-2.5 flex items-center justify-between gap-3">

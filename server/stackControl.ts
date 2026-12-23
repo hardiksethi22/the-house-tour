@@ -8,8 +8,16 @@ import { execSshCommand } from './sshClient.js';
 const execFileAsync = promisify(execFile);
 
 const SAFE_POSIX_PATH_RE = /^[/A-Za-z0-9._-]+$/;
+export const SAFE_CONTAINER_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 
 export type StackControlAction = 'stop' | 'start';
+export type ContainerControlAction = 'stop' | 'start' | 'restart';
+
+export interface ContainerControlResult {
+  serverId: string;
+  containerNames: string[];
+  action: ContainerControlAction;
+}
 
 export interface ComposeProjectRecord {
   Name?: string;
@@ -99,4 +107,29 @@ export async function controlDockerStack(
 
   await transport.runCommand(server, cmd, action === 'stop' ? 30000 : 45000);
   return { serverId: server.id, stack, action, configFiles };
+}
+
+/**
+ * Stops, starts, or restarts one or more named Docker containers on the target host.
+ * Uses strict name allowlisting and single-quoting to prevent shell injection.
+ */
+export async function controlDockerContainers(
+  server: ServerConfig,
+  containerNames: string[],
+  action: ContainerControlAction,
+  transport: StackCommandTransport = defaultTransport,
+): Promise<ContainerControlResult> {
+  const uniqueNames = Array.from(new Set(containerNames.map((n) => n.trim()).filter(Boolean)));
+  if (uniqueNames.length === 0) {
+    throw new Error('At least one container name is required');
+  }
+  for (const name of uniqueNames) {
+    if (!SAFE_CONTAINER_NAME_RE.test(name)) {
+      throw new Error(`Unsafe container name rejected: ${name}`);
+    }
+  }
+  const quoted = uniqueNames.map((n) => shellSingleQuote(n)).join(' ');
+  const timeoutMs = action === 'stop' ? 30000 : action === 'restart' ? 45000 : 30000;
+  await transport.runCommand(server, `docker ${action} -- ${quoted}`, timeoutMs);
+  return { serverId: server.id, containerNames: uniqueNames, action };
 }

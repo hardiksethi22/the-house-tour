@@ -28,6 +28,7 @@ import type {
 import { computeAuditPosture } from '../../../../shared/audit';
 import { copyToClipboard } from '../../utils/clipboard';
 import { DetailSideCard } from '../DetailSideCard';
+import { GlassSelect } from '../GlassSelect';
 import { usePrivacy } from '../../utils/privacy';
 import {
   buildStaticDemoAuditHistory,
@@ -645,33 +646,34 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
               </button>
             )}
 
-            <select
+            <GlassSelect
+              className="w-full sm:w-40"
+              ariaLabel="Filter by node"
               value={nodeFilter}
-              onChange={(e) => setNodeFilter(e.target.value)}
-              aria-label="Filter by node"
-              className="surface-chip w-full sm:w-auto min-h-[34px] rounded-xl px-2.5 py-1.5 text-xs ink-1 focus:outline-none"
-            >
-              <option value="all">All nodes</option>
-              {(auditResult?.nodeSummaries || []).map((ns) => (
-                <option key={ns.nodeId} value={ns.nodeId}>
-                  {privacy.redactHostName(ns.nodeId, ns.nodeLabel)}
-                </option>
-              ))}
-            </select>
+              onChange={setNodeFilter}
+              options={[
+                { value: 'all', label: 'All nodes' },
+                ...(auditResult?.nodeSummaries || []).map((ns) => ({
+                  value: ns.nodeId,
+                  label: privacy.redactHostName(ns.nodeId, ns.nodeLabel),
+                })),
+              ]}
+            />
 
-            <select
+            <GlassSelect
+              className="w-full sm:w-44"
+              ariaLabel="Filter by category"
               value={categoryFilter}
-              onChange={(e) => setCategoryFilter(e.target.value)}
-              aria-label="Filter by category"
-              className="surface-chip w-full sm:w-auto min-h-[34px] rounded-xl px-2.5 py-1.5 text-xs ink-1 focus:outline-none"
-            >
-              <option value="all">All categories</option>
-              {Object.entries(CATEGORY_SHORT).map(([k, lbl]) => (
-                <option key={k} value={k}>
-                  {lbl} ({k})
-                </option>
-              ))}
-            </select>
+              onChange={setCategoryFilter}
+              options={[
+                { value: 'all', label: 'All categories' },
+                ...Object.entries(CATEGORY_SHORT).map(([k, lbl]) => ({
+                  value: k,
+                  label: lbl,
+                  hint: k,
+                })),
+              ]}
+            />
 
             <div className="col-span-2 surface-chip flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 min-h-[34px]">
               <Search className="w-3.5 h-3.5 ink-3 shrink-0" />

@@ -28,6 +28,7 @@ import { describeCronSchedule } from '../../../shared/jobs';
 import { BrandMark } from './AppIcon';
 import { DonutRing, MultiAreaChart } from './ChartPrimitives';
 import { DetailSideCard } from './DetailSideCard';
+import { GlassSelect } from './GlassSelect';
 import { formatMemoryMb } from '../utils/format';
 import { getServiceHealthPresentation } from '../utils/health';
 import { usePrivacy } from '../utils/privacy';
@@ -43,12 +44,33 @@ export type WidgetKind =
   | 'app-stats'
   | 'notes';
 
+export type WidgetSize = 'sm' | 'md' | 'lg';
+
 export interface DashboardWidgetConfig {
   id: string;
   kind: WidgetKind;
   /** Target app id when kind === 'app-stats'. */
   appId?: string;
+  /** Width preset on the 12-column desktop grid (1/3, 1/2, or full row). */
+  size?: WidgetSize;
 }
+
+const WIDGET_SIZE_LABELS: Array<{ id: WidgetSize; short: string; title: string }> = [
+  { id: 'sm', short: 'S', title: 'Compact (1/3 width)' },
+  { id: 'md', short: 'M', title: 'Medium (1/2 width)' },
+  { id: 'lg', short: 'L', title: 'Wide (Full width)' },
+];
+
+function resolveWidgetSize(w: DashboardWidgetConfig): WidgetSize {
+  if (w.size === 'sm' || w.size === 'md' || w.size === 'lg') return w.size;
+  return w.kind === 'cpu-trend' ? 'lg' : 'md';
+}
+
+const WIDGET_SPAN_CLASS: Record<WidgetSize, string> = {
+  sm: 'md:col-span-6 lg:col-span-4',
+  md: 'md:col-span-6 lg:col-span-6',
+  lg: 'md:col-span-12 lg:col-span-12',
+};
 
 const STORAGE_KEY = 'homelab_widgets_v1';
 const NOTES_STORAGE_KEY = 'homelab_widget_notes_v1';
@@ -256,26 +278,75 @@ export const OverviewWidgets: React.FC<OverviewWidgetsProps> = ({
     setWidgets((cur) => cur.filter((w) => w.id !== id));
   };
 
+  const setWidgetSize = (id: string, size: WidgetSize) => {
+    setWidgets((cur) => cur.map((w) => (w.id === id ? { ...w, size } : w)));
+  };
+
+  const renderSizePill = (w: DashboardWidgetConfig, className = '') => {
+    const active = resolveWidgetSize(w);
+    return (
+      <div
+        role="group"
+        aria-label={`Resize ${widgetLabel(w, apps)}`}
+        className={`inline-flex items-center gap-0.5 rounded-full p-0.5 glass-popover ${className}`}
+      >
+        {WIDGET_SIZE_LABELS.map((opt) => (
+          <button
+            key={opt.id}
+            type="button"
+            title={opt.title}
+            aria-pressed={active === opt.id}
+            onClick={(e) => {
+              e.stopPropagation();
+              setWidgetSize(w.id, opt.id);
+            }}
+            className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] font-semibold cursor-pointer transition ${
+              active === opt.id ? 'liquid-pill ink-1' : 'ink-3 hover:ink-1'
+            }`}
+          >
+            {opt.short}
+          </button>
+        ))}
+      </div>
+    );
+  };
+
+  const wrapWidget = (w: DashboardWidgetConfig, inner: React.ReactNode) => {
+    const spanClass = WIDGET_SPAN_CLASS[resolveWidgetSize(w)];
+    return (
+      <div key={w.id} className={`group relative ${spanClass} flex flex-col`}>
+        {inner}
+        <div className="pointer-events-none absolute -top-2.5 right-3 z-10 opacity-0 group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto transition-opacity duration-150">
+          {renderSizePill(w)}
+        </div>
+      </div>
+    );
+  };
+
   const renderWidget = (w: DashboardWidgetConfig) => {
-    const spanClass = w.kind === 'cpu-trend' ? 'lg:col-span-12' : 'lg:col-span-6';
+    const size = resolveWidgetSize(w);
+    const spanClass = 'flex-1';
 
     if (w.kind === 'cpu-trend') {
-      return (
-        <div key={w.id} className={`liquid-glass rounded-2xl p-4 sm:p-5 ${spanClass} flex flex-col justify-between gap-3`}>
+      const chartH = size === 'sm' ? 96 : size === 'lg' ? 132 : 116;
+      return wrapWidget(
+        w,
+        <div className={`liquid-glass rounded-2xl p-4 sm:p-5 ${spanClass} flex flex-col justify-between gap-3`}>
           <div className="flex items-center justify-between gap-2">
             <h3 className="inline-flex items-center gap-2 text-sm font-semibold tracking-tight ink-1">
               <Cpu className="w-4 h-4 text-[#6ba8f5]" />
               CPU Trend
             </h3>
           </div>
-          <MultiAreaChart series={cpuSeries} height={116} unit="%" />
-        </div>
+          <MultiAreaChart series={cpuSeries} height={chartH} unit="%" />
+        </div>,
       );
     }
 
     if (w.kind === 'memory-leaders') {
-      return (
-        <div key={w.id} className={`liquid-glass rounded-2xl p-4 sm:p-5 ${spanClass} space-y-2.5`}>
+      return wrapWidget(
+        w,
+        <div className={`liquid-glass rounded-2xl p-4 sm:p-5 ${spanClass} space-y-2.5`}>
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-sm font-semibold tracking-tight ink-1">Memory Leaders</h3>
             <span className="font-mono text-[11px] ink-3">RAM</span>
@@ -310,13 +381,14 @@ export const OverviewWidgets: React.FC<OverviewWidgetsProps> = ({
             })}
             {topContainers.length === 0 && <p className="py-6 text-center text-xs ink-3">Awaiting telemetry…</p>}
           </div>
-        </div>
+        </div>,
       );
     }
 
     if (w.kind === 'storage-overview') {
-      return (
-        <div key={w.id} className={`liquid-glass rounded-2xl p-4 sm:p-5 ${spanClass} space-y-3`}>
+      return wrapWidget(
+        w,
+        <div className={`liquid-glass rounded-2xl p-4 sm:p-5 ${spanClass} space-y-3`}>
           <div className="flex items-center justify-between gap-2">
             <h3 className="inline-flex items-center gap-2 text-sm font-semibold tracking-tight ink-1">
               <HardDrive className="w-4 h-4 text-[#dda171]" />
@@ -346,7 +418,7 @@ export const OverviewWidgets: React.FC<OverviewWidgetsProps> = ({
               </div>
             ))}
           </div>
-        </div>
+        </div>,
       );
     }
 
@@ -356,8 +428,9 @@ export const OverviewWidgets: React.FC<OverviewWidgetsProps> = ({
       const failed = visible.filter((j) => j.status === 'failed').length;
       const pct = visible.length > 0 ? Math.round(((visible.length - failed) / visible.length) * 100) : 100;
       const next = visible.slice(0, 3);
-      return (
-        <div key={w.id} className={`liquid-glass rounded-2xl p-4 sm:p-5 ${spanClass} space-y-3`}>
+      return wrapWidget(
+        w,
+        <div className={`liquid-glass rounded-2xl p-4 sm:p-5 ${spanClass} space-y-3`}>
           <div className="flex items-center justify-between gap-2">
             <h3 className="inline-flex items-center gap-2 text-sm font-semibold tracking-tight ink-1">
               <CalendarClock className="w-4 h-4 text-[#7ac4a5]" />
@@ -400,7 +473,7 @@ export const OverviewWidgets: React.FC<OverviewWidgetsProps> = ({
               ))}
             </div>
           )}
-        </div>
+        </div>,
       );
     }
 
@@ -411,8 +484,9 @@ export const OverviewWidgets: React.FC<OverviewWidgetsProps> = ({
         (totalQ && totalQ > 0 && adguard?.blockedFiltering !== undefined
           ? (adguard.blockedFiltering / totalQ) * 100
           : null);
-      return (
-        <div key={w.id} className={`liquid-glass rounded-2xl p-4 sm:p-5 ${spanClass} space-y-3`}>
+      return wrapWidget(
+        w,
+        <div className={`liquid-glass rounded-2xl p-4 sm:p-5 ${spanClass} space-y-3`}>
           <h3 className="text-sm font-semibold tracking-tight ink-1">DNS & Sync</h3>
           <div className="grid grid-cols-2 gap-3">
             <div className="surface-chip rounded-xl p-3 space-y-1">
@@ -434,15 +508,16 @@ export const OverviewWidgets: React.FC<OverviewWidgetsProps> = ({
               </span>
             </div>
           </div>
-        </div>
+        </div>,
       );
     }
 
     if (w.kind === 'media-photos') {
       const immich = appInsights.immich;
       const jellyfin = appInsights.jellyfin;
-      return (
-        <div key={w.id} className={`liquid-glass rounded-2xl p-4 sm:p-5 ${spanClass} space-y-3`}>
+      return wrapWidget(
+        w,
+        <div className={`liquid-glass rounded-2xl p-4 sm:p-5 ${spanClass} space-y-3`}>
           <h3 className="text-sm font-semibold tracking-tight ink-1">Media & Photos</h3>
           <div className="grid grid-cols-2 gap-3">
             <div className="surface-chip rounded-xl p-3 space-y-1">
@@ -464,7 +539,7 @@ export const OverviewWidgets: React.FC<OverviewWidgetsProps> = ({
               </span>
             </div>
           </div>
-        </div>
+        </div>,
       );
     }
 
@@ -474,9 +549,9 @@ export const OverviewWidgets: React.FC<OverviewWidgetsProps> = ({
       const insight = appInsights[app.id];
       const health = appHealth[app.id];
       const st = getServiceHealthPresentation(app, health, insight, undefined, hosts[app.serverId]?.online);
-      return (
+      return wrapWidget(
+        w,
         <a
-          key={w.id}
           {...privacy.linkProps(app.url)}
           className={`glass-tile card-interactive rounded-2xl p-4 sm:p-5 ${spanClass} flex flex-col justify-between gap-3`}
         >
@@ -508,13 +583,14 @@ export const OverviewWidgets: React.FC<OverviewWidgetsProps> = ({
           ) : (
             <div className="text-xs ink-2 truncate">{privacy.redactText(st.summary)}</div>
           )}
-        </a>
+        </a>,
       );
     }
 
     // notes
-    return (
-      <div key={w.id} className={`liquid-glass rounded-2xl p-4 sm:p-5 ${spanClass} space-y-2.5`}>
+    return wrapWidget(
+      w,
+      <div className={`liquid-glass rounded-2xl p-4 sm:p-5 ${spanClass} space-y-2.5`}>
         <h3 className="inline-flex items-center gap-2 text-sm font-semibold tracking-tight ink-1">
           <StickyNote className="w-4 h-4 text-amber-300" />
           Scratchpad
@@ -526,7 +602,7 @@ export const OverviewWidgets: React.FC<OverviewWidgetsProps> = ({
           rows={4}
           className="glass-input w-full resize-none rounded-xl p-2.5 text-xs ink-1 leading-relaxed"
         />
-      </div>
+      </div>,
     );
   };
 
@@ -559,7 +635,7 @@ export const OverviewWidgets: React.FC<OverviewWidgetsProps> = ({
           </button>
         </div>
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5">
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5">
           {widgets.map((w) => renderWidget(w))}
         </div>
       )}
@@ -589,8 +665,9 @@ export const OverviewWidgets: React.FC<OverviewWidgetsProps> = ({
             <div className="space-y-1.5">
               {widgets.map((w, idx) => (
                 <div key={w.id} className="surface-chip flex items-center justify-between gap-2 rounded-xl px-3 py-2">
-                  <span className="font-medium ink-1 truncate">{widgetLabel(w, apps)}</span>
+                  <span className="font-medium ink-1 truncate min-w-0 flex-1">{widgetLabel(w, apps)}</span>
                   <div className="flex items-center gap-1 shrink-0">
+                    {renderSizePill(w, 'mr-1')}
                     <button
                       type="button"
                       disabled={idx === 0}
@@ -630,17 +707,17 @@ export const OverviewWidgets: React.FC<OverviewWidgetsProps> = ({
                 Pin App Stats
               </h3>
               <div className="flex items-center gap-2">
-                <select
+                <GlassSelect
+                  className="flex-1"
+                  ariaLabel="Select app to pin stats widget"
                   value={selectedAppId || selectableApps[0]?.id || ''}
-                  onChange={(e) => setSelectedAppId(e.target.value)}
-                  className="glass-input flex-1 rounded-xl px-3 py-2 ink-1"
-                >
-                  {selectableApps.map((a) => (
-                    <option key={a.id} value={a.id} className="bg-zinc-900 text-zinc-100">
-                      {privacy.redactText(a.name)}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setSelectedAppId}
+                  options={selectableApps.map((a) => ({
+                    value: a.id,
+                    label: privacy.redactText(a.name),
+                    hint: privacy.redactHostName(a.serverId, a.serverId),
+                  }))}
+                />
                 <button
                   type="button"
                   onClick={addAppWidget}

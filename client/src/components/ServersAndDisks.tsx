@@ -9,10 +9,13 @@ import {
   HardDrive,
   Network,
   Box,
+  Play,
   Power,
   RefreshCw,
+  RotateCw,
   ScrollText,
   Search,
+  Square,
   Stethoscope,
   Terminal,
   Thermometer,
@@ -53,6 +56,10 @@ interface ServersAndDisksProps {
   onBrowseFiles: (serverId: string, path?: string) => void;
   onCheckUpdates: () => Promise<void>;
   onControlStack?: (serverId: string, stack: string, action: 'stop' | 'start') => Promise<void>;
+  onControlContainers?: (
+    targets: Array<{ serverId: string; containerName: string }>,
+    action: 'stop' | 'start' | 'restart',
+  ) => Promise<void>;
   onDiagnoseHost?: (serverId: string) => void;
   onViewSecurityFindings?: (serverId: string) => void;
   onShowInTailmesh?: (serverId: string) => void;
@@ -76,6 +83,7 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
   onBrowseFiles,
   onCheckUpdates,
   onControlStack,
+  onControlContainers,
   onDiagnoseHost,
   onViewSecurityFindings,
   onShowInTailmesh,
@@ -89,7 +97,25 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
   const [inspectServerId, setInspectServerId] = useState<string | null>(null);
   const [inspectContainer, setInspectContainer] = useState<ContainerInfo | null>(null);
   const [togglingStackKey, setTogglingStackKey] = useState<string | null>(null);
+  const [busyContainerKey, setBusyContainerKey] = useState<string | null>(null);
   const [stackControlError, setStackControlError] = useState<string | null>(null);
+
+  const handleControlContainer = async (
+    c: ContainerInfo,
+    action: 'stop' | 'start' | 'restart',
+  ) => {
+    if (!onControlContainers) return;
+    const key = `${c.serverId}:${c.name}`;
+    setBusyContainerKey(key);
+    setStackControlError(null);
+    try {
+      await onControlContainers([{ serverId: c.serverId, containerName: c.name }], action);
+    } catch (err) {
+      setStackControlError(err instanceof Error ? err.message : 'Container action failed');
+    } finally {
+      setBusyContainerKey(null);
+    }
+  };
 
   const mediaStackStates = useMemo(
     () =>
@@ -1089,18 +1115,45 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                               </span>
                             </div>
 
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onOpenLogs(c.serverId, c.name);
-                              }}
-                              title="Stream container logs"
-                              className="surface-chip inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium ink-2 hover:ink-1 cursor-pointer"
-                            >
-                              <ScrollText className="w-3.5 h-3.5" />
-                              Logs
-                            </button>
+                            <div className="flex items-center gap-1 shrink-0">
+                              {onControlContainers && !readOnly && (
+                                <button
+                                  type="button"
+                                  disabled={busyContainerKey === `${c.serverId}:${c.name}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void handleControlContainer(c, running ? 'stop' : 'start');
+                                  }}
+                                  title={running ? `Stop ${c.name}` : `Start ${c.name}`}
+                                  aria-label={running ? `Stop ${c.name}` : `Start ${c.name}`}
+                                  className={`surface-chip inline-flex h-7 w-7 items-center justify-center rounded-lg cursor-pointer disabled:opacity-50 ${
+                                    running
+                                      ? 'ink-2 hover:bg-rose-500/15 hover:text-rose-400'
+                                      : 'ink-2 hover:bg-emerald-500/15 hover:text-emerald-400'
+                                  }`}
+                                >
+                                  {busyContainerKey === `${c.serverId}:${c.name}` ? (
+                                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                                  ) : running ? (
+                                    <Square className="w-3 h-3 fill-current" />
+                                  ) : (
+                                    <Play className="w-3 h-3 fill-current" />
+                                  )}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onOpenLogs(c.serverId, c.name);
+                                }}
+                                title="Stream container logs"
+                                className="surface-chip inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium ink-2 hover:ink-1 cursor-pointer"
+                              >
+                                <ScrollText className="w-3.5 h-3.5" />
+                                Logs
+                              </button>
+                            </div>
                           </div>
                         </div>
                       );
@@ -1157,6 +1210,38 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
               >
                 <ScrollText className="w-3.5 h-3.5" /> Stream Logs
               </button>
+              {onControlContainers && !readOnly && (
+                <>
+                  <button
+                    type="button"
+                    disabled={busyContainerKey === `${inspectContainer.serverId}:${inspectContainer.name}`}
+                    onClick={() =>
+                      void handleControlContainer(
+                        inspectContainer,
+                        inspectContainer.state === 'running' ? 'stop' : 'start',
+                      )
+                    }
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium cursor-pointer disabled:opacity-50 ${
+                      inspectContainer.state === 'running' ? 'pill-err' : 'pill-ok'
+                    }`}
+                  >
+                    {inspectContainer.state === 'running' ? (
+                      <Square className="w-3 h-3 fill-current" />
+                    ) : (
+                      <Play className="w-3 h-3 fill-current" />
+                    )}
+                    {inspectContainer.state === 'running' ? 'Stop' : 'Start'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyContainerKey === `${inspectContainer.serverId}:${inspectContainer.name}`}
+                    onClick={() => void handleControlContainer(inspectContainer, 'restart')}
+                    className="surface-chip inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium ink-1 cursor-pointer disabled:opacity-50"
+                  >
+                    <RotateCw className="w-3 h-3" /> Restart
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 onClick={() => void copyPullCmd(inspectContainer)}

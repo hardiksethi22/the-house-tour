@@ -45,7 +45,11 @@ import { registerAuditRoutes } from './routes/audit.js';
 import { registerJobsRoutes } from './routes/jobs.js';
 import { registerTailmeshRoutes } from './routes/tailmesh.js';
 import { NodeIdSchema } from './validation.js';
-import { controlDockerStack } from './stackControl.js';
+import {
+  controlDockerContainers,
+  controlDockerStack,
+  SAFE_CONTAINER_NAME_RE,
+} from './stackControl.js';
 import { attachWebSockets, CONTAINER_NAME_RE, verifyTerminalPin } from './wsHandlers.js';
 
 const SecretsUpdateSchema = z
@@ -68,6 +72,19 @@ const StackControlSchema = z.object({
   serverId: NodeIdSchema,
   stack: NodeIdSchema,
   action: z.enum(['stop', 'start']),
+});
+
+const ContainerControlSchema = z.object({
+  targets: z
+    .array(
+      z.object({
+        serverId: NodeIdSchema,
+        containerName: z.string().regex(SAFE_CONTAINER_NAME_RE, 'Invalid container name'),
+      }),
+    )
+    .min(1, 'Select at least one container')
+    .max(32, 'Too many containers in a single batch'),
+  action: z.enum(['stop', 'start', 'restart']),
 });
 
 /** Upper bound on operator-facing error detail returned to authenticated clients. */
@@ -394,6 +411,70 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
       const status = msg.toLowerCase().includes('not found') ? 404 : 502;
       res.status(status).json({ error: msg });
     }
+  });
+
+  app.post('/api/containers/control', async (req, res) => {
+    if (isReadOnlyMode()) {
+      res.status(403).json({ error: 'Container control is disabled in READ_ONLY mode' });
+      return;
+    }
+    if (!requireFilePin(req, res)) return;
+    const parsed = ContainerControlSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: firstZodIssue(parsed.error) });
+      return;
+    }
+    const { targets, action } = parsed.data;
+    const grouped = new Map<string, string[]>();
+    for (const t of targets) {
+      const list = grouped.get(t.serverId) ?? [];
+      if (!list.includes(t.containerName)) list.push(t.containerName);
+      grouped.set(t.serverId, list);
+    }
+
+    if (isReqDemo(req)) {
+      res.json({
+        ok: true,
+        demoMode: true,
+        action,
+        results: Array.from(grouped.entries()).map(([serverId, containerNames]) => ({
+          serverId,
+          containerNames,
+          ok: true,
+        })),
+      });
+      return;
+    }
+
+    const entries = Array.from(grouped.entries());
+    const settled = await Promise.all(
+      entries.map(async ([serverId, containerNames]) => {
+        const server = config.servers.find((s) => s.id === serverId);
+        if (!server || server.docker.mode === 'none') {
+          return { serverId, containerNames, ok: false, error: 'Docker-enabled server not found' };
+        }
+        try {
+          await controlDockerContainers(server, containerNames, action);
+          invalidateServerCaches(server.id);
+          return { serverId, containerNames, ok: true };
+        } catch (err) {
+          return { serverId, containerNames, ok: false, error: errorMessage(err) };
+        }
+      }),
+    );
+
+    const anyOk = settled.some((r) => r.ok);
+    const allOk = settled.every((r) => r.ok);
+    let overview;
+    if (anyOk) {
+      overview = await telemetry.getOverview(true, { fresh: true }).catch(() => undefined);
+    }
+    res.status(anyOk ? 200 : 502).json({
+      ok: allOk,
+      action,
+      results: settled,
+      ...(overview ? { overview } : {}),
+    });
   });
 
   app.get('/api/adguard', async (req, res) => {

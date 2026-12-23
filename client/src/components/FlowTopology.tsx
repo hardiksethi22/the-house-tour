@@ -4,16 +4,18 @@ import {
   BaseEdge,
   Controls,
   EdgeLabelRenderer,
-  getSmoothStepPath,
+  getBezierPath,
   Handle,
   Position,
   ReactFlow,
+  useNodesState,
+  useReactFlow,
   type Edge,
   type EdgeProps,
   type Node,
   type NodeProps,
 } from '@xyflow/react';
-import { ArrowRight, ExternalLink, GitBranch, LayoutGrid, List, ScrollText, Sparkles, Terminal, X } from 'lucide-react';
+import { ArrowRight, ExternalLink, GitBranch, LayoutGrid, List, RotateCcw, ScrollText, Sparkles, Terminal, Waves, X } from 'lucide-react';
 import type {
   AccentTone,
   AppHealthStatus,
@@ -27,6 +29,7 @@ import type {
 } from '../../../shared/types';
 import { ACCENT_STYLES, AppIcon, BrandMark, hasBrandIcon } from './AppIcon';
 import { DetailSideCard } from './DetailSideCard';
+import { useSpringGraph } from '../hooks/useSpringGraph';
 import { formatMemoryMb } from '../utils/format';
 import { formatPercent } from '../utils/hostMetrics';
 import { usePrivacy } from '../utils/privacy';
@@ -81,7 +84,7 @@ function buildContainerMap(containers: ContainerInfo[]): Map<string, ContainerIn
   return map;
 }
 
-const FlowGlassNode: React.FC<NodeProps<Node<FlowNodeData>>> = ({ data }) => {
+const FlowGlassNode: React.FC<NodeProps<Node<FlowNodeData>>> = ({ data, dragging }) => {
   const { nodeCfg, healthState, statusHint, container, insight, isSelected, onSelect } = data;
   const accent = ACCENT_STYLES[nodeCfg.accent || 'sky'];
   const dotClass =
@@ -97,7 +100,9 @@ const FlowGlassNode: React.FC<NodeProps<Node<FlowNodeData>>> = ({ data }) => {
     <div
       onClick={() => onSelect(nodeCfg)}
       title={statusHint ? `${nodeCfg.label} · ${statusHint}` : nodeCfg.label}
-      className={`flow-glass-node liquid-glass group relative w-[218px] cursor-pointer rounded-[20px] px-3.5 py-3 transition-all duration-300 hover:-translate-y-0.5 hover:border-[var(--surface-border-strong)] ${
+      className={`flow-glass-node liquid-glass group relative w-[218px] select-none rounded-[20px] px-3.5 py-3 transition-[border-color,box-shadow] duration-150 ${
+        dragging ? 'cursor-grabbing' : 'cursor-grab hover:border-[var(--surface-border-strong)]'
+      } ${
         isSelected ? 'is-selected ring-1 ring-[#7c9fe0]/70 border-[var(--surface-border-strong)]' : ''
       }`}
     >
@@ -172,16 +177,14 @@ const DottedFlowEdge: React.FC<EdgeProps<Edge<DottedEdgeData>>> = ({
   targetPosition,
   data,
 }) => {
-  const [edgePath, labelX, labelY] = getSmoothStepPath({
+  const [edgePath, labelX, labelY] = getBezierPath({
     sourceX,
     sourceY,
     sourcePosition,
     targetX,
     targetY,
     targetPosition,
-    borderRadius: 6,
-    offset: data?.stepOffset ?? 22,
-    stepPosition: data?.stepPosition ?? 0.5,
+    curvature: 0.36,
   });
 
   const accentTone = data?.accent || 'sky';
@@ -236,6 +239,31 @@ const DottedFlowEdge: React.FC<EdgeProps<Edge<DottedEdgeData>>> = ({
 const nodeTypes = { flowGlass: FlowGlassNode };
 const edgeTypes = { dottedFlow: DottedFlowEdge };
 
+/**
+ * Registers React Flow's imperative `setNodes` updater so damped spring
+ * physics animate node transforms at 60–120fps without re-rendering React.
+ */
+const SpringPositionBridge: React.FC<{
+  register: (fn: (positions: Record<string, { x: number; y: number }>) => void) => void;
+}> = ({ register }) => {
+  const { setNodes } = useReactFlow();
+  useEffect(() => {
+    register((positions) => {
+      setNodes((cur) =>
+        cur.map((n) => {
+          const next = positions[n.id];
+          if (!next) return n;
+          if (Math.abs(n.position.x - next.x) < 0.05 && Math.abs(n.position.y - next.y) < 0.05) {
+            return n;
+          }
+          return { ...n, position: next };
+        }),
+      );
+    });
+  }, [register, setNodes]);
+  return null;
+};
+
 interface FlowTopologyProps {
   flows: FlowGroupConfig[];
   selectedFlowId?: string;
@@ -273,6 +301,7 @@ export const FlowTopology: React.FC<FlowTopologyProps> = ({
   const [internalFlowId, setInternalFlowId] = useState<string>(flows[0]?.id || '');
   const [selectedNode, setSelectedNode] = useState<FlowNodeConfig | null>(null);
   const [viewMode, setViewMode] = useState<'auto' | 'graph' | 'pipeline'>('auto');
+  const [springEnabled, setSpringEnabled] = useState(true);
   const [isMobileViewport, setIsMobileViewport] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth < 640 : false,
   );
@@ -310,7 +339,46 @@ export const FlowTopology: React.FC<FlowTopologyProps> = ({
 
   const containerByKey = useMemo(() => buildContainerMap(containers), [containers]);
 
-  const { nodes, edges } = useMemo(() => {
+  const basePositions = useMemo(() => {
+    const out: Record<string, { x: number; y: number }> = {};
+    for (const n of activeFlow?.nodes ?? []) out[n.id] = { x: n.x, y: n.y };
+    return out;
+  }, [activeFlow]);
+
+  const imperativeSetterRef = React.useRef<
+    ((positions: Record<string, { x: number; y: number }>) => void) | null
+  >(null);
+  const registerSetter = React.useCallback(
+    (fn: (positions: Record<string, { x: number; y: number }>) => void) => {
+      imperativeSetterRef.current = fn;
+    },
+    [],
+  );
+  const applyPositions = React.useCallback(
+    (positions: Record<string, { x: number; y: number }>) => {
+      imperativeSetterRef.current?.(positions);
+    },
+    [],
+  );
+
+  const spring = useSpringGraph({
+    layoutKey: activeFlow?.id || 'none',
+    basePositions,
+    edges: activeFlow?.edges ?? [],
+    springEnabled,
+    applyPositions,
+  });
+
+  const {
+    applyOffset,
+    hasMoved,
+    resetLayout,
+    handleNodeDragStart,
+    handleNodeDrag,
+    handleNodeDragStop,
+  } = spring;
+
+  const { nodes: derivedNodes, edges } = useMemo(() => {
     if (!activeFlow) return { nodes: [], edges: [] };
 
     const rfNodes: Node<FlowNodeData>[] = activeFlow.nodes.map((n) => {
@@ -323,7 +391,8 @@ export const FlowTopology: React.FC<FlowTopologyProps> = ({
       return {
         id: n.id,
         type: 'flowGlass',
-        position: { x: n.x, y: n.y },
+        position: applyOffset(n.id, { x: n.x, y: n.y }),
+        draggable: true,
         data: {
           nodeCfg: {
             ...n,
@@ -359,7 +428,26 @@ export const FlowTopology: React.FC<FlowTopologyProps> = ({
     }));
 
     return { nodes: rfNodes, edges: rfEdges };
-  }, [activeFlow, containerByKey, appHealth, appInsights, hosts, selectedNode?.id, privacy]);
+  }, [activeFlow, containerByKey, appHealth, appInsights, hosts, selectedNode?.id, privacy, applyOffset]);
+
+  const [rfNodes, setRfNodes, onNodesChange] = useNodesState<Node<FlowNodeData>>(derivedNodes);
+  useEffect(() => {
+    setRfNodes((cur) => {
+      if (cur.length !== derivedNodes.length) return derivedNodes;
+      const posById = new Map(cur.map((n) => [n.id, n.position]));
+      return derivedNodes.map((n) => ({
+        ...n,
+        position: posById.get(n.id) ?? n.position,
+      }));
+    });
+  }, [derivedNodes, setRfNodes]);
+  const prevFlowIdRef = React.useRef(activeFlow?.id);
+  useEffect(() => {
+    if (prevFlowIdRef.current !== activeFlow?.id) {
+      prevFlowIdRef.current = activeFlow?.id;
+      setRfNodes(derivedNodes);
+    }
+  }, [activeFlow?.id, derivedNodes, setRfNodes]);
 
   if (!activeFlow) {
     return (
@@ -470,6 +558,34 @@ export const FlowTopology: React.FC<FlowTopologyProps> = ({
                 <span>Pipeline</span>
               </button>
             </div>
+
+            {!isPipelineView && (
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  aria-pressed={springEnabled}
+                  onClick={() => setSpringEnabled((v) => !v)}
+                  title="Toggle springy connected node physics while dragging"
+                  className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-xl px-2.5 py-1 text-[11px] font-medium cursor-pointer transition ${
+                    springEnabled ? 'liquid-pill ink-1' : 'surface-chip ink-3 hover:ink-1'
+                  }`}
+                >
+                  <Waves className="w-3.5 h-3.5" />
+                  <span>Spring</span>
+                </button>
+                {hasMoved && (
+                  <button
+                    type="button"
+                    onClick={resetLayout}
+                    title="Spring nodes back to default layout"
+                    className="surface-chip inline-flex min-h-[34px] items-center gap-1.5 rounded-xl px-2.5 py-1 text-[11px] font-medium ink-2 hover:ink-1 cursor-pointer transition"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Reset</span>
+                  </button>
+                )}
+              </div>
+            )}
 
             {onOpenGoblinEasterEgg && (
               <button
@@ -610,11 +726,16 @@ export const FlowTopology: React.FC<FlowTopologyProps> = ({
 
             <ReactFlow
               key={activeFlow.id}
-              nodes={nodes}
+              nodes={rfNodes}
               edges={edges}
+              onNodesChange={onNodesChange}
               nodeTypes={nodeTypes}
               edgeTypes={edgeTypes}
               nodesConnectable={false}
+              nodesDraggable
+              onNodeDragStart={handleNodeDragStart}
+              onNodeDrag={handleNodeDrag}
+              onNodeDragStop={handleNodeDragStop}
               preventScrolling={false}
               fitView
               fitViewOptions={{ padding: 0.14 }}
@@ -622,6 +743,7 @@ export const FlowTopology: React.FC<FlowTopologyProps> = ({
               maxZoom={1.5}
               proOptions={{ hideAttribution: true }}
             >
+              <SpringPositionBridge register={registerSetter} />
               <Background color="rgba(255,255,255,0.06)" gap={24} size={1} />
               <Controls showInteractive={false} />
             </ReactFlow>

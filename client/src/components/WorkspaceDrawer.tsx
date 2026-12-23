@@ -24,6 +24,7 @@ import {
 import type { HostTelemetry, SanitizedServerConfig } from '../../../shared/types';
 import { usePrivacy } from '../utils/privacy';
 import { buildWsUrl } from '../utils/wsUrl';
+import { GlassSelect } from './GlassSelect';
 
 // xterm.js is the single largest dependency; load it only when an SSH tab is opened.
 const SshTerminalPane = React.lazy(() => import('./SshTerminalPane'));
@@ -274,16 +275,19 @@ export const ContainerLogsPane: React.FC<{
               </button>
             )}
           </div>
-          <select
-            value={tail}
-            onChange={(e) => setTail(Number(e.target.value))}
-            aria-label="Log tail line count"
-            className="surface-chip min-h-[28px] rounded-xl px-2 py-1 text-[11px] ink-1 focus:outline-none"
-          >
-            <option value={100}>100 lines</option>
-            <option value={200}>200 lines</option>
-            <option value={500}>500 lines</option>
-          </select>
+          <GlassSelect
+            size="sm"
+            menuAlign="right"
+            className="w-28"
+            ariaLabel="Log tail line count"
+            value={String(tail)}
+            onChange={(val) => setTail(Number(val))}
+            options={[
+              { value: '100', label: '100 lines' },
+              { value: '200', label: '200 lines' },
+              { value: '500', label: '500 lines' },
+            ]}
+          />
           <span className="surface-chip rounded-xl px-2.5 py-1 font-mono text-[10.5px] ink-3 tabular-nums">
             {filter ? `${filteredLines.length}/${lines.length}` : `${lines.length} lines`}
           </span>

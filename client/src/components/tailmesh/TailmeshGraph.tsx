@@ -5,9 +5,11 @@ import {
   BaseEdge,
   Controls,
   EdgeLabelRenderer,
+  getBezierPath,
   Handle,
   Position,
   ReactFlow,
+  useNodesState,
   useReactFlow,
   useStore,
   type Edge,
@@ -23,10 +25,12 @@ import {
   Globe,
   KeyRound,
   Network,
+  RotateCcw,
   Shield,
   ShieldOff,
   ShieldQuestion,
   Shrink,
+  Waves,
   Waypoints,
 } from 'lucide-react';
 import type {
@@ -36,6 +40,7 @@ import type {
   TailmeshSubnetZone,
 } from '../../../../shared/types';
 import { usePrivacy } from '../../utils/privacy';
+import { useSpringGraph } from '../../hooks/useSpringGraph';
 import { canvasAspectRatio } from './graphLayout';
 import { CARD_H, CARD_W, HEADER_H, layoutMesh, type MeshEdgeLabel } from './meshLayout';
 
@@ -63,6 +68,7 @@ interface MeshEdgeData extends Record<string, unknown> {
   meshEdge: TailmeshEdge;
   path: string;
   label?: MeshEdgeLabel;
+  moved?: boolean;
   dimmed: boolean;
   isSelected: boolean;
   onSelect?: (edge: TailmeshEdge) => void;
@@ -96,7 +102,7 @@ const ZoneHeaderNode: React.FC<NodeProps<Node<ZoneHeaderData>>> = ({ data }) => 
   </div>
 );
 
-const TailmeshPeerNode: React.FC<NodeProps<Node<PeerNodeData>>> = ({ data }) => {
+const TailmeshPeerNode: React.FC<NodeProps<Node<PeerNodeData>>> = ({ data, dragging }) => {
   const privacy = usePrivacy();
   const { peer, isOrigin, isSelected, dimmed, onSelect } = data;
   const dispName = privacy.redactHostName(peer.nodeId || peer.id, peer.hostName);
@@ -135,7 +141,9 @@ const TailmeshPeerNode: React.FC<NodeProps<Node<PeerNodeData>>> = ({ data }) => 
         }
       }}
       style={{ width: CARD_W, height: CARD_H }}
-      className={`liquid-glass group relative flex cursor-pointer flex-col rounded-2xl p-3 transition-[opacity,border-color,box-shadow] duration-200 hover:border-[var(--surface-border-strong)] ${
+      className={`liquid-glass group relative flex select-none flex-col rounded-2xl p-3 transition-[opacity,border-color,box-shadow] duration-150 ${
+        dragging ? 'cursor-grabbing' : 'cursor-grab hover:border-[var(--surface-border-strong)]'
+      } ${
         dimmed ? 'opacity-35' : !peer.online ? 'opacity-70' : ''
       } ${isSelected ? 'ring-2 ring-[var(--focus-ring)] border-[var(--surface-border-strong)]' : ''}`}
     >
@@ -213,13 +221,15 @@ const TailmeshPeerNode: React.FC<NodeProps<Node<PeerNodeData>>> = ({ data }) => 
   );
 };
 
-const TailmeshSubnetNode: React.FC<NodeProps<Node<SubnetNodeData>>> = ({ data }) => {
+const TailmeshSubnetNode: React.FC<NodeProps<Node<SubnetNodeData>>> = ({ data, dragging }) => {
   const privacy = usePrivacy();
   const { zone, dimmed } = data;
   return (
     <div
       style={{ width: CARD_W, height: CARD_H }}
-      className={`liquid-glass-subtle flex flex-col rounded-2xl border border-dashed border-amber-400/35 p-3 transition-opacity duration-200 ${
+      className={`liquid-glass-subtle flex select-none flex-col rounded-2xl border border-dashed border-amber-400/35 p-3 transition-opacity duration-150 ${
+        dragging ? 'cursor-grabbing' : 'cursor-grab'
+      } ${
         dimmed ? 'opacity-35' : ''
       }`}
     >
@@ -251,7 +261,14 @@ const TailmeshSubnetNode: React.FC<NodeProps<Node<SubnetNodeData>>> = ({ data })
   );
 };
 
-const TailmeshEdgeRenderer: React.FC<EdgeProps<Edge<MeshEdgeData>>> = ({ id, data }) => {
+const TailmeshEdgeRenderer: React.FC<EdgeProps<Edge<MeshEdgeData>>> = ({
+  id,
+  sourceX,
+  sourceY,
+  targetX,
+  targetY,
+  data,
+}) => {
   const privacy = usePrivacy();
   const meshEdge = data?.meshEdge;
   if (!meshEdge || !data) return null;
@@ -259,6 +276,25 @@ const TailmeshEdgeRenderer: React.FC<EdgeProps<Edge<MeshEdgeData>>> = ({ id, dat
   const isSubnet = meshEdge.kind === 'subnet';
   const isDerp = meshEdge.connectionType === 'derp';
   const label = data.label;
+
+  let renderPath = data.path;
+  let labelX = label?.x ?? 0;
+  let labelY = label?.y ?? 0;
+  if (data.moved) {
+    const goRight = sourceX <= targetX;
+    const [livePath, liveX, liveY] = getBezierPath({
+      sourceX,
+      sourceY,
+      targetX,
+      targetY,
+      sourcePosition: goRight ? Position.Right : Position.Left,
+      targetPosition: goRight ? Position.Left : Position.Right,
+      curvature: 0.32,
+    });
+    renderPath = livePath;
+    labelX = liveX;
+    labelY = liveY;
+  }
 
   const stroke = isBlocked ? '#fb7185' : isSubnet ? '#e5b95c' : isDerp ? '#fbbf24' : '#34d399';
   const markerKey = isBlocked
@@ -278,7 +314,7 @@ const TailmeshEdgeRenderer: React.FC<EdgeProps<Edge<MeshEdgeData>>> = ({ id, dat
     <>
       <BaseEdge
         id={id}
-        path={data.path}
+        path={renderPath}
         markerEnd={`url(#${markerKey})`}
         interactionWidth={14}
         style={{
@@ -302,7 +338,7 @@ const TailmeshEdgeRenderer: React.FC<EdgeProps<Edge<MeshEdgeData>>> = ({ id, dat
             }
             style={{
               position: 'absolute',
-              transform: `translate(-50%, -50%) translate(${label.x}px,${label.y}px)`,
+              transform: `translate(-50%, -50%) translate(${labelX}px,${labelY}px)`,
               pointerEvents: 'all',
             }}
             className={`mesh-chip nodrag nopan inline-flex h-6 items-center whitespace-nowrap rounded-full border px-2.5 font-mono text-[11px] font-medium shadow-sm cursor-pointer transition ${
@@ -373,6 +409,27 @@ const INSPECTOR_WIDTH = 448;
 const MIN_FOCUS_ZOOM = 0.8;
 const FOCUS_PAD_X = 56;
 const FOCUS_PAD_Y = 40;
+
+const SpringPositionBridge: React.FC<{
+  register: (fn: (positions: Record<string, { x: number; y: number }>) => void) => void;
+}> = ({ register }) => {
+  const { setNodes } = useReactFlow();
+  useEffect(() => {
+    register((positions) => {
+      setNodes((cur) =>
+        cur.map((n) => {
+          const next = positions[n.id];
+          if (!next) return n;
+          if (Math.abs(n.position.x - next.x) < 0.05 && Math.abs(n.position.y - next.y) < 0.05) {
+            return n;
+          }
+          return { ...n, position: next };
+        }),
+      );
+    });
+  }, [register, setNodes]);
+  return null;
+};
 
 // Fits the whole drawing. While something is selected it instead brings the
 // lit devices into the part of the canvas the details panel leaves uncovered,
@@ -455,6 +512,7 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
     typeof window !== 'undefined' ? window.matchMedia('(max-width: 767px)').matches : false,
   );
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [springEnabled, setSpringEnabled] = useState(true);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -506,12 +564,62 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
   const { bounds } = layout;
   const originId = snapshot.self?.id ?? peers.find((p) => p.connectionType === 'self')?.id;
 
+  const basePositions = useMemo(() => {
+    const out: Record<string, { x: number; y: number }> = {};
+    for (const c of layout.cards) out[c.id] = { x: c.x, y: c.y };
+    return out;
+  }, [layout.cards]);
+
+  const springEdges = useMemo(
+    () => layout.edges.map((e) => ({ source: e.edge.sourcePeerId, target: e.edge.targetPeerId })),
+    [layout.edges],
+  );
+
+  const springLayoutKey = useMemo(
+    () => `${verticalLayout ? 'v' : 'h'}-${showSubnetZones ? 1 : 0}-${peers.map((p) => p.id).join(',')}`,
+    [verticalLayout, showSubnetZones, peers],
+  );
+
+  const imperativeSetterRef = React.useRef<
+    ((positions: Record<string, { x: number; y: number }>) => void) | null
+  >(null);
+  const registerSetter = useCallback(
+    (fn: (positions: Record<string, { x: number; y: number }>) => void) => {
+      imperativeSetterRef.current = fn;
+    },
+    [],
+  );
+  const applyPositions = useCallback(
+    (positions: Record<string, { x: number; y: number }>) => {
+      imperativeSetterRef.current?.(positions);
+    },
+    [],
+  );
+
+  const spring = useSpringGraph({
+    layoutKey: springLayoutKey,
+    basePositions,
+    edges: springEdges,
+    springEnabled,
+    applyPositions,
+  });
+
+  const {
+    applyOffset,
+    movedIds,
+    hasMoved,
+    resetLayout,
+    handleNodeDragStart,
+    handleNodeDrag,
+    handleNodeDragStop,
+  } = spring;
+
   // Every node has a fixed design size, passed as `measured`. React Flow keeps a node's
   // handle bounds across re-renders only when the incoming node already carries
   // `measured`; without it, a refreshed node array that lands between the
   // ResizeObserver callback and React's commit leaves every node hidden with no edges,
   // which happened on roughly 1 in 10 cold loads in Firefox.
-  const nodes = useMemo(() => {
+  const derivedNodes = useMemo(() => {
     const rfNodes: Array<
       Node<PeerNodeData> | Node<SubnetNodeData> | Node<ZoneHeaderData> | Node<Record<string, unknown>>
     > = [];
@@ -533,8 +641,9 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
         rfNodes.push({
           id: c.id,
           type: 'tailmeshPeer',
-          position: { x: c.x, y: c.y },
+          position: applyOffset(c.id, { x: c.x, y: c.y }),
           measured: CARD_SIZE,
+          draggable: true,
           // The card itself is the keyboard target; skip React Flow's wrapper tab stop.
           focusable: false,
           data: {
@@ -549,8 +658,9 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
         rfNodes.push({
           id: c.id,
           type: 'tailmeshSubnet',
-          position: { x: c.x, y: c.y },
+          position: applyOffset(c.id, { x: c.x, y: c.y }),
           measured: CARD_SIZE,
+          draggable: true,
           data: { zone: c.subnet, dimmed },
         });
       }
@@ -575,7 +685,25 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
       }
     }
     return rfNodes;
-  }, [layout, bounds, originId, selectedPeerId, onSelectPeer]);
+  }, [layout, bounds, originId, selectedPeerId, onSelectPeer, applyOffset]);
+
+  const [rfNodes, setRfNodes, onNodesChange] = useNodesState<
+    Node<PeerNodeData> | Node<SubnetNodeData> | Node<ZoneHeaderData> | Node<Record<string, unknown>>
+  >(derivedNodes);
+
+  const prevLayoutKeyRef = React.useRef(springLayoutKey);
+  useEffect(() => {
+    const layoutChanged = prevLayoutKeyRef.current !== springLayoutKey;
+    prevLayoutKeyRef.current = springLayoutKey;
+    setRfNodes((cur) => {
+      if (layoutChanged || cur.length !== derivedNodes.length) return derivedNodes;
+      const posById = new Map(cur.map((n) => [n.id, n.position]));
+      return derivedNodes.map((n) => ({
+        ...n,
+        position: n.draggable ? (posById.get(n.id) ?? n.position) : n.position,
+      }));
+    });
+  }, [derivedNodes, springLayoutKey, setRfNodes]);
 
   const edges = useMemo(() => {
     const rfEdges: Edge<MeshEdgeData>[] = layout.edges.map((e) => ({
@@ -588,6 +716,7 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
         meshEdge: e.edge,
         path: e.path,
         label: e.label,
+        moved: movedIds.has(e.edge.sourcePeerId) || movedIds.has(e.edge.targetPeerId),
         dimmed: e.dimmed,
         isSelected: selectedEdgeId === e.id,
         onSelect: onSelectEdge,
@@ -595,7 +724,7 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
     }));
     // Faded lines first so lit ones are drawn on top.
     return rfEdges.sort((a, b) => (a.zIndex ?? 0) - (b.zIndex ?? 0));
-  }, [layout, selectedEdgeId, onSelectEdge]);
+  }, [layout, selectedEdgeId, onSelectEdge, movedIds]);
 
   const handleEdgeClick = useCallback<EdgeMouseHandler<Edge<MeshEdgeData>>>(
     (_event, edge) => {
@@ -604,7 +733,7 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
     [onSelectEdge],
   );
 
-  const nodeIdsSig = nodes.map((n) => n.id).join(',');
+  const nodeIdsSig = rfNodes.map((n) => n.id).join(',');
   const boundsSig = `${Math.round(bounds.maxX - bounds.minX)}x${Math.round(bounds.maxY - bounds.minY)}`;
   const layoutKey = `${verticalLayout ? 'v' : 'h'}-${isFullscreen ? 'fs' : 'inline'}-${boundsSig}-${nodeIdsSig}`;
   // Side padding keeps the drawing clear of the zoom controls in the bottom-left corner.
@@ -664,12 +793,39 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
           </span>
         </div>
 
-        <div className="flex items-center gap-3">
-        <span className="hidden text-[11px] ink-3 md:inline">
+        <div className="flex items-center gap-2">
+        <span className="hidden text-[11px] ink-3 xl:inline mr-1">
           {selectedPeerId || selectedEdgeId
-            ? 'Showing the selected links · click empty space or press Esc to see all'
-            : 'Select a device or line to trace its links'}
+            ? 'Showing the selected links · click empty space or Esc for all'
+            : 'Drag nodes freely or click to trace links'}
         </span>
+        {!staticCanvas && (
+          <>
+            <button
+              type="button"
+              aria-pressed={springEnabled}
+              onClick={() => setSpringEnabled((v) => !v)}
+              title="Toggle springy connected node physics while dragging"
+              className={`inline-flex min-h-[30px] items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium cursor-pointer shrink-0 transition ${
+                springEnabled ? 'liquid-pill ink-1' : 'surface-chip ink-3 hover:ink-1'
+              }`}
+            >
+              <Waves className="w-3 h-3" />
+              <span>Spring</span>
+            </button>
+            {hasMoved && (
+              <button
+                type="button"
+                onClick={resetLayout}
+                title="Spring nodes back to default layout"
+                className="surface-chip inline-flex min-h-[30px] items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium ink-2 hover:ink-1 cursor-pointer shrink-0 transition"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Reset</span>
+              </button>
+            )}
+          </>
+        )}
         <button
           type="button"
           onClick={() => setIsFullscreen((v) => !v)}
@@ -731,12 +887,16 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
         </svg>
 
         <ReactFlow
-          nodes={nodes}
+          nodes={rfNodes}
           edges={edges}
+          onNodesChange={onNodesChange}
           nodeTypes={nodeTypes}
           edgeTypes={edgeTypes}
           nodesConnectable={false}
-          nodesDraggable={false}
+          nodesDraggable={!staticCanvas}
+          onNodeDragStart={handleNodeDragStart}
+          onNodeDrag={handleNodeDrag}
+          onNodeDragStop={handleNodeDragStop}
           onEdgeClick={handleEdgeClick}
           onPaneClick={onClearSelection}
           className="tailmesh-flow"
@@ -751,6 +911,7 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
           maxZoom={1.5}
           proOptions={{ hideAttribution: true }}
         >
+          <SpringPositionBridge register={registerSetter} />
           <AutoFitView
             layoutKey={layoutKey}
             padding={fitPadding}
