@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  CalendarClock,
   Compass,
   Eye,
   EyeOff,
@@ -101,6 +102,7 @@ export const MobileMoreSheet: React.FC<MobileMoreSheetProps> = ({
       badge: auditCriticalCount > 0 ? auditCriticalCount : undefined,
       badgeTone: 'err',
     },
+    { id: 'jobs', label: 'Jobs', icon: CalendarClock },
     { id: 'flows', label: 'Flows', icon: GitBranch },
     { id: 'files', label: 'Files', icon: FolderOpen },
     {

@@ -127,7 +127,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       { id: 'flows', label: 'Flows', desc: 'Interactive architecture topology' },
       { id: 'tailmesh', label: 'Tailmesh', desc: 'Tailscale mesh topology, ACLs & peer ping' },
       { id: 'audit', label: 'Security Audit', desc: 'Multi-node posture audit & drift tracking' },
-      { id: 'servers', label: 'Servers & Disks', desc: 'Storage health & Docker containers' },
+      { id: 'servers', label: 'Nodes & Disks', desc: 'Storage health & Docker containers' },
+      { id: 'jobs', label: 'Jobs', desc: 'Scheduled systemd timers & cron jobs across servers' },
       { id: 'files', label: 'Files', desc: 'Browse server filesystems & configs' },
       { id: 'terminals', label: 'Terminals', desc: 'Full-page SSH & logs workspace' },
     ];

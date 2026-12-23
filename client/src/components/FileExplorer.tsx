@@ -627,9 +627,12 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
       {/* Unified Finder Window Toolbar */}
       <header className="flex items-center justify-between gap-2 border-b border-[var(--surface-border)] bg-[var(--surface-panel-header)] backdrop-blur-md px-3.5 py-2.5 sm:px-4 sm:py-3">
         <div className="flex items-center gap-2 min-w-0 flex-1">
-          <div className="surface-chip flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[var(--surface-border)]">
-            <FolderOpen className="w-4 h-4 ink-1" />
-          </div>
+          <span
+            className="brand-tile flex h-10 w-10 shrink-0 items-center justify-center"
+            style={{ ['--brand-tint' as string]: '#6b9bd2' }}
+          >
+            <FolderOpen className="h-5 w-5 text-white" aria-hidden="true" />
+          </span>
           <div className="min-w-0">
             <h2 className="hidden lg:block text-base font-semibold tracking-tight ink-1 truncate">Files</h2>
             <p className="text-xs lg:text-[11px] font-medium lg:font-normal ink-1 lg:ink-3 truncate font-mono">
@@ -1085,15 +1088,15 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                         key={entry.path}
                         type="button"
                         onClick={() => void openEntry(entry)}
-                        className={`flex w-full items-center justify-between gap-2.5 px-3.5 py-2.5 text-left transition cursor-pointer ${
+                        className={`group flex w-full items-center justify-between gap-2.5 px-3.5 py-2.5 text-left transition cursor-pointer ${
                           isSelected
-                            ? 'bg-[var(--surface-pill)] ink-1'
+                            ? 'bg-[var(--surface-pill)] ink-1 shadow-[inset_2px_0_0_0_#6b9bd2]'
                             : 'hover:bg-[var(--surface-chip)] ink-1'
                         }`}
                       >
                         <div className="flex items-center gap-2.5 min-w-0">
                           <span
-                            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${badgeTone}`}
+                            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl transition-transform duration-200 group-hover:scale-105 ${badgeTone}`}
                           >
                             {isDir ? (
                               <Folder className="w-4 h-4" />
@@ -1191,13 +1194,13 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
 
                 {!selectedFile && !fileLoading && !fileError ? (
                   <div className="flex flex-1 flex-col items-center justify-center gap-2.5 p-8 text-center">
-                    <div className="surface-chip flex h-12 w-12 items-center justify-center rounded-2xl border border-[var(--surface-border)]">
-                      <FileCode2 className="w-6 h-6 ink-2" />
+                    <div className="surface-chip flex h-14 w-14 items-center justify-center rounded-2xl border border-[var(--surface-border)] bg-[radial-gradient(circle_at_30%_20%,rgba(107,155,210,0.20),transparent_70%)]">
+                      <FileCode2 className="h-6 w-6 text-[#8db4e8]" aria-hidden="true" />
                     </div>
                     <div className="space-y-1 max-w-sm">
                       <p className="text-sm font-semibold ink-1">Quick Look Inspector</p>
                       <p className="text-xs ink-3 leading-relaxed">
-                        Select any YAML, JSON, script, log, or image on {privacy.redactHostName(activeServer.id, activeServer.name)} to inspect it here.
+                        Select a file on {privacy.redactHostName(activeServer.id, activeServer.name)} to preview it here.
                       </p>
                     </div>
                   </div>

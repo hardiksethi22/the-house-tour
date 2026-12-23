@@ -36,7 +36,7 @@ import {
 } from '../client/src/utils/integrations.js';
 
 describe('UI Navigation & Container Inspector Helpers', () => {
-  it('groups WORKSPACE_NAV_ITEMS into 3 semantic sections covering all 8 workspace views', () => {
+  it('groups WORKSPACE_NAV_ITEMS into 3 semantic sections covering all 9 workspace views', () => {
     expect(WORKSPACE_NAV_GROUPS.map((g) => g.label)).toEqual([
       'Monitor',
       'Network & Posture',
@@ -46,13 +46,14 @@ describe('UI Navigation & Container Inspector Helpers', () => {
     expect(WORKSPACE_NAV_GROUPS[1].items.map((i) => i.id)).toEqual(['tailmesh', 'audit']);
     expect(WORKSPACE_NAV_GROUPS[2].items.map((i) => i.id)).toEqual([
       'servers',
+      'jobs',
       'files',
       'terminals',
     ]);
 
     const ids = WORKSPACE_NAV_ITEMS.map((i) => i.id);
-    expect(ids).toHaveLength(8);
-    expect(new Set(ids).size).toBe(8);
+    expect(ids).toHaveLength(9);
+    expect(new Set(ids).size).toBe(9);
   });
 
   it('resolveContainerNetworkMode treats HostConfig.NetworkMode accurately and guards restart policy literals', () => {

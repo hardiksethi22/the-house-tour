@@ -1,30 +1,26 @@
 import React, { useMemo, useState } from 'react';
 import {
-  AlertTriangle,
   ArrowUpCircle,
-  Battery,
-  BatteryCharging,
-  Box,
+  BadgeCheck,
   Check,
-  CheckCircle2,
   Copy,
-  Cpu,
   ExternalLink,
   FolderOpen,
   HardDrive,
   Network,
+  Box,
   Power,
   RefreshCw,
   ScrollText,
   Search,
-  Server,
   Stethoscope,
   Terminal,
   Thermometer,
 } from 'lucide-react';
 import { isContainerMappedToApp } from '../../../shared/autoApps';
 import type { AppConfig, ContainerInfo, HostTelemetry, SanitizedServerConfig } from '../../../shared/types';
-import { AppIcon } from './AppIcon';
+import { AppIcon, BrandMark } from './AppIcon';
+import { RadialGauge } from './ChartPrimitives';
 import { DetailSideCard } from './DetailSideCard';
 import { HostDetailDrawer } from './HostDetailDrawer';
 import { formatGbUsage, formatImageUpdateLabel, formatMemoryMb, normalizeDisplayMountPath } from '../utils/format';
@@ -224,7 +220,7 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
 
       {/* SUB-TAB 1: STORAGE & DISKS */}
       {activeTab === 'nodes' && (
-        <section key="nodes" className="@container liquid-glass animate-panel-in rounded-3xl p-4 sm:p-5 space-y-3.5">
+        <section key="nodes" className="@container animate-panel-in space-y-3.5">
           {servers.map((srv) => {
             const telemetry = hosts[srv.id];
             const disks = telemetry?.disks || [];
@@ -240,118 +236,119 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
             const probeUnavailable = isHostProbeFailure(telemetry);
             const hasLiveHostMetrics = hasLiveHostMetricsFor(telemetry);
             const isFiltered = selectedHostFilter === srv.id;
-
-            const cpuBarColor =
-              (telemetry?.cpuPercent ?? 0) >= 85
-                ? 'bg-rose-400'
-                : (telemetry?.cpuPercent ?? 0) >= 65
-                  ? 'bg-amber-400'
-                  : 'bg-sky-400';
-
-            const memBarColor =
-              (telemetry?.memoryPercent ?? 0) >= 88
-                ? 'bg-rose-400'
-                : (telemetry?.memoryPercent ?? 0) >= 75
-                  ? 'bg-amber-400'
-                  : 'bg-emerald-400';
-
+            const hostName = privacy.redactHostName(srv.id, srv.name);
             const routeBadge = formatConnectionPathLabel(telemetry?.connectionPath, srv.sshJumpHost);
             const lastSeenRel = !telemetry?.online ? formatRelativeTimestamp(telemetry?.lastSeen) : null;
-            const tempTone =
-              telemetry?.temperatureC === undefined
-                ? 'ink-2'
-                : telemetry.temperatureC >= 80
-                  ? 'text-rose-400'
-                  : telemetry.temperatureC >= 65
-                    ? 'text-amber-300'
-                    : 'text-emerald-300';
+            const statusDot = hasLiveHostMetrics
+              ? 'bg-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.65)]'
+              : telemetry?.online || tailnetUp
+                ? 'bg-amber-400 animate-pulse'
+                : 'bg-rose-400';
+            const statusLabel = hasLiveHostMetrics
+              ? 'Online'
+              : telemetry?.online && probeUnavailable
+                ? privacy.redactText(telemetry?.error || 'Host probe unavailable')
+                : telemetry?.online || tailnetUp
+                  ? 'Tailnet online · SSH unavailable'
+                  : 'Offline';
+
+            const cpuPercent = hasLiveHostMetrics && telemetry ? telemetry.cpuPercent : null;
+            const memPercent = hasLiveHostMetrics && telemetry ? telemetry.memoryPercent : null;
+            const diskPercent = storagePercent ?? null;
+            const cpuStroke = (cpuPercent ?? 0) >= 85 ? '#fb7185' : (cpuPercent ?? 0) >= 65 ? '#fbbf24' : '#60a5fa';
+            const memStroke = (memPercent ?? 0) >= 88 ? '#fb7185' : (memPercent ?? 0) >= 75 ? '#fbbf24' : '#34d399';
+            const diskStroke = (diskPercent ?? 0) >= 88 ? '#fb7185' : (diskPercent ?? 0) >= 75 ? '#fbbf24' : '#a78bfa';
+            const checks = telemetry?.healthChecks || [];
+            const orderedChecks = [...checks].sort((a, b) => {
+              const rank = (s: string) => (s === 'offline' ? 0 : s === 'degraded' ? 1 : s === 'healthy' ? 3 : 2);
+              return rank(a.status) - rank(b.status);
+            });
+            const consoleHref = srv.externalLinks?.consoleUrl || srv.externalLinks?.casaosUrl;
 
             return (
-              <div
+              <article
                 key={srv.id}
                 onClick={() => onSelectHostFilter(isFiltered ? null : srv.id)}
-                className={`liquid-glass-subtle rounded-2xl p-4 space-y-3 transition cursor-pointer ${
-                  isFiltered ? 'ring-1 ring-white/45 border-white/35' : 'hover:border-white/20'
+                className={`glass-tile brand-wash group relative cursor-pointer rounded-[24px] p-4 sm:p-5 transition-all duration-300 ${
+                  isFiltered ? 'is-filtered ring-1 ring-[#7c9fe0]/70' : 'card-interactive'
                 }`}
+                style={{ ['--brand-tint' as string]: '#6b9bd2' }}
               >
-                {/* Host Storage & Health Header */}
-                <div className="flex flex-wrap items-center justify-between gap-2.5">
-                  <div className="flex flex-wrap items-center gap-2 min-w-0">
-                    <span
-                      title={
-                        hasLiveHostMetrics
-                          ? 'Online'
-                          : telemetry?.online && probeUnavailable
-                            ? privacy.redactText(telemetry?.error || 'Host probe unavailable')
-                            : tailnetUp
-                              ? 'Tailnet online · SSH unavailable'
-                              : 'Offline'
-                      }
-                      className={`h-2 w-2 rounded-full shrink-0 ${
-                        hasLiveHostMetrics
-                          ? 'bg-emerald-400'
-                          : telemetry?.online || tailnetUp
-                            ? 'bg-amber-400 animate-pulse'
-                            : 'bg-rose-400'
-                      }`}
-                    />
-                    <Server className="w-4 h-4 ink-2 shrink-0" />
-                    <span className="text-sm font-semibold ink-1">
-                      {privacy.redactHostName(srv.id, srv.name)}
-                    </span>
-                    <span
-                      className="surface-chip rounded-lg px-2 py-0.5 font-mono text-[11px] ink-2"
-                      title={privacy.redactHostName(srv.id, srv.hostname)}
-                    >
-                      {privacy.redactIp(srv.tailscaleIp)}
-                    </span>
-                    <span className="hidden sm:inline text-[11px] ink-3 truncate">
-                      {srv.os} · {srv.arch}
-                    </span>
-                    {routeBadge && (
-                      <span
-                        className={`rounded-full border px-2 py-0.5 text-[10.5px] font-medium ${
-                          routeBadge.isFallback ? 'badge-amber' : 'surface-chip ink-3'
-                        }`}
-                      >
-                        {privacy.redactText(routeBadge.label)}
-                      </span>
-                    )}
-                    {lastSeenRel && (
-                      <span className="font-mono text-[10.5px] ink-3">
-                        seen {lastSeenRel}
-                      </span>
-                    )}
-                    {telemetry?.batteryPercent !== undefined && (
-                      <span
-                        title={`Battery: ${telemetry.batteryPercent}% (${telemetry.batteryStatus || 'Status'})`}
-                        className="pill-ok inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10.5px]"
-                      >
-                        {telemetry.batteryStatus?.toLowerCase().includes('discharg') ? (
-                          <Battery className="w-3 h-3" />
-                        ) : (
-                          <BatteryCharging className="w-3 h-3" />
+                <div className="relative flex flex-wrap items-start justify-between gap-3">
+                  <div className="flex min-w-0 flex-1 items-start gap-3">
+                    <div className="relative shrink-0">
+                      <BrandMark name="server" appId={srv.os?.toLowerCase().includes('android') ? 'termux' : 'server'} className="h-12 w-12" />
+                      <span className={`absolute -bottom-0.5 -right-0.5 h-3.5 w-3.5 rounded-full border-2 border-[var(--bg-canvas,#0a0b0e)] ${statusDot}`} />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <h3 className="truncate text-[15px] font-semibold tracking-tight ink-1">{hostName}</h3>
+                        <span
+                          title={statusLabel}
+                          className="sr-only"
+                        >
+                          {statusLabel}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void copyToClipboard(privacy.redactIp(srv.tailscaleIp), {
+                              toastLabel: `Copied ${privacy.redactIp(srv.tailscaleIp)}`,
+                            });
+                          }}
+                          className="surface-chip inline-flex min-h-[26px] items-center gap-1 rounded-lg px-2 py-0.5 font-mono text-[11px] ink-2 hover:ink-1 transition cursor-pointer"
+                          title="Copy Tailscale IP"
+                        >
+                          {privacy.redactIp(srv.tailscaleIp)}
+                          <Copy className="h-2.5 w-2.5 opacity-60" aria-hidden="true" />
+                        </button>
+                        {routeBadge && (
+                          <span
+                            className={`rounded-full border px-2 py-0.5 text-[10.5px] font-medium ${
+                              routeBadge.isFallback ? 'badge-amber' : 'surface-chip ink-3'
+                            }`}
+                          >
+                            {privacy.redactText(routeBadge.label)}
+                          </span>
                         )}
-                        {telemetry.batteryPercent}%{telemetry.batteryStatus ? ` · ${telemetry.batteryStatus}` : ''}
-                      </span>
-                    )}
+                        {telemetry?.batteryPercent !== undefined && (
+                          <span
+                            title={`Battery: ${telemetry.batteryPercent}% (${telemetry.batteryStatus || 'Status'})`}
+                            className="surface-chip inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[10.5px] ink-2"
+                          >
+                            <Power className="h-3 w-3" aria-hidden="true" />
+                            {telemetry.batteryPercent}%{telemetry.batteryStatus ? ` · ${telemetry.batteryStatus}` : ''}
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] ink-3">
+                        <span className="truncate">{srv.os} · {srv.arch}</span>
+                        {telemetry?.uptime && (
+                          <span className="inline-flex items-center gap-1 font-mono">
+                            <span className="h-1 w-1 rounded-full bg-current opacity-60" aria-hidden="true" />
+                            {telemetry.uptime}
+                          </span>
+                        )}
+                        {lastSeenRel && (
+                          <span className="font-mono">
+                            seen {lastSeenRel}
+                          </span>
+                        )}
+                      </p>
+                    </div>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                    {(srv.externalLinks?.consoleUrl || srv.externalLinks?.casaosUrl) && (
+                    {consoleHref && (
                       <a
-                        {...privacy.linkProps(
-                          srv.externalLinks.consoleUrl || srv.externalLinks.casaosUrl,
-                          (e) => e.stopPropagation(),
-                        )}
-                        className="badge-sky inline-flex min-h-[32px] items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium whitespace-nowrap hover:brightness-110 transition"
-                        title={`Open ${
-                          srv.externalLinks.consoleLabel || (srv.externalLinks.casaosUrl ? 'CasaOS' : 'Console')
-                        } on ${privacy.redactHostName(srv.id, srv.name)}`}
+                        {...privacy.linkProps(consoleHref, (e) => e.stopPropagation())}
+                        className="surface-chip inline-flex min-h-[32px] items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-medium ink-1 whitespace-nowrap hover:brightness-110 transition"
+                        title={`Open ${srv.externalLinks?.consoleLabel || (srv.externalLinks?.casaosUrl ? 'CasaOS' : 'Console')} on ${hostName}`}
                       >
-                        <AppIcon name={srv.externalLinks.consoleIcon || 'layout-grid'} className="w-3 h-3 shrink-0" />
-                        {srv.externalLinks.consoleLabel || (srv.externalLinks.casaosUrl ? 'CasaOS' : 'Console')}
-                        <ExternalLink className="w-2.5 h-2.5 opacity-75 shrink-0" />
+                        <AppIcon name={srv.externalLinks?.consoleIcon || 'layout-grid'} className="h-3 w-3 shrink-0" />
+                        {srv.externalLinks?.consoleLabel || (srv.externalLinks?.casaosUrl ? 'CasaOS' : 'Console')}
+                        <ExternalLink className="h-2.5 w-2.5 opacity-60 shrink-0" aria-hidden="true" />
                       </a>
                     )}
                     {onDiagnoseHost && (
@@ -361,10 +358,10 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                           e.stopPropagation();
                           onDiagnoseHost(srv.id);
                         }}
-                        className="surface-chip inline-flex min-h-[32px] items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium ink-1 cursor-pointer whitespace-nowrap"
-                        title={`Run diagnostics on ${privacy.redactHostName(srv.id, srv.name)}`}
+                        className="surface-chip inline-flex min-h-[32px] items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-medium ink-1 cursor-pointer whitespace-nowrap hover:ink-1"
+                        title={`Run diagnostics on ${hostName}`}
                       >
-                        <Stethoscope className="w-3 h-3 ink-2 shrink-0" /> Doctor
+                        <Stethoscope className="h-3 w-3 ink-2 shrink-0" aria-hidden="true" /> Doctor
                       </button>
                     )}
                     <button
@@ -373,10 +370,10 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                         e.stopPropagation();
                         onBrowseFiles(srv.id);
                       }}
-                      className="surface-chip inline-flex min-h-[32px] items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium ink-1 cursor-pointer whitespace-nowrap"
-                      title={`Browse files on ${privacy.redactHostName(srv.id, srv.name)}`}
+                      className="surface-chip inline-flex min-h-[32px] items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-medium ink-1 cursor-pointer whitespace-nowrap"
+                      title={`Browse files on ${hostName}`}
                     >
-                      <FolderOpen className="w-3 h-3 ink-2 shrink-0" /> Files
+                      <FolderOpen className="h-3 w-3 ink-2 shrink-0" aria-hidden="true" /> Files
                     </button>
                     {srv.sshEnabled && !readOnly && (
                       <button
@@ -385,118 +382,125 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                           e.stopPropagation();
                           onOpenTerminal(srv);
                         }}
-                        className="liquid-pill inline-flex min-h-[32px] items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium cursor-pointer whitespace-nowrap"
-                        title={`SSH into ${privacy.redactHostName(srv.id, srv.name)}`}
+                        className="liquid-pill inline-flex min-h-[32px] items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-medium cursor-pointer whitespace-nowrap"
+                        title={`SSH into ${hostName}`}
                       >
-                        <Terminal className="w-3 h-3 ink-2 shrink-0" /> SSH
+                        <Terminal className="h-3 w-3 ink-2 shrink-0" aria-hidden="true" /> SSH
                       </button>
                     )}
                   </div>
                 </div>
 
-                {/* Clean 4-Metric Telemetry Strip (readable sizing; click card for full specs) */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                  <div className="surface-chip rounded-xl px-3 py-2.5 space-y-1">
-                    <div className="flex items-center justify-between text-xs ink-3">
-                      <span className="inline-flex items-center gap-1 font-medium">
-                        <Cpu className="w-3.5 h-3.5" /> Compute
-                      </span>
-                      <span className="font-mono">{srv.specs.cores}C</span>
+                {/* Live telemetry: single-source rings, zero repeated numbers */}
+                <div className="relative mt-4 grid grid-cols-2 gap-2.5 @lg:grid-cols-4">
+                  <div className="surface-chip flex items-center gap-3 rounded-2xl px-3.5 py-2.5">
+                    <RadialGauge
+                      percent={cpuPercent}
+                      stroke={cpuStroke}
+                      size={48}
+                      valueLabel={cpuPercent === null ? '—' : `${Math.round(cpuPercent)}%`}
+                    />
+                    <div className="min-w-0">
+                      <p className="data-label">CPU</p>
+                      <p className="data-value text-[13px] ink-1">{srv.specs.cores} cores</p>
+                      <p className="mt-0.5 truncate font-mono text-[11px] ink-3">
+                        load{' '}
+                        {(() => {
+                          const raw = telemetry?.loadAvg as unknown;
+                          if (Array.isArray(raw) && raw.length > 0 && Number.isFinite(Number(raw[0]))) {
+                            return Number(raw[0]).toFixed(2);
+                          }
+                          if (typeof raw === 'number' && Number.isFinite(raw)) return raw.toFixed(2);
+                          if (typeof raw === 'string' && raw.trim()) {
+                            const first = raw.trim().split(/[,\s]+/)[0];
+                            const n = Number(first);
+                            return Number.isFinite(n) ? n.toFixed(2) : first;
+                          }
+                          return '—';
+                        })()}
+                      </p>
                     </div>
-                    <div className="font-mono text-sm font-semibold ink-1 tabular-nums">
-                      {hasLiveHostMetrics && telemetry ? formatPercent(telemetry.cpuPercent) : '—'}
+                  </div>
+
+                  <div className="surface-chip flex items-center gap-3 rounded-2xl px-3.5 py-2.5">
+                    <RadialGauge
+                      percent={memPercent}
+                      stroke={memStroke}
+                      size={48}
+                      valueLabel={memPercent === null ? '—' : `${Math.round(memPercent)}%`}
+                    />
+                    <div className="min-w-0">
+                      <p className="data-label">Memory</p>
+                      <p className="data-value text-[13px] ink-1">
+                        {hasLiveHostMetrics && telemetry ? formatGbUsage(telemetry.memoryUsedGb, telemetry.memoryTotalGb) : '—'}
+                      </p>
+                      <p className="mt-0.5 truncate font-mono text-[11px] ink-3">
+                        {telemetry?.swapTotalGb
+                          ? `swap ${telemetry.swapUsedGb?.toFixed(1) ?? '0'}/${telemetry.swapTotalGb}G`
+                          : 'RAM'}
+                      </p>
                     </div>
-                    <div className="h-1 w-full overflow-hidden rounded-full bg-white/[0.06]">
+                  </div>
+
+                  <div className="surface-chip flex items-center gap-3 rounded-2xl px-3.5 py-2.5">
+                    <RadialGauge
+                      percent={diskPercent}
+                      stroke={diskStroke}
+                      size={48}
+                      valueLabel={diskPercent === null ? '—' : `${Math.round(diskPercent)}%`}
+                    />
+                    <div className="min-w-0">
+                      <p className="data-label">Storage</p>
+                      <p className="data-value text-[13px] ink-1">
+                        {smartSummary === 'PASSED'
+                          ? 'SMART OK'
+                          : smartSummary === 'FAILED'
+                            ? 'SMART FAIL'
+                            : totalLocalCap > 0
+                              ? formatGbUsage(totalLocalUsed, totalLocalCap, ' GB')
+                              : `${disks.length} mounts`}
+                      </p>
+                      <p className="mt-0.5 truncate font-mono text-[11px] ink-3">
+                        {disks.length} {disks.length === 1 ? 'mount' : 'mounts'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="surface-chip flex items-center gap-3 rounded-2xl px-3.5 py-2.5">
+                    <div className="relative flex h-[48px] w-[48px] shrink-0 items-center justify-center">
                       <div
-                        className={`h-full rounded-full ${cpuBarColor} transition-all duration-500`}
-                        style={{
-                          width: `${hasLiveHostMetrics && telemetry ? Math.min(100, telemetry.cpuPercent) : 0}%`,
-                        }}
-                      />
-                    </div>
-                  </div>
-
-                  <div className="surface-chip rounded-xl px-3 py-2.5 space-y-1">
-                    <div className="flex items-center justify-between text-xs ink-3">
-                      <span className="font-medium">Memory</span>
-                      <span className="font-mono tabular-nums">
-                        {hasLiveHostMetrics && telemetry ? formatPercent(telemetry.memoryPercent) : `${srv.specs.memoryGb}G`}
-                      </span>
-                    </div>
-                    <div className="font-mono text-sm font-semibold ink-1 tabular-nums">
-                      {hasLiveHostMetrics && telemetry
-                        ? formatGbUsage(telemetry.memoryUsedGb, telemetry.memoryTotalGb)
-                        : '—'}
-                    </div>
-                    <div className="h-1 w-full overflow-hidden rounded-full bg-white/[0.06]">
-                      <div
-                        className={`h-full rounded-full ${memBarColor} transition-all duration-500`}
-                        style={{
-                          width: `${hasLiveHostMetrics && telemetry ? Math.min(100, telemetry.memoryPercent) : 0}%`,
-                        }}
-                      />
-                    </div>
-                  </div>
-
-                  <div className="surface-chip rounded-xl px-3 py-2.5 space-y-0.5">
-                    <div className="flex items-center justify-between text-xs ink-3">
-                      <span className="inline-flex items-center gap-1 font-medium">
-                        <Thermometer className="w-3.5 h-3.5" /> Thermal & Batt
-                      </span>
-                    </div>
-                    <div className={`font-mono text-sm font-semibold tabular-nums ${tempTone}`}>
-                      {telemetry?.temperatureC !== undefined ? `${telemetry.temperatureC}°C` : 'Temp n/a'}
-                    </div>
-                    <div className="truncate font-mono text-xs ink-3">
-                      {telemetry?.batteryPercent !== undefined
-                        ? `${telemetry.batteryPercent}% ${telemetry.batteryStatus || 'Batt'}`
-                        : telemetry?.uptime || 'Mains'}
-                    </div>
-                  </div>
-
-                  <div className="surface-chip rounded-xl px-3 py-2.5 space-y-0.5">
-                    <div className="flex items-center justify-between text-xs ink-3">
-                      <span className="font-medium">Storage</span>
-                      {smartSummary && (
-                        <span
-                          className={`font-mono font-medium ${smartSummary === 'FAILED' ? 'text-rose-400' : 'text-emerald-400'}`}
-                        >
-                          {smartSummary === 'PASSED' ? 'SMART OK' : 'FAIL'}
-                        </span>
-                      )}
-                    </div>
-                    <div className="font-mono text-sm font-semibold ink-1 tabular-nums">
-                      {totalLocalCap > 0
-                        ? formatGbUsage(totalLocalUsed, totalLocalCap, ' GB')
-                        : telemetry?.diskTotalGb !== undefined
-                          ? formatGbUsage(telemetry.diskUsedGb, telemetry.diskTotalGb, ' GB')
-                          : `${disks.length} mounts`}
-                    </div>
-                    <div className="flex items-center justify-between gap-2 font-mono text-xs ink-3">
-                      <span className="truncate">
-                        {srv.dockerEnabled
-                          ? `${telemetry?.containersRunning ?? 0}/${telemetry?.containersTotal ?? 0} ct`
-                          : storagePercent !== undefined
-                            ? `${storagePercent}% used`
-                            : 'Host'}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setInspectServerId(srv.id);
-                        }}
-                        className="ink-1 hover:underline cursor-pointer shrink-0 font-sans font-medium"
+                        className={`flex h-10 w-10 items-center justify-center rounded-full border ${
+                          telemetry?.temperatureC === undefined
+                            ? 'surface-chip ink-3'
+                            : telemetry.temperatureC >= 80
+                              ? 'border-rose-400/40 bg-rose-400/10 text-rose-300'
+                              : telemetry.temperatureC >= 65
+                                ? 'border-amber-400/40 bg-amber-400/10 text-amber-300'
+                                : 'border-emerald-400/30 bg-emerald-400/10 text-emerald-300'
+                        }`}
                       >
-                        Details
-                      </button>
+                        <Thermometer className="h-4 w-4" aria-hidden="true" />
+                      </div>
+                    </div>
+                    <div className="min-w-0">
+                      <p className="data-label">Thermal</p>
+                      <p className="data-value text-[13px] ink-1">
+                        {telemetry?.temperatureC !== undefined ? `${telemetry.temperatureC}°C` : 'N/A'}
+                      </p>
+                      <p className="mt-0.5 truncate font-mono text-[11px] ink-3">
+                        {srv.dockerEnabled
+                          ? `${telemetry?.containersRunning ?? 0}/${telemetry?.containersTotal ?? 0} containers`
+                          : telemetry?.batteryPercent !== undefined
+                            ? `Battery ${telemetry.batteryPercent}%`
+                            : 'Bare metal'}
+                      </p>
                     </div>
                   </div>
                 </div>
 
                 {telemetry?.error && !telemetry.online && (
                   <p
-                    className={`truncate rounded-xl border px-3 py-1.5 text-xs font-mono ${
+                    className={`relative mt-3 truncate rounded-xl border px-3 py-1.5 text-xs font-mono ${
                       tailnetUp ? 'pill-warn' : 'pill-err'
                     }`}
                     title={privacy.redactText(telemetry.error)}
@@ -506,11 +510,10 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                   </p>
                 )}
 
-                {/* Edge Archive Storage & Host Health Checks Strip */}
-                {(telemetry?.android?.storage || (telemetry?.healthChecks && telemetry.healthChecks.length > 0)) && (
-                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                {(telemetry?.android?.storage || orderedChecks.length > 0) && (
+                  <div className="relative mt-3 flex flex-wrap items-center gap-1.5">
                     {telemetry?.android?.storage && (
-                      <span className="surface-chip rounded-full px-2.5 py-0.5 text-[11px] font-mono ink-2">
+                      <span className="surface-chip rounded-full px-2.5 py-1 text-[11px] font-mono ink-2">
                         Archive: {telemetry.android.storage.stagedFilesCount ?? 0} files (
                         {telemetry.android.storage.stagedSizeMb ?? 0} MB)
                         {telemetry.android.storage.daysUntilCleanup !== undefined
@@ -518,11 +521,11 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                           : ''}
                       </span>
                     )}
-                    {(telemetry?.healthChecks || []).map((hc) => (
+                    {orderedChecks.map((hc) => (
                       <span
                         key={hc.id}
                         title={privacy.redactText(hc.summary)}
-                        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-medium ${
+                        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10.5px] font-medium ${
                           hc.status === 'healthy'
                             ? 'pill-ok'
                             : hc.status === 'degraded'
@@ -532,98 +535,120 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                                 : 'surface-chip ink-3'
                         }`}
                       >
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            hc.status === 'healthy'
+                              ? 'bg-emerald-400'
+                              : hc.status === 'degraded'
+                                ? 'bg-amber-400'
+                                : hc.status === 'offline'
+                                  ? 'bg-rose-400'
+                                  : 'bg-zinc-400'
+                          }`}
+                          aria-hidden="true"
+                        />
                         {hc.name}
                       </span>
                     ))}
                   </div>
                 )}
 
-                {/* Disks & Network Mounts Grid */}
-                {disks.length === 0 ? (
-                  <p className="text-xs ink-3">
-                    {telemetry?.online ? 'No mounted block disks reported' : 'Host offline — storage data unavailable'}
-                  </p>
-                ) : (
-                  <div className="grid grid-cols-1 @md:grid-cols-2 @[51.25rem]:grid-cols-3 gap-2.5">
-                    {disks.map((disk) => {
-                      const healthClass =
-                        disk.health === 'critical'
-                          ? 'pill-err'
-                          : disk.health === 'warning'
-                            ? 'pill-warn'
-                            : 'pill-ok';
+                {/* Disks & mounts */}
+                <div className="relative mt-4">
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <p className="section-eyebrow">
+                      <HardDrive className="h-3 w-3" aria-hidden="true" /> Mounts &amp; Disks
+                    </p>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setInspectServerId(srv.id);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ink-2 hover:ink-1 cursor-pointer"
+                    >
+                      Full details
+                      <svg className="h-3 w-3" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M4.5 2.5 8 6l-3.5 3.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                    </button>
+                  </div>
 
-                      const barGrad =
-                        disk.health === 'critical'
-                          ? 'from-rose-600 to-rose-400'
-                          : disk.health === 'warning'
-                            ? 'from-amber-600 to-amber-400'
-                            : 'from-emerald-600 to-emerald-400';
-
-                      return (
-                        <div
-                          key={`${srv.id}-${disk.mountpoint}`}
-                          title={`${privacy.redactText(disk.filesystem)} (${disk.fsType || 'block'})`}
-                          className="surface-chip rounded-xl p-3 space-y-2"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="flex items-center gap-1.5 min-w-0">
-                              {disk.isNetworkMount ? (
-                                <Network className="w-3.5 h-3.5 ink-2 shrink-0" />
-                              ) : (
-                                <HardDrive className="w-3.5 h-3.5 ink-2 shrink-0" />
-                              )}
+                  {disks.length === 0 ? (
+                    <div className="surface-chip rounded-2xl px-3.5 py-3 text-xs ink-3">
+                      {telemetry?.online ? 'No mounted block disks reported' : 'Host offline — storage data unavailable'}
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 gap-2.5 @md:grid-cols-2 @[54rem]:grid-cols-3">
+                      {disks.map((disk) => {
+                        const tone =
+                          disk.health === 'critical'
+                            ? { bar: 'from-rose-500 to-rose-400', text: 'text-rose-400', pill: 'pill-err', pct: '#fb7185' }
+                            : disk.health === 'warning'
+                              ? { bar: 'from-amber-500 to-amber-400', text: 'text-amber-300', pill: 'pill-warn', pct: '#fbbf24' }
+                              : { bar: 'from-emerald-500 to-emerald-400', text: 'text-emerald-300', pill: 'pill-ok', pct: '#34d399' };
+                        const displayMount = privacy.redactPath(
+                          normalizeDisplayMountPath(disk.mountpoint, hostFsPrefix),
+                        );
+                        return (
+                          <div
+                            key={`${srv.id}-${disk.mountpoint}`}
+                            title={`${privacy.redactText(disk.filesystem)} (${disk.fsType || 'block'})`}
+                            className="surface-chip group/disk rounded-2xl p-3 transition hover:border-[var(--surface-border-strong)]"
+                          >
+                            <div className="flex items-center justify-between gap-2">
                               <button
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   onBrowseFiles(srv.id, disk.mountpoint);
                                 }}
-                                title={`Browse ${privacy.redactPath(normalizeDisplayMountPath(disk.mountpoint, hostFsPrefix))} in Files`}
-                                className="truncate font-mono text-xs font-semibold ink-1 hover:underline cursor-pointer text-left"
+                                title={`Browse ${displayMount} in Files`}
+                                className="flex min-w-0 items-center gap-2 truncate text-left font-mono text-xs font-semibold ink-1 hover:underline cursor-pointer"
                               >
-                                {privacy.redactPath(normalizeDisplayMountPath(disk.mountpoint, hostFsPrefix))}
+                                <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-lg ${disk.isNetworkMount ? 'bg-sky-400/10 text-sky-300' : 'bg-[var(--surface-pill)] ink-2'}`}>
+                                  {disk.isNetworkMount ? (
+                                    <Network className="h-3.5 w-3.5" aria-hidden="true" />
+                                  ) : (
+                                    <HardDrive className="h-3.5 w-3.5" aria-hidden="true" />
+                                  )}
+                                </span>
+                                <span className="truncate">{displayMount}</span>
                               </button>
+                              <span
+                                title={`Disk health: ${disk.smartStatus || disk.health}`}
+                                className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-medium ${tone.pill}`}
+                              >
+                                <BadgeCheck className="h-3 w-3" aria-hidden="true" />
+                                {disk.smartStatus === 'PASSED'
+                                  ? 'OK'
+                                  : disk.smartStatus === 'FAILED'
+                                    ? 'FAIL'
+                                    : disk.isNetworkMount
+                                      ? 'NFS4'
+                                      : disk.health}
+                              </span>
                             </div>
 
-                            <span
-                              title={`Disk health: ${disk.smartStatus || disk.health}`}
-                              className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium border ${healthClass}`}
-                            >
-                              {disk.health === 'healthy' ? (
-                                <CheckCircle2 className="w-3 h-3" />
-                              ) : (
-                                <AlertTriangle className="w-3 h-3" />
-                              )}
-                              {disk.smartStatus === 'PASSED'
-                                ? 'SMART OK'
-                                : disk.smartStatus === 'FAILED'
-                                  ? 'SMART FAIL'
-                                  : disk.isNetworkMount
-                                    ? 'NFS4'
-                                    : disk.health}
-                            </span>
+                            <div className="mt-3 flex items-baseline justify-between gap-2">
+                              <span className="data-value text-sm ink-1">{formatGbUsage(disk.usedGb, disk.totalGb, ' GB')}</span>
+                              <span className={`font-mono text-xs font-semibold tabular-nums ${tone.text}`}>{formatPercent(disk.usedPercent)}</span>
+                            </div>
+                            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-white/[0.07]">
+                              <div
+                                className={`h-full rounded-full bg-gradient-to-r ${tone.bar} transition-all duration-500`}
+                                style={{ width: `${Math.max(2, Math.min(100, disk.usedPercent))}%` }}
+                              />
+                            </div>
+                            <p className="mt-1.5 truncate font-mono text-[10.5px] ink-3">
+                              {privacy.redactText(disk.filesystem)}
+                              {disk.fsType ? ` · ${disk.fsType}` : ''}
+                            </p>
                           </div>
-
-                          <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
-                            <div
-                              className={`h-full rounded-full bg-gradient-to-r ${barGrad} transition-all duration-500`}
-                              style={{ width: `${Math.min(100, disk.usedPercent)}%` }}
-                            />
-                          </div>
-
-                          <div className="flex items-center justify-between gap-2 text-xs font-mono ink-3">
-                            <span className="truncate">{privacy.redactText(disk.filesystem)}</span>
-                            <span className="shrink-0 ink-2">
-                              {formatGbUsage(disk.usedGb, disk.totalGb, ' GB')} ({formatPercent(disk.usedPercent)})
-                            </span>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </article>
             );
           })}
         </section>
@@ -887,6 +912,7 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] ink-3">
                           <span>
                             {au.checkedCount} checked · {au.updatedCount} updated · {au.skippedPinnedCount} pinned
+                            {(au.skippedStoppedCount ?? 0) > 0 ? ` · ${au.skippedStoppedCount} stopped` : ''}
                           </span>
                           {au.updated.length > 0 && (
                             <span className="font-mono ink-2 truncate">

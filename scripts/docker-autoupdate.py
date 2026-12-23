@@ -44,6 +44,60 @@ FLOATING_KEYWORDS = {
     "bullseye",
 }
 FLOATING_MAJOR_RE = re.compile(r"^v?\d+(?:-(?:alpine|slim|fpm|apache|bookworm|bullseye|lts))?$")
+TRANSIENT_PULL_ERROR_RE = re.compile(
+    r"(?:retry-after|toomanyrequests|too many requests|\b429\b|\b502\b|\b503\b|\b504\b|"
+    r"timeout|timed out|temporary failure|temporarily unavailable|connection reset|\beof\b)",
+    re.IGNORECASE,
+)
+
+
+def is_container_running(container: dict[str, Any]) -> bool:
+    state = container.get("State") or {}
+    return bool(state.get("Running")) and not bool(state.get("Paused"))
+
+
+def is_container_running_live(name: str) -> bool:
+    res = run_cmd(
+        ["docker", "inspect", name, "--format", "{{.State.Running}}|{{.State.Paused}}"],
+        timeout=15,
+    )
+    if res.returncode != 0:
+        return False
+    parts = res.stdout.strip().lower().split("|")
+    return len(parts) == 2 and parts[0] == "true" and parts[1] != "true"
+
+
+def is_compose_service_running(
+    proj_name: str,
+    svc_name: str,
+    container_name: str,
+    running_by_name: dict[str, bool],
+    running_by_compose: dict[tuple[str, str], bool],
+) -> bool:
+    key = (proj_name, svc_name)
+    if key in running_by_compose:
+        return running_by_compose[key]
+    return running_by_name.get(container_name, False)
+
+
+def pull_with_retry(
+    cmd: list[str],
+    *,
+    timeout: int = 600,
+    max_attempts: int = 3,
+    backoff_secs: tuple[float, ...] = (2.0, 5.0),
+) -> subprocess.CompletedProcess[str]:
+    res = run_cmd(cmd, timeout=timeout)
+    attempt = 1
+    while res.returncode != 0 and attempt < max_attempts:
+        err_text = f"{res.stderr or ''}\n{res.stdout or ''}"
+        if not TRANSIENT_PULL_ERROR_RE.search(err_text):
+            break
+        delay = backoff_secs[min(attempt - 1, len(backoff_secs) - 1)]
+        time.sleep(delay)
+        res = run_cmd(cmd, timeout=timeout)
+        attempt += 1
+    return res
 
 
 def run_cmd(
@@ -324,7 +378,7 @@ def update_git_build_service(
     if pull_res.returncode != 0:
         return "error", f"git pull failed: {pull_res.stderr.strip()}"
 
-    up_cmd = [*base_cmd, "up", "-d", "--build", svc_name]
+    up_cmd = [*base_cmd, "up", "-d", "--build", "--no-deps", svc_name]
     res = run_cmd(up_cmd, timeout=600)
     if res.returncode != 0:
         return "error", f"compose build failed: {res.stderr.strip()}"
@@ -375,14 +429,24 @@ def run_autoupdate(args: argparse.Namespace) -> int:
     updated: list[dict[str, Any]] = []
     up_to_date: list[str] = []
     pinned: list[dict[str, str]] = []
+    skipped_stopped: list[str] = []
     errors: list[dict[str, str]] = []
     checked_count = 0
 
     all_containers = inspect_running_and_stopped_containers()
-    running_by_name = {
-        c.get("Name", "").lstrip("/"): bool((c.get("State") or {}).get("Running"))
-        for c in all_containers
-    }
+    running_by_name: dict[str, bool] = {}
+    running_by_compose: dict[tuple[str, str], bool] = {}
+    for c in all_containers:
+        cname = (c.get("Name") or "").lstrip("/")
+        is_running = is_container_running(c)
+        if cname:
+            running_by_name[cname] = is_running
+        labels = (c.get("Config") or {}).get("Labels") or {}
+        comp_proj = labels.get("com.docker.compose.project")
+        comp_svc = labels.get("com.docker.compose.service")
+        if comp_proj and comp_svc:
+            key = (comp_proj, comp_svc)
+            running_by_compose[key] = running_by_compose.get(key, False) or is_running
     handled_container_names: set[str] = set()
     handled_compose_services: set[tuple[str, str]] = set()
 
@@ -422,10 +486,14 @@ def run_autoupdate(args: argparse.Namespace) -> int:
             image = svc.get("image") or ""
             checked_count += 1
 
+            # Skip stopped, killed, or removed services (e.g. killed media-stack) without pulling or recreating.
+            if not is_compose_service_running(
+                proj_name, svc_name, container_name, running_by_name, running_by_compose
+            ):
+                skipped_stopped.append(container_name)
+                continue
+
             if svc.get("build") and (not image or image.startswith("sethihomelab/")):
-                if running_by_name.get(container_name) is False:
-                    up_to_date.append(container_name)
-                    continue
                 status, detail = update_git_build_service(
                     proj_name, svc_name, project_dir, base_cmd, args.dry_run
                 )
@@ -457,7 +525,7 @@ def run_autoupdate(args: argparse.Namespace) -> int:
                 up_to_date.append(container_name)
                 continue
 
-            pull_res = run_cmd([*base_cmd, "pull", svc_name], timeout=600)
+            pull_res = pull_with_retry([*base_cmd, "pull", svc_name], timeout=600)
             if pull_res.returncode != 0:
                 errors.append(
                     {
@@ -469,19 +537,11 @@ def run_autoupdate(args: argparse.Namespace) -> int:
 
             new_id = get_image_id(image)
             if old_id != new_id:
-                # Keep intentionally stopped containers (e.g. killed media-stack) stopped after pulling
-                if running_by_name.get(container_name) is False:
-                    updated.append(
-                        {
-                            "name": container_name,
-                            "image": image,
-                            "kind": "compose-pulled-stopped",
-                            "fromDigest": short_id(old_id),
-                            "toDigest": short_id(new_id),
-                        }
-                    )
+                # Re-check live state in case the container was killed while its image was pulling.
+                if not is_container_running_live(container_name):
+                    skipped_stopped.append(container_name)
                     continue
-                up_res = run_cmd([*base_cmd, "up", "-d", svc_name], timeout=300)
+                up_res = run_cmd([*base_cmd, "up", "-d", "--no-deps", svc_name], timeout=300)
                 if up_res.returncode != 0:
                     errors.append(
                         {
@@ -516,7 +576,9 @@ def run_autoupdate(args: argparse.Namespace) -> int:
             # Unreadable compose file (e.g. root-owned CasaOS app) — record status without double counting
             image = (c.get("Config") or {}).get("Image") or ""
             checked_count += 1
-            if image and not is_floating_tag(image):
+            if not is_container_running(c):
+                skipped_stopped.append(cname)
+            elif image and not is_floating_tag(image):
                 pinned.append({"name": cname, "image": image})
             else:
                 up_to_date.append(cname)
@@ -527,6 +589,10 @@ def run_autoupdate(args: argparse.Namespace) -> int:
             continue
         checked_count += 1
 
+        if not running_by_name.get(cname, False):
+            skipped_stopped.append(cname)
+            continue
+
         if not args.include_pinned and not is_floating_tag(image):
             pinned.append({"name": cname, "image": image})
             continue
@@ -536,7 +602,7 @@ def run_autoupdate(args: argparse.Namespace) -> int:
             up_to_date.append(cname)
             continue
 
-        pull_res = run_cmd(["docker", "pull", image], timeout=600)
+        pull_res = pull_with_retry(["docker", "pull", image], timeout=600)
         if pull_res.returncode != 0:
             errors.append(
                 {"name": cname, "error": pull_res.stderr.strip() or f"pull failed for {image}"}
@@ -545,16 +611,8 @@ def run_autoupdate(args: argparse.Namespace) -> int:
 
         new_id = get_image_id(image)
         if new_id and old_id and new_id != old_id:
-            if running_by_name.get(cname) is False:
-                updated.append(
-                    {
-                        "name": cname,
-                        "image": image,
-                        "kind": "standalone-pulled-stopped",
-                        "fromDigest": short_id(old_id),
-                        "toDigest": short_id(new_id),
-                    }
-                )
+            if not is_container_running_live(cname):
+                skipped_stopped.append(cname)
                 continue
             old_img_insp = run_cmd(["docker", "image", "inspect", old_id], timeout=20)
             old_img_obj = None
@@ -625,10 +683,12 @@ def run_autoupdate(args: argparse.Namespace) -> int:
         "updatedCount": len(updated),
         "upToDateCount": len(up_to_date),
         "skippedPinnedCount": len(pinned),
+        "skippedStoppedCount": len(skipped_stopped),
         "errorCount": len(errors),
         "updated": updated,
         "upToDate": sorted(up_to_date),
         "pinned": pinned,
+        "skippedStopped": sorted(skipped_stopped),
         "errors": errors,
         **({"prunedSpace": pruned_space} if pruned_space else {}),
     }
@@ -662,14 +722,15 @@ def run_autoupdate(args: argparse.Namespace) -> int:
         with log_path.open("a", encoding="utf-8") as lf:
             lf.write(
                 f"[{now_iso}] host={host} status={overall_status} checked={checked_count} "
-                f"updated={len(updated)} pinned={len(pinned)} errors={len(errors)} "
+                f"updated={len(updated)} pinned={len(pinned)} stopped={len(skipped_stopped)} errors={len(errors)} "
                 f"duration={duration_sec}s updated_list={[u['name'] for u in updated]}\n"
             )
 
     if args.ntfy_url and not args.dry_run and (args.notify_always or updated or errors):
+        stopped_part = f" · Stopped skipped: {len(skipped_stopped)}" if skipped_stopped else ""
         lines = [
             f"Host: {host}",
-            f"Checked: {checked_count} · Updated: {len(updated)} · Pinned skipped: {len(pinned)} · Errors: {len(errors)}",
+            f"Checked: {checked_count} · Updated: {len(updated)} · Pinned skipped: {len(pinned)}{stopped_part} · Errors: {len(errors)}",
         ]
         if updated:
             lines.append("Updated: " + ", ".join(f"{u['name']} ({u['toDigest']})" for u in updated))

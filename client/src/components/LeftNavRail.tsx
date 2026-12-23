@@ -2,6 +2,7 @@ import React from 'react';
 import { createPortal } from 'react-dom';
 import {
   AppWindow,
+  CalendarClock,
   Compass,
   FolderOpen,
   GitBranch,
@@ -27,6 +28,7 @@ export type LeftNavPage =
   | 'tailmesh'
   | 'audit'
   | 'servers'
+  | 'jobs'
   | 'files'
   | 'terminals';
 
@@ -65,7 +67,8 @@ export const WORKSPACE_NAV_GROUPS: Array<{
     id: 'infrastructure',
     label: 'Infrastructure',
     items: [
-      { id: 'servers', label: 'Servers & Disks', icon: HardDrive, group: 'infrastructure' },
+      { id: 'servers', label: 'Nodes & Disks', icon: HardDrive, group: 'infrastructure' },
+      { id: 'jobs', label: 'Jobs', icon: CalendarClock, group: 'infrastructure' },
       { id: 'files', label: 'Files', icon: FolderOpen, group: 'infrastructure' },
       { id: 'terminals', label: 'Terminals', icon: Terminal, group: 'infrastructure' },
     ],

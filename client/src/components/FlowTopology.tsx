@@ -25,7 +25,7 @@ import type {
   SanitizedServerConfig,
   ServiceHealthState,
 } from '../../../shared/types';
-import { ACCENT_STYLES, AppIcon } from './AppIcon';
+import { ACCENT_STYLES, AppIcon, BrandMark, hasBrandIcon } from './AppIcon';
 import { DetailSideCard } from './DetailSideCard';
 import { formatMemoryMb } from '../utils/format';
 import { formatPercent } from '../utils/hostMetrics';
@@ -97,8 +97,8 @@ const FlowGlassNode: React.FC<NodeProps<Node<FlowNodeData>>> = ({ data }) => {
     <div
       onClick={() => onSelect(nodeCfg)}
       title={statusHint ? `${nodeCfg.label} · ${statusHint}` : nodeCfg.label}
-      className={`liquid-glass group relative w-[212px] cursor-pointer rounded-2xl px-3.5 py-2.5 transition-transform duration-200 hover:border-white/25 ${
-        isSelected ? 'ring-1 ring-white/50 border-white/40' : ''
+      className={`flow-glass-node liquid-glass group relative w-[218px] cursor-pointer rounded-[20px] px-3.5 py-3 transition-all duration-300 hover:-translate-y-0.5 hover:border-[var(--surface-border-strong)] ${
+        isSelected ? 'is-selected ring-1 ring-[#7c9fe0]/70 border-[var(--surface-border-strong)]' : ''
       }`}
     >
       <Handle id="left" type="target" position={Position.Left} className="!h-1.5 !w-1.5 !border-0 !bg-transparent !opacity-0 !pointer-events-none" />
@@ -114,32 +114,46 @@ const FlowGlassNode: React.FC<NodeProps<Node<FlowNodeData>>> = ({ data }) => {
       <Handle id="bottom" type="source" position={Position.Bottom} className="!h-1.5 !w-1.5 !border-0 !bg-transparent !opacity-0 !pointer-events-none" />
       <Handle id="bottom" type="target" position={Position.Bottom} className="!h-1.5 !w-1.5 !border-0 !bg-transparent !opacity-0 !pointer-events-none" />
 
-      <div className="flex items-center gap-2.5">
-        <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border ${accent.badge}`}>
-          <AppIcon name={nodeCfg.icon} className="w-4 h-4" />
-        </div>
+      <div className="flex items-center gap-3">
+        {hasBrandIcon(nodeCfg.appId, nodeCfg.icon) ? (
+          <BrandMark
+            name={nodeCfg.icon}
+            appId={nodeCfg.appId}
+            featured={isSelected}
+            className="h-10 w-10"
+          />
+        ) : (
+          <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-[13px] border ${accent.badge}`}>
+            <AppIcon name={nodeCfg.icon} className="h-[18px] w-[18px]" />
+          </div>
+        )}
         <div className="min-w-0 flex-1">
           <div className="flex items-center justify-between gap-1.5">
-            <span className="truncate text-xs font-semibold ink-1">{nodeCfg.label}</span>
-            <span className={`h-2 w-2 shrink-0 rounded-full ${dotClass}`} />
+            <span className="truncate text-[12.5px] font-semibold tracking-tight ink-1">{nodeCfg.label}</span>
+            <span className="relative flex h-2.5 w-2.5 shrink-0">
+              {(healthState === 'healthy' || healthState === 'basic') && (
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-30" />
+              )}
+              <span className={`relative inline-flex h-2.5 w-2.5 rounded-full ${dotClass} ring-2 ring-black/20`} />
+            </span>
           </div>
           {nodeCfg.sublabel && (
-            <p className="line-clamp-2 text-[10.5px] leading-tight ink-2">{nodeCfg.sublabel}</p>
+            <p className="mt-0.5 line-clamp-1 text-[10.5px] leading-tight ink-3">{nodeCfg.sublabel}</p>
           )}
         </div>
       </div>
 
       {(insight?.metrics?.[0] || container) && (
-        <div className="mt-2 flex items-center justify-between border-t border-white/10 pt-1.5 font-mono text-[10px] ink-2">
+        <div className="mt-2.5 flex items-center justify-between gap-2 rounded-xl bg-white/[0.035] border border-white/[0.06] px-2.5 py-1.5 font-mono text-[10px]">
           {insight?.metrics?.[0] ? (
             <>
-              <span className="ink-3">{insight.metrics[0].label}</span>
-              <span className="truncate max-w-[115px] font-semibold ink-1">{insight.metrics[0].value}</span>
+              <span className="ink-3 truncate">{insight.metrics[0].label}</span>
+              <span className="truncate max-w-[125px] font-semibold ink-1 tabular-nums">{insight.metrics[0].value}</span>
             </>
           ) : (
             <>
-              <span>{container?.cpuPercent !== null && container?.cpuPercent !== undefined ? `${formatPercent(container.cpuPercent)} CPU` : container?.state}</span>
-              <span>{container?.memoryUsedMb !== null ? formatMemoryMb(container?.memoryUsedMb) : nodeCfg.serverId}</span>
+              <span className="ink-2">{container?.cpuPercent !== null && container?.cpuPercent !== undefined ? `${formatPercent(container.cpuPercent)} CPU` : container?.state}</span>
+              <span className="ink-3">{container?.memoryUsedMb !== null ? formatMemoryMb(container?.memoryUsedMb) : nodeCfg.serverId}</span>
             </>
           )}
         </div>
@@ -370,71 +384,105 @@ export const FlowTopology: React.FC<FlowTopologyProps> = ({
       : undefined;
   const selectedInsight = selectedNode?.appId ? appInsights[selectedNode.appId] : undefined;
 
+  const flowHealth = (() => {
+    let healthy = 0;
+    let attention = 0;
+    for (const n of activeFlow.nodes) {
+      const st = getFlowNodeState(n, containerByKey, appHealth, hosts).state;
+      if (st === 'healthy' || st === 'basic') healthy += 1;
+      else attention += 1;
+    }
+    return { healthy, attention, total: activeFlow.nodes.length };
+  })();
+
   return (
     <section className="liquid-glass scroll-mt-16 rounded-3xl p-4 sm:p-5">
-      <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2.5 sm:gap-3 mb-3.5 pt-0.5">
-        <div className="min-w-0">
-          <h2 className="text-sm sm:text-base font-semibold tracking-tight ink-1">
-            Interactive Stack & Data Flows
-          </h2>
-          <p className="text-xs ink-2 line-clamp-2">{privacy.redactText(activeFlow.description)}</p>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2 w-full sm:w-auto">
-          <div className="surface-chip flex flex-nowrap sm:flex-wrap items-center gap-1 rounded-2xl p-1 max-w-full overflow-x-auto scrollbar-none">
-            {flows.map((flow) => {
-              const active = flow.id === activeFlow.id;
-              return (
-                <button
-                  key={flow.id}
-                  type="button"
-                  onClick={() => selectFlow(flow.id)}
-                  className={`rounded-xl px-2.5 sm:px-3 py-1.5 min-h-[32px] text-xs font-medium transition cursor-pointer whitespace-nowrap shrink-0 ${
-                    active ? 'liquid-pill ink-1' : 'ink-2 hover:ink-1'
-                  }`}
-                >
-                  {flow.label}
-                </button>
-              );
-            })}
+      <div className="flex flex-col gap-3.5 mb-4 pt-0.5">
+        <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-0">
+            <span className="brand-tile h-11 w-11 shrink-0" style={{ ['--brand-tint' as string]: '#6b9bd2' }}>
+              <GitBranch className="h-5 w-5 text-white" aria-hidden="true" />
+            </span>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm sm:text-base font-semibold tracking-tight ink-1">
+                  Interactive Stack &amp; Data Flows
+                </h2>
+                <span className="surface-chip inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium ink-2 tabular-nums">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                  {flowHealth.healthy}/{flowHealth.total} healthy
+                </span>
+                {flowHealth.attention > 0 && (
+                  <span className="surface-chip inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium text-amber-300 tabular-nums">
+                    <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+                    {flowHealth.attention} attention
+                  </span>
+                )}
+              </div>
+              <p className="text-xs ink-2 line-clamp-2 mt-0.5">{privacy.redactText(activeFlow.description)}</p>
+            </div>
           </div>
 
-          <div className="surface-chip flex items-center gap-0.5 rounded-xl p-0.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => setViewMode('graph')}
-              title="Interactive Graph Canvas"
-              className={`inline-flex min-h-[30px] items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium cursor-pointer transition ${
-                !isPipelineView ? 'liquid-pill ink-1' : 'ink-3 hover:ink-1'
-              }`}
-            >
-              <LayoutGrid className="w-3 h-3" />
-              <span>Graph</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('pipeline')}
-              title="Mobile-Friendly Pipeline List"
-              className={`inline-flex min-h-[30px] items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium cursor-pointer transition ${
-                isPipelineView ? 'liquid-pill ink-1' : 'ink-3 hover:ink-1'
-              }`}
-            >
-              <List className="w-3 h-3" />
-              <span>Pipeline</span>
-            </button>
-          </div>
+          <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2 w-full lg:w-auto">
+            <div className="surface-chip flex flex-nowrap sm:flex-wrap items-center gap-1 rounded-2xl p-1 max-w-full overflow-x-auto scrollbar-none" role="tablist" aria-label="Flows">
+              {flows.map((flow) => {
+                const active = flow.id === activeFlow.id;
+                return (
+                  <button
+                    key={flow.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => selectFlow(flow.id)}
+                    className={`rounded-xl px-2.5 sm:px-3 py-1.5 min-h-[32px] text-xs font-medium transition cursor-pointer whitespace-nowrap shrink-0 ${
+                      active ? 'liquid-pill ink-1' : 'ink-2 hover:ink-1'
+                    }`}
+                  >
+                    {flow.label}
+                  </button>
+                );
+              })}
+            </div>
 
-          {onOpenGoblinEasterEgg && (
-            <button
-              type="button"
-              onClick={onOpenGoblinEasterEgg}
-              title="Hardware Rack Blueprint"
-              className="surface-chip rounded-xl p-2 ink-3 hover:ink-1 transition cursor-pointer"
-              aria-label="Open Hardware Rack Blueprint"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-            </button>
-          )}
+            <div className="surface-chip flex items-center gap-0.5 rounded-xl p-0.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setViewMode('graph')}
+                title="Interactive Graph Canvas"
+                aria-pressed={!isPipelineView}
+                className={`inline-flex min-h-[30px] items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium cursor-pointer transition ${
+                  !isPipelineView ? 'liquid-pill ink-1' : 'ink-3 hover:ink-1'
+                }`}
+              >
+                <LayoutGrid className="w-3 h-3" />
+                <span>Graph</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('pipeline')}
+                title="Mobile-Friendly Pipeline List"
+                aria-pressed={isPipelineView}
+                className={`inline-flex min-h-[30px] items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium cursor-pointer transition ${
+                  isPipelineView ? 'liquid-pill ink-1' : 'ink-3 hover:ink-1'
+                }`}
+              >
+                <List className="w-3 h-3" />
+                <span>Pipeline</span>
+              </button>
+            </div>
+
+            {onOpenGoblinEasterEgg && (
+              <button
+                type="button"
+                onClick={onOpenGoblinEasterEgg}
+                title="Hardware Rack Blueprint"
+                className="surface-chip rounded-xl inline-flex min-h-[34px] min-w-[34px] items-center justify-center ink-3 hover:ink-1 transition cursor-pointer"
+                aria-label="Open Hardware Rack Blueprint"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -466,17 +514,21 @@ export const FlowTopology: React.FC<FlowTopologyProps> = ({
                     key={node.id}
                     type="button"
                     onClick={() => setSelectedNode((cur) => (cur?.id === node.id ? null : node))}
-                    className={`liquid-glass-subtle card-interactive w-full rounded-2xl p-3.5 text-left cursor-pointer space-y-2 ${
+                    className={`glass-tile card-interactive w-full rounded-2xl p-3.5 text-left cursor-pointer space-y-2.5 ${
                       selectedNode?.id === node.id
-                        ? 'ring-1 ring-[#4f8ee8]/55 border-[var(--surface-border-strong)]'
+                        ? 'ring-1 ring-[#4f8ee8]/60'
                         : ''
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <div className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border ${accent.badge}`}>
-                          <AppIcon name={node.icon} className="w-3.5 h-3.5" />
-                        </div>
+                      <div className="flex items-center gap-3 min-w-0">
+                        {hasBrandIcon(node.appId, node.icon) ? (
+                          <BrandMark name={node.icon} appId={node.appId} featured={selectedNode?.id === node.id} className="h-10 w-10" />
+                        ) : (
+                          <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-[13px] border ${accent.badge}`}>
+                            <AppIcon name={node.icon} className="h-[18px] w-[18px]" />
+                          </div>
+                        )}
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5">
                             <span className="truncate text-xs font-semibold ink-1">

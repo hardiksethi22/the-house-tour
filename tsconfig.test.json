@@ -12,5 +12,5 @@
     "resolveJsonModule": true,
     "types": ["node"]
   },
-  "include": ["tests/**/*.ts", "e2e/**/*.ts", "playwright.config.ts", "vitest.config.ts"]
+  "include": ["tests/**/*.ts", "e2e/**/*.ts", "playwright.config.ts", "vitest.config.ts", "client/src/vite-env.d.ts"]
 }

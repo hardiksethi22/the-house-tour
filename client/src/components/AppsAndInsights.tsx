@@ -6,6 +6,8 @@ import {
   Copy,
   ExternalLink,
   KeyRound,
+  LayoutGrid,
+  List,
   PackagePlus,
   Power,
   RefreshCw,
@@ -22,7 +24,7 @@ import type {
   HostTelemetry,
   SanitizedServerConfig,
 } from '../../../shared/types';
-import { ACCENT_STYLES, AppIcon } from './AppIcon';
+import { AppIcon, BrandMark, getBrandTint, hasBrandIcon } from './AppIcon';
 import { DetailSideCard } from './DetailSideCard';
 import {
   buildAutoDiscoveredApps,
@@ -144,6 +146,21 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
 }) => {
   const privacy = usePrivacy();
   const [category, setCategory] = useState<'all' | AppCategory>('all');
+  const [viewMode, setViewMode] = useState<'tiles' | 'grid'>(() => {
+    try {
+      return localStorage.getItem('homelab_apps_view_v1') === 'grid' ? 'grid' : 'tiles';
+    } catch {
+      return 'tiles';
+    }
+  });
+  const toggleViewMode = (mode: 'tiles' | 'grid') => {
+    setViewMode(mode);
+    try {
+      localStorage.setItem('homelab_apps_view_v1', mode);
+    } catch {
+      // ignore
+    }
+  };
   const [showUnmapped, setShowUnmapped] = useState(false);
   const [copiedYamlId, setCopiedYamlId] = useState<string | null>(null);
   const [inspectApp, setInspectApp] = useState<AppConfig | null>(null);
@@ -292,18 +309,24 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
 
   const hasFilters = Boolean(selectedHostFilter || category !== 'all' || q);
 
+  // Pre-compute brand tints for reachable summary
+  const reachableTint = '#34d399';
+  const warningTint = '#fbbf24';
+  const dangerTint = '#fb7185';
+
   return (
     <div className="@container space-y-5">
-      {/* Single Responsive Filter & Control Bar */}
-      <div className="liquid-glass rounded-2xl p-3 sm:px-3.5 sm:py-2.5 flex flex-col lg:flex-row lg:flex-wrap lg:items-center gap-2.5">
-        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 min-w-0">
+      {/* Unified Filter & Control Bar */}
+      <div className="glass-tile card-interactive rounded-[22px] p-3 sm:p-4 flex flex-col lg:flex-row lg:flex-wrap lg:items-center gap-3">
+        {/* Host Pills + Category Pills */}
+        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 min-w-0 lg:flex-1">
           {hostOptions.length > 1 && (
             <div className="flex flex-nowrap sm:flex-wrap items-center gap-1 overflow-x-auto scrollbar-none pb-0.5 sm:pb-0">
               <button
                 type="button"
                 onClick={() => onSelectHostFilter(null)}
-                className={`rounded-xl px-2.5 py-1.5 text-[11px] font-medium transition cursor-pointer shrink-0 whitespace-nowrap ${
-                  selectedHostFilter === null ? 'liquid-pill ink-1' : 'ink-3 hover:ink-1 hover:bg-white/[0.04]'
+                className={`rounded-xl px-3 py-1.5 text-[11px] font-medium transition cursor-pointer shrink-0 whitespace-nowrap ${
+                  selectedHostFilter === null ? 'liquid-pill ink-1' : 'surface-chip ink-2 hover:ink-1'
                 }`}
               >
                 All Hosts
@@ -313,8 +336,8 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
                   key={s.id}
                   type="button"
                   onClick={() => onSelectHostFilter(selectedHostFilter === s.id ? null : s.id)}
-                  className={`rounded-xl px-2.5 py-1.5 text-[11px] font-medium transition cursor-pointer shrink-0 whitespace-nowrap ${
-                    selectedHostFilter === s.id ? 'liquid-pill ink-1' : 'ink-3 hover:ink-1 hover:bg-white/[0.04]'
+                  className={`rounded-xl px-3 py-1.5 text-[11px] font-medium transition cursor-pointer shrink-0 whitespace-nowrap ${
+                    selectedHostFilter === s.id ? 'liquid-pill ink-1' : 'surface-chip ink-2 hover:ink-1'
                   }`}
                 >
                   {s.name ? privacy.redactHostName(s.id, s.name) : s.id}
@@ -324,7 +347,7 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
           )}
 
           {hostOptions.length > 1 && availableCategories.length > 2 && (
-            <span aria-hidden="true" className="hidden lg:block h-4 w-px bg-white/[0.08]" />
+            <span aria-hidden="true" className="hidden 2xl:block h-5 w-px bg-white/[0.08]" />
           )}
 
           {availableCategories.length > 2 && (
@@ -334,10 +357,10 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
                   key={cat.id}
                   type="button"
                   onClick={() => setCategory(cat.id)}
-                  className={`rounded-full px-2.5 py-1.5 text-[11px] font-medium transition cursor-pointer border shrink-0 whitespace-nowrap ${
+                  className={`rounded-full px-3 py-1.5 text-[11px] font-medium transition cursor-pointer border shrink-0 whitespace-nowrap ${
                     category === cat.id
                       ? 'liquid-pill ink-1'
-                      : 'border-transparent ink-3 hover:ink-1 hover:bg-white/[0.04]'
+                      : 'border-transparent surface-chip ink-2 hover:ink-1'
                   }`}
                 >
                   {cat.label}
@@ -347,13 +370,36 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
           )}
         </div>
 
+        {/* Right: Infra Toggle + Reachability Ring + Search */}
         <div className="lg:ml-auto flex flex-wrap items-center gap-2 w-full lg:w-auto justify-between lg:justify-end min-w-0">
           <div className="flex items-center gap-2 shrink-0">
+            <div role="group" aria-label="Apps layout" className="glass-segment">
+              <button
+                type="button"
+                aria-pressed={viewMode === 'tiles'}
+                onClick={() => toggleViewMode('tiles')}
+                title="Detailed cards"
+                aria-label="Detailed cards view"
+                className={`rounded-full p-1.5 cursor-pointer transition ${viewMode === 'tiles' ? 'ink-1' : 'ink-3 hover:ink-1'}`}
+              >
+                <List className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                aria-pressed={viewMode === 'grid'}
+                onClick={() => toggleViewMode('grid')}
+                title="Icon grid"
+                aria-label="Icon grid view"
+                className={`rounded-full p-1.5 cursor-pointer transition ${viewMode === 'grid' ? 'ink-1' : 'ink-3 hover:ink-1'}`}
+              >
+                <LayoutGrid className="w-3.5 h-3.5" />
+              </button>
+            </div>
             {unmappedContainers.length > 0 && (
               <button
                 type="button"
                 onClick={() => setShowUnmapped((s) => !s)}
-                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition cursor-pointer whitespace-nowrap ${
+                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-medium transition cursor-pointer whitespace-nowrap ${
                   showUnmapped ? 'liquid-pill ink-1' : 'surface-chip ink-2 hover:ink-1'
                 }`}
                 title="Headless / infrastructure containers not shown as Web Apps"
@@ -362,22 +408,65 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
                 Infra ({unmappedContainers.length})
               </button>
             )}
+
+            {/* Reachability Summary Ring */}
             <span
-              className="font-mono text-[11px] ink-3 shrink-0 tabular-nums"
+              className="relative inline-flex items-center gap-2 shrink-0"
               title={`${summaryStats.healthy} full telemetry · ${Math.max(0, summaryStats.reachable - summaryStats.healthy)} reachable awaiting API token · ${summaryStats.down} down`}
             >
-              {summaryStats.reachable}/{summaryStats.total} reachable
+              <svg viewBox="0 0 36 36" className="w-7 h-7 shrink-0" aria-hidden="true">
+                <circle
+                  cx="18"
+                  cy="18"
+                  r="14.5"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.8"
+                  className="text-zinc-700 dark:text-zinc-800 opacity-30"
+                />
+                <circle
+                  cx="18"
+                  cy="18"
+                  r="14.5"
+                  fill="none"
+                  stroke={summaryStats.down > 0 ? dangerTint : summaryStats.reachable > summaryStats.healthy ? warningTint : reachableTint}
+                  strokeWidth="2.8"
+                  strokeLinecap="round"
+                  strokeDasharray={`${Math.max(0, (summaryStats.reachable / Math.max(1, summaryStats.total)) * 91.1)} 91.1`}
+                  style={{ transform: 'rotate(-90deg)', transformOrigin: 'center' }}
+                  className="transition-all duration-500"
+                />
+                <text
+                  x="18"
+                  y="18.5"
+                  textAnchor="middle"
+                  dominantBaseline="middle"
+                  fontSize="8.5"
+                  fontWeight="600"
+                  fontFamily="monospace"
+                  fill="currentColor"
+                  className="ink-1"
+                >
+                  {summaryStats.total > 0 ? Math.round((summaryStats.reachable / summaryStats.total) * 100) : 0}%
+                </text>
+              </svg>
+              <span className="hidden lg:inline-flex items-center gap-1 font-mono text-[11px] ink-3">
+                <span className="text-emerald-400">{summaryStats.healthy}</span>
+                <span className="text-zinc-500">/</span>
+                <span className="text-sky-400">{summaryStats.total}</span>
+              </span>
             </span>
           </div>
-          <div className="relative min-w-0 w-full sm:w-48">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 ink-3" />
+
+          <div className="relative min-w-0 w-full sm:w-56 lg:w-64">
+            <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 ink-3" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => onSearchChange(e.target.value)}
               placeholder="Filter apps..."
               aria-label="Filter apps"
-              className="surface-chip w-full rounded-xl pl-8 pr-3 py-1.5 text-xs ink-1 placeholder:opacity-50 focus:outline-none focus:border-white/30"
+              className="glass-input w-full rounded-xl pl-10 pr-3 py-2 text-xs ink-1 placeholder:opacity-50"
             />
           </div>
         </div>
@@ -385,7 +474,7 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
 
       {/* Headless / Infrastructure Containers Drawer */}
       {showUnmapped && unmappedContainers.length > 0 && (
-        <div className="liquid-glass animate-panel-in rounded-2xl p-4 space-y-3">
+        <div className="glass-tile animate-panel-in rounded-[22px] p-4 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div>
               <h3 className="text-xs font-semibold ink-1">
@@ -413,7 +502,7 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
               return (
                 <div
                   key={c.id}
-                  className="liquid-glass-subtle flex items-center justify-between gap-2.5 rounded-xl px-3 py-2"
+                  className="surface-chip flex items-center justify-between gap-2.5 rounded-xl px-3 py-2"
                 >
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
@@ -461,9 +550,9 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
         </div>
       )}
 
-      {/* Category Shelves directly on canvas */}
+      {/* Category Shelves */}
       {filteredApps.length === 0 ? (
-        <div className="liquid-glass rounded-2xl p-8 text-center text-xs ink-3 space-y-2.5">
+        <div className="glass-tile rounded-[22px] p-8 text-center text-xs ink-3 space-y-2.5">
           <p>No apps match the current filters.</p>
           {hasFilters && (
             <button
@@ -550,9 +639,14 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
                 </span>
               </div>
 
-              <div className="grid grid-cols-1 @md:grid-cols-2 @[45rem]:grid-cols-3 @[67.5rem]:grid-cols-4 gap-3">
+              <div
+                className={
+                  viewMode === 'grid'
+                    ? 'grid grid-cols-2 @sm:grid-cols-3 @md:grid-cols-4 @[50rem]:grid-cols-5 @[64rem]:grid-cols-6 gap-2.5'
+                    : 'grid grid-cols-1 @md:grid-cols-2 @[52rem]:grid-cols-3 @[78rem]:grid-cols-4 gap-3'
+                }
+              >
                 {section.items.map((app) => {
-                  const accent = ACCENT_STYLES[app.accent] || ACCENT_STYLES.sky;
                   const health = appHealth[app.id];
                   const insight = appInsights[app.id];
                   const linkedContainer = app.containerName
@@ -590,6 +684,58 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
                         hasAuthAttention,
                       );
 
+                  const brandTint = getBrandTint(app.id, app.icon);
+                  const useBrandMark = hasBrandIcon(app.id, app.icon);
+
+                  if (viewMode === 'grid') {
+                    const topMetric = insight?.status === 'ok' ? insight.metrics[0] : undefined;
+                    return (
+                      <div
+                        key={app.id}
+                        className="glass-tile card-interactive group relative rounded-[20px] p-3.5 flex flex-col items-center text-center gap-2.5 overflow-hidden"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setInspectApp(app)}
+                          aria-label={`Inspect ${app.name}`}
+                          title={`Inspect ${app.name}`}
+                          className="tile-actions absolute top-2 right-2 z-10 flex h-7 w-7 items-center justify-center rounded-lg surface-chip ink-3 hover:ink-1 cursor-pointer"
+                        >
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        </button>
+                        <a
+                          {...privacy.linkProps(app.url)}
+                          title={`${privacy.redactText(app.name)} · ${status.label}`}
+                          className="flex flex-col items-center gap-2.5 w-full min-w-0"
+                        >
+                          <div className="relative">
+                            <BrandMark
+                              name={app.icon}
+                              appId={app.id}
+                              featured={attentionBadge?.label === 'Update'}
+                              className="h-14 w-14"
+                            />
+                            <span
+                              className={`absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-[var(--bg-canvas)] ${status.dotClass}`}
+                            />
+                          </div>
+                          <div className="w-full min-w-0 space-y-0.5">
+                            <div className="truncate text-[13px] font-semibold tracking-tight ink-1">
+                              {privacy.redactText(app.name)}
+                            </div>
+                            <div className="truncate font-mono text-[11px] ink-3 tabular-nums">
+                              {isStandbyMedia
+                                ? 'Standby'
+                                : topMetric
+                                  ? privacy.redactText(topMetric.value)
+                                  : privacy.redactHostName(app.serverId, app.serverId)}
+                            </div>
+                          </div>
+                        </a>
+                      </div>
+                    );
+                  }
+
                   return (
                     <div
                       key={app.id}
@@ -604,47 +750,63 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
                           ? `\n${insight.metrics.map((m) => `${m.label}: ${privacy.redactText(m.value)}`).join(' · ')}`
                           : ''
                       }`}
-                      className={`liquid-glass card-interactive group relative overflow-hidden rounded-2xl ${
+                      className={`glass-tile card-interactive group relative overflow-hidden rounded-[20px] ${
                         compact ? 'p-2.5' : 'px-3.5 py-3'
                       } flex items-center gap-3`}
                     >
-                      {/* Subtle accent top sheen on hover */}
+                      {/* Subtle brand-tinted top sheen on hover */}
                       <span
                         aria-hidden="true"
-                        className="pointer-events-none absolute inset-x-4 top-0 h-px opacity-40 group-hover:opacity-90 transition-opacity"
+                        className="pointer-events-none absolute inset-x-4 top-0 h-px opacity-0 group-hover:opacity-70 transition-opacity duration-300"
                         style={{
-                          background: `linear-gradient(90deg, transparent, ${accent.stroke}, transparent)`,
+                          background: useBrandMark
+                            ? `linear-gradient(90deg, transparent, ${brandTint}, transparent)`
+                            : `linear-gradient(90deg, transparent, var(--accent-tint, #8ab4e8), transparent)`,
                         }}
                       />
 
-                      {/* Clickable App Icon + Body */}
+                      {/* Icon + Body */}
                       <a
                         {...privacy.linkProps(app.url)}
                         className="flex flex-1 items-center gap-3 min-w-0"
                       >
                         <div className="relative shrink-0">
-                          <div
-                            className={`flex ${
-                              compact ? 'h-9 w-9' : 'h-10 w-10'
-                            } items-center justify-center rounded-xl border ${accent.badge}`}
-                          >
-                            <AppIcon name={app.icon} className="w-4 h-4" />
-                          </div>
+                          {useBrandMark ? (
+                            <BrandMark
+                              name={app.icon}
+                              appId={app.id}
+                              className={compact ? 'h-10 w-10' : 'h-12 w-12'}
+                              featured={attentionBadge?.label === 'Update'}
+                            />
+                          ) : (
+                            <div
+                              className={`flex ${
+                                compact ? 'h-10 w-10' : 'h-12 w-12'
+                              } items-center justify-center rounded-xl border bg-white/[0.03] ${
+                                attentionBadge?.label === 'Update'
+                                  ? 'ring-1 ring-amber-400/50'
+                                  : 'border-white/[0.06]'
+                              }`}
+                              style={{ '--accent-tint': brandTint } as React.CSSProperties}
+                            >
+                              <AppIcon name={app.icon} className="w-5 h-5" />
+                            </div>
+                          )}
                           <span
                             title={`${status.label}: ${privacy.redactText(status.reason)}`}
-                            className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-[var(--bg-canvas)] ${status.dotClass}`}
+                            className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-[var(--bg-canvas,#0a0b0e)] ${status.dotClass}`}
                           />
                         </div>
 
                         <div className="min-w-0 flex-1 space-y-0.5">
                           <div className="flex items-center gap-1.5 min-w-0">
-                            <span className="truncate text-sm font-semibold tracking-tight ink-1 transition">
+                            <span className="truncate text-sm font-semibold tracking-tight ink-1 transition group-hover:opacity-80">
                               {privacy.redactText(app.name)}
                             </span>
                             {attentionBadge && (
                               <span
                                 title={privacy.redactText(attentionBadge.title)}
-                                className={`rounded-full px-1.5 py-0 text-[10.5px] font-medium shrink-0 ${attentionBadge.className}`}
+                                className={`rounded-full px-2 py-0 text-[10.5px] font-medium shrink-0 ${attentionBadge.className}`}
                               >
                                 {attentionBadge.label}
                               </span>
@@ -671,28 +833,28 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
                         </div>
                       </a>
 
-                      {/* Side Card Details & Logs Trigger */}
-                      <div className="flex flex-col items-end justify-center gap-1 shrink-0 opacity-90 sm:opacity-65 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
-                        <button
-                          type="button"
-                          onClick={() => setInspectApp(app)}
-                          title={`Inspect ${app.name} health, insights & links`}
-                          className="flex h-8 w-8 items-center justify-center rounded-xl ink-2 hover:bg-white/[0.08] hover:ink-1 active:bg-white/[0.12] transition cursor-pointer"
-                          aria-label={`Inspect ${app.name}`}
-                        >
-                          <ChevronRight className="w-4 h-4" />
-                        </button>
+                      {/* Side Actions */}
+                      <div className="flex items-center gap-0.5 shrink-0 opacity-0 sm:opacity-55 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-200">
                         {app.containerName && (
                           <button
                             type="button"
                             onClick={() => onOpenLogs(app.serverId, app.containerName!)}
                             title={`Stream logs for ${app.containerName}`}
-                            className="flex h-8 w-8 items-center justify-center rounded-xl ink-2 hover:bg-white/[0.08] hover:ink-1 active:bg-white/[0.12] transition cursor-pointer"
+                            className="flex h-7 w-7 items-center justify-center rounded-lg ink-2 hover:bg-white/[0.08] hover:ink-1 active:bg-white/[0.12] transition cursor-pointer"
                             aria-label={`Logs for ${app.name}`}
                           >
                             <ScrollText className="w-3.5 h-3.5" />
                           </button>
                         )}
+                        <button
+                          type="button"
+                          onClick={() => setInspectApp(app)}
+                          title={`Inspect ${app.name} health, insights & links`}
+                          className="flex h-7 w-7 items-center justify-center rounded-lg ink-2 hover:bg-white/[0.08] hover:ink-1 active:bg-white/[0.12] transition cursor-pointer"
+                          aria-label={`Inspect ${app.name}`}
+                        >
+                          <ChevronRight className="w-4 h-4" />
+                        </button>
                       </div>
                     </div>
                   );

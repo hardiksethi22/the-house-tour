@@ -9,6 +9,8 @@ interface DetailSideCardProps {
   onClose: () => void;
   children: React.ReactNode;
   footer?: React.ReactNode;
+  /** Use a wider side sheet for code/log inspection panels on tablet and desktop. */
+  wide?: boolean;
   /**
    * On tablet and desktop, render as a non-modal inspector: no dimmed backdrop,
    * and the page behind stays interactive so the user can see what the panel
@@ -26,6 +28,7 @@ export const DetailSideCard: React.FC<DetailSideCardProps> = ({
   onClose,
   children,
   footer,
+  wide = false,
   inspector = false,
 }) => {
   const scrollBodyRef = useRef<HTMLDivElement | null>(null);
@@ -118,7 +121,7 @@ export const DetailSideCard: React.FC<DetailSideCardProps> = ({
               }
             : undefined
         }
-        className="pointer-events-auto glass-rail animate-sheet-in sm:animate-drawer-in flex max-h-[90dvh] sm:max-h-none sm:h-dvh w-full sm:max-w-md flex-col rounded-t-3xl sm:rounded-none border-t sm:border-t-0 sm:border-l border-white/[0.12] shadow-2xl shadow-black/70 overflow-hidden"
+        className={`pointer-events-auto glass-rail animate-sheet-in sm:animate-drawer-in flex max-h-[90dvh] sm:max-h-none sm:h-dvh w-full ${wide ? 'sm:max-w-2xl' : 'sm:max-w-md'} flex-col rounded-t-3xl sm:rounded-none border-t sm:border-t-0 sm:border-l border-white/[0.12] shadow-2xl shadow-black/70 overflow-hidden`}
       >
         <div
           onPointerDown={handleDragStart}

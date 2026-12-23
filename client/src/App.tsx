@@ -18,11 +18,11 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import type { StreamState } from './components/FreshnessIndicator';
 import { LeftNavRail, WORKSPACE_NAV_ITEMS } from './components/LeftNavRail';
 import { LoginScreen } from './components/LoginScreen';
-import { MediaServiceWidgets } from './components/MediaServiceWidgets';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { MobileMoreSheet } from './components/MobileMoreSheet';
-import { NetworkSyncWidgets } from './components/NetworkSyncWidgets';
 import { OverviewClusterStrip } from './components/OverviewInsights';
+import { OverviewLaunchBoard } from './components/OverviewLaunchBoard';
+import { OverviewWidgets } from './components/OverviewWidgets';
 import { ServerCard } from './components/ServerCard';
 import {
   SettingsModal,
@@ -54,6 +54,9 @@ const FlowTopology = React.lazy(() =>
 );
 const GoblinDiagramModal = React.lazy(() =>
   import('./components/GoblinDiagramModal').then((m) => ({ default: m.GoblinDiagramModal })),
+);
+const JobsView = React.lazy(() =>
+  import('./components/jobs/JobsView').then((m) => ({ default: m.JobsView })),
 );
 const ServersAndDisks = React.lazy(() =>
   import('./components/ServersAndDisks').then((m) => ({ default: m.ServersAndDisks })),
@@ -177,6 +180,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [page, setPage] = useState<NavPage>(parsePageFromHash);
   const [appsHostFilter, setAppsHostFilter] = useState<string | null>(null);
   const [serversHostFilter, setServersHostFilter] = useState<string | null>(null);
+  const [jobsHostFilter, setJobsHostFilter] = useState<string | null>(null);
   const [serversSectionTab, setServersSectionTab] = useState<'nodes' | 'containers'>('nodes');
   const [filesTarget, setFilesTarget] = useState<{
     serverId: string;
@@ -514,7 +518,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           : 'grid-cols-1 @lg:grid-cols-2 @[51.25rem]:grid-cols-3';
 
   const isDrawerHostedActive =
-    page === 'audit' || page === 'flows' || page === 'files' || page === 'terminals';
+    page === 'audit' || page === 'flows' || page === 'jobs' || page === 'files' || page === 'terminals';
 
   const bottomPaddingClass =
     page === 'terminals'
@@ -642,6 +646,41 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                       onOpenTailmesh={() => navigate('tailmesh')}
                     />
 
+                    <OverviewLaunchBoard
+                      apps={combinedApps}
+                      hosts={hosts}
+                      containers={containers}
+                      appHealth={appHealth}
+                      appInsights={appInsights}
+                      readOnly={config.readOnly}
+                      onNavigateApps={() => navigate('apps')}
+                      onOpenLogs={openLogs}
+                      onControlStack={onControlStack}
+                    />
+
+                    <OverviewWidgets
+                      servers={config.servers}
+                      hosts={hosts}
+                      containers={containers}
+                      apps={combinedApps}
+                      appHealth={appHealth}
+                      appInsights={appInsights}
+                      cpuHistory={cpuHistory}
+                      adguard={overview?.adguard}
+                      syncthing={overview?.syncthing}
+                      demoMode={config.demoMode}
+                      staticMode={staticDemo}
+                      onOpenLogs={openLogs}
+                      onNavigateJobs={() => {
+                        setJobsHostFilter(null);
+                        navigate('jobs');
+                      }}
+                      onNavigateServers={() => {
+                        setServersSectionTab('nodes');
+                        navigate('servers');
+                      }}
+                    />
+
                     <section className="@container">
                       <div className={`grid gap-4 ${serverGridCols}`}>
                         {config.servers.map((server) => (
@@ -661,6 +700,10 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                               setServersSectionTab('nodes');
                               navigate('servers');
                             }}
+                            onOpenJobs={(id) => {
+                              setJobsHostFilter(id);
+                              navigate('jobs');
+                            }}
                             onDiagnoseHost={(id) => openDoctor('all', id)}
                             onViewSecurityFindings={viewSecurityFindings}
                             onShowInTailmesh={showInTailmesh}
@@ -668,28 +711,6 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                         ))}
                       </div>
                     </section>
-
-                    <NetworkSyncWidgets
-                      adguard={overview?.adguard}
-                      syncthing={overview?.syncthing}
-                      onConfigureSecret={(insightType) =>
-                        openSettings('integrations', getSecretKeyForInsightType(insightType) ?? null)
-                      }
-                      onRunDiagnostics={(category) => openDoctor(category, null)}
-                    />
-
-                    <MediaServiceWidgets
-                      immich={appInsights.immich}
-                      jellyfin={appInsights.jellyfin}
-                      immichHealth={appHealth.immich}
-                      jellyfinHealth={appHealth.jellyfin}
-                      immichApp={combinedApps.find((a) => a.id === 'immich')}
-                      jellyfinApp={combinedApps.find((a) => a.id === 'jellyfin')}
-                      onConfigureSecret={(insightType) =>
-                        openSettings('integrations', getSecretKeyForInsightType(insightType) ?? null)
-                      }
-                      onRunDiagnostics={(category) => openDoctor(category, null)}
-                    />
                   </>
                 )}
 
@@ -796,6 +817,17 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                     onDiagnoseHost={(id) => openDoctor('all', id)}
                     onViewSecurityFindings={viewSecurityFindings}
                     onShowInTailmesh={showInTailmesh}
+                  />
+                )}
+
+                {/* PAGE: JOBS */}
+                {page === 'jobs' && (
+                  <JobsView
+                    servers={config.servers}
+                    initialHostFilter={jobsHostFilter}
+                    demoMode={config.demoMode}
+                    staticMode={staticDemo}
+                    readOnly={config.readOnly}
                   />
                 )}
 

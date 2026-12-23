@@ -341,6 +341,11 @@ export const HostDetailDrawer: React.FC<HostDetailDrawerProps> = ({
                   <span className="surface-chip rounded-lg px-2 py-0.5 ink-1">{au.checkedCount} checked</span>
                   <span className="surface-chip rounded-lg px-2 py-0.5 ink-1">{au.updatedCount} updated</span>
                   <span className="surface-chip rounded-lg px-2 py-0.5 ink-2">{au.skippedPinnedCount} pinned</span>
+                  {(au.skippedStoppedCount ?? 0) > 0 && (
+                    <span className="surface-chip rounded-lg px-2 py-0.5 ink-2">
+                      {au.skippedStoppedCount} stopped
+                    </span>
+                  )}
                   {au.errorCount > 0 && (
                     <span className="pill-err rounded-lg border px-2 py-0.5">{au.errorCount} errors</span>
                   )}
@@ -351,6 +356,12 @@ export const HostDetailDrawer: React.FC<HostDetailDrawerProps> = ({
                 {au.updated.length > 0 && (
                   <p className="text-[11px] ink-2">
                     Updated: <span className="font-mono ink-1">{au.updated.map((u) => u.name).join(', ')}</span>
+                  </p>
+                )}
+                {au.skippedStopped && au.skippedStopped.length > 0 && (
+                  <p className="text-[11px] ink-3">
+                    Stopped skipped:{' '}
+                    <span className="font-mono">{privacy.redactText(au.skippedStopped.join(', '))}</span>
                   </p>
                 )}
                 {au.pinned.length > 0 && (

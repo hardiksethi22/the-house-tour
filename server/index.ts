@@ -42,6 +42,7 @@ import { ALLOWED_SECRET_KEYS, getConfiguredSecretKeys, getEnvSecretKeys, saveSec
 import { execSshCommand, setSshClusterServers } from './sshClient.js';
 import { isHashedAsset, precompressedAssets } from './staticAssets.js';
 import { registerAuditRoutes } from './routes/audit.js';
+import { registerJobsRoutes } from './routes/jobs.js';
 import { registerTailmeshRoutes } from './routes/tailmesh.js';
 import { NodeIdSchema } from './validation.js';
 import { controlDockerStack } from './stackControl.js';
@@ -630,6 +631,7 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
   );
 
   registerTailmeshRoutes(app, config, isReqDemo, telemetry);
+  registerJobsRoutes(app, config, isReqDemo, requireFilePin);
   registerAuditRoutes(app, config, telemetry, isReqDemo);
 
   const clientDist = path.resolve(process.cwd(), 'dist/client');

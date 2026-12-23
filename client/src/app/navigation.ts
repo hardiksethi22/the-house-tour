@@ -6,6 +6,7 @@ export type NavPage =
   | 'tailmesh'
   | 'audit'
   | 'servers'
+  | 'jobs'
   | 'files'
   | 'terminals';
 
@@ -16,6 +17,7 @@ const VALID_PAGES = new Set<NavPage>([
   'tailmesh',
   'audit',
   'servers',
+  'jobs',
   'files',
   'terminals',
 ]);
@@ -27,24 +29,26 @@ export function parsePageFromHash(): NavPage {
 
 /** Desktop page headings, also used for the document title. */
 export const PAGE_TITLES: Record<NavPage, string> = {
-  overview: 'Cluster Overview',
-  apps: 'Apps & Services',
-  flows: 'Topology & Data Flows',
-  tailmesh: 'Tailmesh Topology & ACLs',
-  audit: 'Security Posture & Audit',
-  servers: 'Servers, Disks & Containers',
-  files: 'Filesystem Explorer',
-  terminals: 'Interactive Terminals & Logs',
+  overview: 'Overview',
+  apps: 'Apps',
+  flows: 'Flows',
+  tailmesh: 'Tailmesh',
+  audit: 'Security Audit',
+  servers: 'Nodes & Disks',
+  jobs: 'Jobs',
+  files: 'Files',
+  terminals: 'Terminals & Logs',
 };
 
 /** Shorter headings for the narrow mobile top bar. */
 export const MOBILE_PAGE_TITLES: Record<NavPage, string> = {
   overview: 'Overview',
-  apps: 'Apps & Services',
-  flows: 'Data Flows',
+  apps: 'Apps',
+  flows: 'Flows',
   tailmesh: 'Tailmesh',
-  audit: 'Security Audit',
-  servers: 'Nodes & Disks',
+  audit: 'Audit',
+  servers: 'Nodes',
+  jobs: 'Jobs',
   files: 'Files',
   terminals: 'Terminals',
 };

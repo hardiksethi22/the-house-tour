@@ -1,6 +1,7 @@
-import React, { useId, useState } from 'react';
+import React, { useState } from 'react';
 import {
   ArrowUpRight,
+  CalendarClock,
   Check,
   Copy,
   FolderOpen,
@@ -9,6 +10,7 @@ import {
 import type { HostTelemetry, SanitizedServerConfig } from '../../../shared/types';
 import { AnimeMascot } from './AnimeMascots';
 import { ACCENT_STYLES, AppIcon } from './AppIcon';
+import { AreaSparkline, RadialGauge } from './ChartPrimitives';
 import { HostDetailDrawer } from './HostDetailDrawer';
 import { copyToClipboard } from '../utils/clipboard';
 import { formatConnectionPathLabel, formatRelativeTimestamp } from '../utils/health';
@@ -27,113 +29,11 @@ interface ServerCardProps {
   onOpenTerminal: (server: SanitizedServerConfig) => void;
   onBrowseFiles: (server: SanitizedServerConfig) => void;
   onInspectDisks: (serverId: string) => void;
+  onOpenJobs?: (serverId: string) => void;
   onDiagnoseHost?: (serverId: string) => void;
   onViewSecurityFindings?: (serverId: string) => void;
   onShowInTailmesh?: (serverId: string) => void;
 }
-
-const RadialGauge: React.FC<{
-  label: string;
-  percent: number | null;
-  stroke: string;
-  sublabel: string;
-  size?: number;
-}> = ({ label, percent, stroke, sublabel, size = 52 }) => {
-  const clamped = percent === null ? 0 : Math.max(0, Math.min(100, percent));
-  const r = (size - 8) / 2;
-  const circ = 2 * Math.PI * r;
-  const dashOffset = circ - (clamped / 100) * circ;
-
-  return (
-    <div className="flex flex-col items-center justify-center py-1">
-      <div className="relative flex items-center justify-center" style={{ width: size, height: size }}>
-        <svg width={size} height={size} className="-rotate-90" aria-hidden="true">
-          <circle
-            cx={size / 2}
-            cy={size / 2}
-            r={r}
-            fill="none"
-            stroke="var(--ring-track, rgba(255,255,255,0.08))"
-            strokeWidth="4"
-          />
-          <circle
-            cx={size / 2}
-            cy={size / 2}
-            r={r}
-            fill="none"
-            stroke={stroke}
-            strokeWidth="4"
-            strokeLinecap="round"
-            strokeDasharray={circ}
-            strokeDashoffset={dashOffset}
-            style={{ transition: 'stroke-dashoffset 700ms cubic-bezier(0.22, 1, 0.36, 1)' }}
-          />
-        </svg>
-        <span className="absolute font-mono text-xs font-semibold ink-1 tabular-nums">
-          {percent === null ? '—' : `${Math.round(clamped)}%`}
-        </span>
-      </div>
-      <span className="mt-1.5 text-[11px] font-medium ink-2">{label}</span>
-      <span className="text-[11px] font-mono ink-3 truncate max-w-full tabular-nums">{sublabel}</span>
-    </div>
-  );
-};
-
-function buildSmoothPath(coords: Array<{ x: number; y: number }>): string {
-  if (coords.length === 0) return '';
-  if (coords.length === 1) return `M ${coords[0].x.toFixed(1)} ${coords[0].y.toFixed(1)}`;
-  let d = `M ${coords[0].x.toFixed(1)} ${coords[0].y.toFixed(1)}`;
-  for (let i = 0; i < coords.length - 1; i++) {
-    const curr = coords[i];
-    const next = coords[i + 1];
-    const midX = (curr.x + next.x) / 2;
-    const midY = (curr.y + next.y) / 2;
-    d += ` Q ${curr.x.toFixed(1)} ${curr.y.toFixed(1)}, ${midX.toFixed(1)} ${midY.toFixed(1)}`;
-  }
-  const last = coords[coords.length - 1];
-  d += ` T ${last.x.toFixed(1)} ${last.y.toFixed(1)}`;
-  return d;
-}
-
-const AreaSparkline: React.FC<{ values: number[]; stroke: string }> = ({ values, stroke }) => {
-  const gradId = useId();
-  if (values.length === 0) return <div className="h-6 w-full" aria-hidden="true" />;
-  // A single sample draws a level line at that value instead of a misleading 0% baseline.
-  const pts = values.length >= 2 ? values : [values[0], values[0]];
-  const w = 240;
-  const h = 26;
-  const coords = pts.map((v, i) => ({
-    x: (i / Math.max(1, pts.length - 1)) * w,
-    y: h - (Math.max(0, Math.min(100, v)) / 100) * (h - 5) - 2.5,
-  }));
-  const linePath = buildSmoothPath(coords);
-  const areaPath = `${linePath} L ${w} ${h} L 0 ${h} Z`;
-
-  return (
-    <svg
-      viewBox={`0 0 ${w} ${h}`}
-      preserveAspectRatio="none"
-      className="h-6 w-full overflow-visible"
-      aria-hidden="true"
-    >
-      <defs>
-        <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor={stroke} stopOpacity="0.22" />
-          <stop offset="100%" stopColor={stroke} stopOpacity="0.0" />
-        </linearGradient>
-      </defs>
-      <path d={areaPath} fill={`url(#${gradId})`} />
-      <path
-        d={linePath}
-        fill="none"
-        stroke={stroke}
-        strokeWidth="1.6"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-};
 
 export const ServerCard: React.FC<ServerCardProps> = ({
   server,
@@ -146,6 +46,7 @@ export const ServerCard: React.FC<ServerCardProps> = ({
   onOpenTerminal,
   onBrowseFiles,
   onInspectDisks,
+  onOpenJobs,
   onDiagnoseHost,
   onViewSecurityFindings,
   onShowInTailmesh,
@@ -338,8 +239,8 @@ export const ServerCard: React.FC<ServerCardProps> = ({
           </div>
 
           {/* Clean Hairline Trend + Summary Meta */}
-          <div className="mt-3.5 border-t border-white/[0.06] pt-2.5 space-y-2">
-            <AreaSparkline values={cpuHistory} stroke={accent.stroke} />
+          <div className="mt-3.5 border-t border-white/[0.06] pt-2.5 space-y-2" onClick={(e) => e.stopPropagation()}>
+            <AreaSparkline values={cpuHistory} stroke={accent.stroke} label={`${displayName} CPU history`} />
             <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs ink-3 tabular-nums">
               {metaItems.map((m, idx) => (
                 <React.Fragment key={m.text}>
@@ -400,6 +301,17 @@ export const ServerCard: React.FC<ServerCardProps> = ({
             <FolderOpen className="w-3.5 h-3.5" />
             Files
           </button>
+          {onOpenJobs && server.sshEnabled && (server.metricsMode === 'local-linux' || server.metricsMode === 'ssh-linux') && (
+            <button
+              type="button"
+              onClick={() => onOpenJobs(server.id)}
+              title={`Manage scheduled jobs on ${displayName}`}
+              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium ink-2 hover:bg-white/[0.06] hover:ink-1 active:bg-white/[0.09] cursor-pointer transition whitespace-nowrap"
+            >
+              <CalendarClock className="w-3.5 h-3.5" />
+              Jobs
+            </button>
+          )}
           {(server.externalLinks?.consoleUrl || server.externalLinks?.casaosUrl) && (
             <a
               {...privacy.linkProps(server.externalLinks.consoleUrl || server.externalLinks.casaosUrl)}

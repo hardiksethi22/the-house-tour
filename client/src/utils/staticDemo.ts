@@ -20,6 +20,11 @@ import type {
   FileReadResponse,
   HostServiceCheck,
   HostTelemetry,
+  JobKind,
+  JobLogsResponse,
+  JobScriptResponse,
+  JobsSnapshot,
+  ManagedJob,
   OverviewPayload,
   SanitizedHomelabConfig,
   SanitizedServerConfig,
@@ -1473,5 +1478,248 @@ export function buildStaticDemoDiagnosticsReport(
       skipped: checks.filter((c) => c.status === 'skipped').length,
     },
     checks,
+  };
+}
+
+export function buildStaticDemoJobsSnapshot(cfg: SanitizedHomelabConfig): JobsSnapshot {
+  const now = Date.now();
+  const iso = (offsetMin: number) => new Date(now + offsetMin * 60_000).toISOString();
+  const cloud = cfg.servers[0];
+  const home = cfg.servers[1] || cloud;
+  const jobs: ManagedJob[] = [];
+
+  if (cloud) {
+    jobs.push(
+      {
+        id: `${cloud.id}:systemd-timer:docker-autoupdate.timer`,
+        serverId: cloud.id,
+        serverName: cloud.name,
+        name: 'docker-autoupdate',
+        kind: 'systemd-timer',
+        scope: 'system',
+        schedule: '30 3 * * 0',
+        command: '/usr/bin/python3 /usr/local/bin/docker-autoupdate.py',
+        target: 'docker-autoupdate.timer',
+        serviceUnit: 'docker-autoupdate.service',
+        scriptPath: '/usr/local/bin/docker-autoupdate.py',
+        enabled: true,
+        status: 'active',
+        isSystem: false,
+        managedByUi: false,
+        nextRunAt: iso(60 * 52),
+        lastRunAt: iso(-60 * 116),
+        lastResult: 'success',
+        lastExitCode: 0,
+        description: 'Weekly floating-tag Docker image updater',
+      },
+      {
+        id: `${cloud.id}:cron:immich-mirror`,
+        serverId: cloud.id,
+        serverName: cloud.name,
+        name: 'immich-nfs-mirror',
+        kind: 'cron',
+        scope: 'user',
+        schedule: '15 3 * * *',
+        command: 'rsync -az --delete /srv/immich/media/ backup:/data/immich-mirror/ >> /var/log/immich-sync.log 2>&1',
+        target: 'immich-mirror',
+        enabled: true,
+        status: 'active',
+        isSystem: false,
+        managedByUi: true,
+        lastRunAt: iso(-60 * 17),
+        nextRunAt: iso(60 * 7),
+        lastResult: 'success',
+        lastExitCode: 0,
+        logFile: '/var/log/immich-sync.log',
+        description: 'Nightly rsync mirror to storage vault',
+      },
+      {
+        id: `${cloud.id}:systemd-timer:db-snapshot.timer`,
+        serverId: cloud.id,
+        serverName: cloud.name,
+        name: 'postgres-snapshot',
+        kind: 'systemd-timer',
+        scope: 'system',
+        schedule: '0 2 * * *',
+        command: '/usr/local/bin/pg-snapshot.sh',
+        target: 'db-snapshot.timer',
+        serviceUnit: 'db-snapshot.service',
+        scriptPath: '/usr/local/bin/pg-snapshot.sh',
+        enabled: true,
+        status: 'running',
+        isSystem: false,
+        managedByUi: false,
+        lastRunAt: iso(-2),
+        nextRunAt: iso(60 * 24 - 2),
+        description: 'Automated Postgres dump & checksum',
+      },
+      {
+        id: `${cloud.id}:systemd-timer:apt-daily-upgrade.timer`,
+        serverId: cloud.id,
+        serverName: cloud.name,
+        name: 'apt-daily-upgrade',
+        kind: 'systemd-timer',
+        scope: 'system',
+        schedule: '0 6 * * *',
+        command: '/usr/lib/apt/apt.systemd.daily install',
+        target: 'apt-daily-upgrade.timer',
+        serviceUnit: 'apt-daily-upgrade.service',
+        enabled: true,
+        status: 'active',
+        isSystem: true,
+        managedByUi: false,
+        nextRunAt: iso(60 * 9),
+        lastRunAt: iso(-60 * 15),
+        lastResult: 'success',
+        lastExitCode: 0,
+        description: 'Daily unattended apt security upgrades',
+      },
+    );
+  }
+
+  if (home && home.id !== cloud?.id) {
+    jobs.push(
+      {
+        id: `${home.id}:systemd-timer:home-healthcheck.timer`,
+        serverId: home.id,
+        serverName: home.name,
+        name: 'home-healthcheck',
+        kind: 'systemd-timer',
+        scope: 'system',
+        schedule: '*/5 * * * *',
+        command: '/usr/local/bin/home-healthcheck.sh',
+        target: 'home-healthcheck.timer',
+        serviceUnit: 'home-healthcheck.service',
+        scriptPath: '/usr/local/bin/home-healthcheck.sh',
+        enabled: true,
+        status: 'active',
+        isSystem: false,
+        managedByUi: false,
+        nextRunAt: iso(3),
+        lastRunAt: iso(-2),
+        lastResult: 'success',
+        lastExitCode: 0,
+        description: 'Monitors DNS, media endpoints & SMART health',
+      },
+      {
+        id: `${home.id}:cron:docker-autoupdate-home`,
+        serverId: home.id,
+        serverName: home.name,
+        name: 'docker-autoupdate',
+        kind: 'cron',
+        scope: 'user',
+        schedule: '0 4 * * 0',
+        command: '/usr/bin/python3 ~/bin/docker-autoupdate.py --schedule-utc sun@04:00',
+        target: 'docker-autoupdate-home',
+        enabled: true,
+        status: 'active',
+        isSystem: false,
+        managedByUi: true,
+        lastRunAt: iso(-60 * 115),
+        nextRunAt: iso(60 * 53),
+        lastResult: 'success',
+        lastExitCode: 0,
+        logFile: '/home/user/.local/state/docker-autoupdate/cron.log',
+        description: 'Weekly floating-tag Docker image updater',
+      },
+      {
+        id: `${home.id}:cron:backup-verify`,
+        serverId: home.id,
+        serverName: home.name,
+        name: 'vault-verify',
+        kind: 'cron',
+        scope: 'user',
+        schedule: '30 5 * * 3',
+        command: '/usr/local/bin/verify-backups.sh',
+        target: 'backup-verify',
+        enabled: false,
+        status: 'disabled',
+        isSystem: false,
+        managedByUi: true,
+        lastRunAt: iso(-60 * 24 * 6),
+        lastResult: 'success',
+        lastExitCode: 0,
+        description: 'Weekly snapshot scrub (currently paused)',
+      },
+      {
+        id: `${home.id}:systemd-timer:fstrim.timer`,
+        serverId: home.id,
+        serverName: home.name,
+        name: 'fstrim',
+        kind: 'systemd-timer',
+        scope: 'system',
+        schedule: '0 1 * * 1',
+        command: '/sbin/fstrim --listed-in /etc/fstab:/proc/self/mountinfo',
+        target: 'fstrim.timer',
+        serviceUnit: 'fstrim.service',
+        enabled: true,
+        status: 'active',
+        isSystem: true,
+        managedByUi: false,
+        nextRunAt: iso(60 * 98),
+        lastRunAt: iso(-60 * 70),
+        lastResult: 'success',
+        lastExitCode: 0,
+        description: 'Discard unused SSD blocks weekly',
+      },
+    );
+  }
+
+  return {
+    jobs,
+    serverErrors: {},
+    collectedAt: new Date().toISOString(),
+    source: 'demo',
+  };
+}
+
+export function buildStaticDemoJobLogs(jobId: string, target: string, kind: JobKind): JobLogsResponse {
+  const now = new Date();
+  const ts = (secAgo: number) => new Date(now.getTime() - secAgo * 1000).toISOString();
+  return {
+    jobId,
+    source: 'demo',
+    logTarget: kind === 'systemd-timer' ? target.replace(/\.timer$/, '.service') : `~/.local/state/house-tour-jobs/${target}.log`,
+    lines: [
+      `${ts(142)} [INFO]  Starting ${target} (${kind})`,
+      `${ts(140)} [INFO]  Preflight passed · lock acquired`,
+      `${ts(136)} [OK]    Mesh link direct · 12.8ms RTT`,
+      `${ts(130)} [INFO]  Evaluated 16 containers · 7 stopped skipped · 2 pinned`,
+      `${ts(124)} [OK]    Completed cleanly · 0 errors`,
+      `${ts(123)} [DONE]  Exit code 0 (18.4s)`,
+    ],
+  };
+}
+
+export function buildStaticDemoJobScript(serverId: string, scriptPath: string, jobId = ''): JobScriptResponse {
+  const isPython = /\.py$/i.test(scriptPath);
+  const content = isPython
+    ? [
+        '#!/usr/bin/env python3',
+        '"""Automated maintenance script (demo preview)."""',
+        'import datetime',
+        '',
+        'print(f"[INFO] Running at {datetime.datetime.now(datetime.timezone.utc).isoformat()}")',
+        'print("[OK] Done")',
+        '',
+      ].join('\n')
+    : [
+        '#!/usr/bin/env bash',
+        'set -euo pipefail',
+        '',
+        'echo "[INFO] Starting job at $(date -u +%Y-%m-%dT%H:%M:%SZ)"',
+        '# Add your commands below',
+        'echo "[OK] Completed cleanly"',
+        '',
+      ].join('\n');
+  return {
+    jobId,
+    serverId,
+    path: scriptPath,
+    content,
+    writable: true,
+    exists: true,
+    language: isPython ? 'python' : 'bash',
+    source: 'demo',
   };
 }

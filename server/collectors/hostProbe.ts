@@ -674,10 +674,16 @@ function parseLinuxHostAutoUpdateBlock(block: string): HostAutoUpdateStatus | un
     updatedCount: Number(parsed?.updatedCount) || 0,
     upToDateCount: Number(parsed?.upToDateCount) || 0,
     skippedPinnedCount: Number(parsed?.skippedPinnedCount) || 0,
+    ...(parsed?.skippedStoppedCount !== undefined
+      ? { skippedStoppedCount: Number(parsed.skippedStoppedCount) || 0 }
+      : {}),
     errorCount: Number(parsed?.errorCount) || 0,
     updated: toEntryArray(parsed?.updated),
     ...(Array.isArray(parsed?.upToDate) ? { upToDate: parsed.upToDate.map(String) } : {}),
     pinned: toEntryArray(parsed?.pinned),
+    ...(Array.isArray(parsed?.skippedStopped)
+      ? { skippedStopped: parsed.skippedStopped.map(String) }
+      : {}),
     errors: toErrorArray(parsed?.errors),
     ...(typeof parsed?.prunedSpace === 'string' ? { prunedSpace: parsed.prunedSpace } : {}),
     recentRuns: toRunsArray(parsed?.recentRuns),
@@ -793,6 +799,9 @@ export function parseLinuxHostHealthReport(
       summaryParts.push(
         `${autoUpdate.checkedCount} checked · ${autoUpdate.updatedCount} updated · ${autoUpdate.skippedPinnedCount} pinned`,
       );
+      if ((autoUpdate.skippedStoppedCount ?? 0) > 0) {
+        summaryParts.push(`${autoUpdate.skippedStoppedCount} stopped`);
+      }
       if (autoUpdate.errorCount > 0) {
         summaryParts.push(`${autoUpdate.errorCount} errors`);
       }

@@ -2171,9 +2171,11 @@ describe('Android Edge Telemetry, ProxyJump & AdGuard/Syncthing/Doctor', () => {
       updatedCount: 1,
       upToDateCount: 12,
       skippedPinnedCount: 7,
+      skippedStoppedCount: 3,
       errorCount: 0,
       updated: [{ name: 'dozzle', image: 'amir20/dozzle:latest', kind: 'standalone' }],
       pinned: [{ name: 'immich-server', image: 'ghcr.io/immich-app/immich-server:v4.0.0' }],
+      skippedStopped: ['jellyfin', 'radarr', 'sonarr'],
       errors: [],
       prunedSpace: '512MB',
       recentRuns: [
@@ -2193,10 +2195,13 @@ describe('Android Edge Telemetry, ProxyJump & AdGuard/Syncthing/Doctor', () => {
     expect(reportOk.healthChecks).toHaveLength(5);
     const auCheckOk = reportOk.healthChecks.find((c) => c.id === 'docker-autoupdate');
     expect(auCheckOk?.status).toBe('healthy');
+    expect(auCheckOk?.summary).toContain('3 stopped');
     expect(auCheckOk?.detail).toContain('Updated: dozzle');
     expect(reportOk.autoUpdate?.scheduler).toBe('systemd');
     expect(reportOk.autoUpdate?.timerActive).toBe(true);
     expect(reportOk.autoUpdate?.checkedCount).toBe(20);
+    expect(reportOk.autoUpdate?.skippedStoppedCount).toBe(3);
+    expect(reportOk.autoUpdate?.skippedStopped).toEqual(['jellyfin', 'radarr', 'sonarr']);
     expect(reportOk.autoUpdate?.updated).toHaveLength(1);
     expect(reportOk.autoUpdate?.recentRuns?.[0]?.updatedNames).toEqual(['dozzle']);
 

@@ -342,10 +342,12 @@ export interface HostAutoUpdateStatus {
   updatedCount: number;
   upToDateCount: number;
   skippedPinnedCount: number;
+  skippedStoppedCount?: number;
   errorCount: number;
   updated: HostAutoUpdateEntry[];
   upToDate?: string[];
   pinned: HostAutoUpdateEntry[];
+  skippedStopped?: string[];
   errors: Array<{ name: string; error: string }>;
   prunedSpace?: string;
   recentRuns?: HostAutoUpdateRunSummary[];
@@ -360,6 +362,114 @@ export interface EdgeStorageStats {
   nextCleanupIn?: string;
   cleanupStatus?: string;
   healthUrlReachable?: boolean;
+}
+
+export type JobKind = 'systemd-timer' | 'cron';
+export type JobStatus = 'active' | 'running' | 'failed' | 'disabled' | 'idle' | 'unknown';
+
+export interface ManagedJob {
+  id: string;
+  serverId: string;
+  serverName: string;
+  name: string;
+  kind: JobKind;
+  scope: 'user' | 'system';
+  /** Raw cron expression, systemd timer/calendar spec, or unit reference. */
+  schedule: string;
+  /** Target command (for cron) or activated service unit (for systemd-timer). */
+  command: string;
+  /** Stable identifier used by API actions: service/timer unit name or cron slug. */
+  target: string;
+  /** Activated systemd service unit when kind === 'systemd-timer'. */
+  serviceUnit?: string;
+  enabled: boolean;
+  status: JobStatus;
+  isSystem: boolean;
+  managedByUi: boolean;
+  nextRunAt?: string;
+  nextRunRelative?: string;
+  lastRunAt?: string;
+  lastRunRelative?: string;
+  lastResult?: string;
+  lastExitCode?: number;
+  runningPid?: number;
+  logFile?: string;
+  scriptPath?: string;
+  description?: string;
+}
+
+export interface JobsSnapshot {
+  jobs: ManagedJob[];
+  serverErrors: Record<string, string>;
+  collectedAt: string;
+  source: 'live' | 'demo';
+}
+
+export interface JobLogsResponse {
+  jobId: string;
+  lines: string[];
+  source: 'journalctl' | 'logfile' | 'demo';
+  logTarget?: string;
+}
+
+export interface JobScriptResponse {
+  jobId: string;
+  serverId: string;
+  path: string;
+  content: string;
+  writable: boolean;
+  exists: boolean;
+  language: 'bash' | 'python' | 'sh' | 'node';
+  source: 'live' | 'demo';
+}
+
+export interface JobScriptSaveRequest {
+  serverId: string;
+  path?: string;
+  jobName?: string;
+  cronId?: string;
+  content: string;
+  language?: 'bash' | 'python' | 'sh' | 'node';
+}
+
+export interface CreateJobRequest {
+  serverId: string;
+  name: string;
+  schedule: string;
+  command: string;
+  scriptContent?: string;
+  scriptLanguage?: 'bash' | 'python' | 'sh' | 'node';
+  description?: string;
+  logFile?: string;
+  enabled?: boolean;
+}
+
+export interface UpdateJobRequest {
+  name?: string;
+  schedule?: string;
+  command?: string;
+  description?: string;
+  logFile?: string;
+  enabled?: boolean;
+}
+
+export type JobAction = 'trigger' | 'stop' | 'enable' | 'disable' | 'delete';
+
+export interface JobActionRequest {
+  serverId: string;
+  kind: JobKind;
+  target: string;
+  action: JobAction;
+}
+
+export interface JobActionResult {
+  ok: boolean;
+  serverId: string;
+  kind: JobKind;
+  target: string;
+  action: JobAction;
+  message: string;
+  demoMode?: boolean;
 }
 
 export interface EdgeAndroidTelemetry {
