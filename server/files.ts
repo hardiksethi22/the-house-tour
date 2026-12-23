@@ -1284,6 +1284,9 @@ export async function uploadServerFile(
   if (demoMode) {
     throw new Error('File uploads are disabled in Demo Mode');
   }
+  if (typeof rawDirPath !== 'string' || typeof rawFilename !== 'string' || !Buffer.isBuffer(data)) {
+    throw new Error('Invalid upload parameters');
+  }
   const overwrite = options.overwrite === true;
   const filename = validateUploadFilename(rawFilename);
   if (data.length > MAX_UPLOAD_BYTES) {

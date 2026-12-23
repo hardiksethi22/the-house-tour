@@ -23,13 +23,37 @@ const SPECIAL_SCHEDULES: Record<string, string> = {
 
 const pad2 = (n: string | number) => String(n).padStart(2, '0');
 
+const CRON_FIELD_BOUNDS: Array<[number, number]> = [
+  [0, 59], // minute
+  [0, 23], // hour
+  [1, 31], // day of month
+  [1, 12], // month
+  [0, 7], // day of week (0 and 7 are Sunday)
+];
+
+function isValidCronField(field: string, min: number, max: number): boolean {
+  if (!field) return false;
+  return field.split(',').every((segment) => {
+    const [rangePart, stepPart] = segment.split('/');
+    if (segment.split('/').length > 2) return false;
+    if (stepPart !== undefined && (!/^\d+$/.test(stepPart) || Number(stepPart) < 1)) return false;
+    if (rangePart === '*') return true;
+    const rangePieces = rangePart.split('-');
+    if (rangePieces.length > 2) return false;
+    if (!rangePieces.every((n) => /^\d+$/.test(n))) return false;
+    const nums = rangePieces.map(Number);
+    if (nums.some((n) => n < min || n > max)) return false;
+    return nums.length === 1 || nums[0] <= nums[1];
+  });
+}
+
 export function isValidCronSchedule(expr: string): boolean {
   const trimmed = expr.trim();
   if (!trimmed) return false;
   if (SPECIAL_SCHEDULES[trimmed.toLowerCase()]) return true;
   const parts = trimmed.split(/\s+/);
   if (parts.length !== 5) return false;
-  return parts.every((part) => /^[0-9*,/-]+$/.test(part));
+  return parts.every((part, idx) => isValidCronField(part, CRON_FIELD_BOUNDS[idx][0], CRON_FIELD_BOUNDS[idx][1]));
 }
 
 export function describeCronSchedule(expr: string): string {

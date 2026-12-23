@@ -695,7 +695,9 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
         return;
       }
 
-      const overwrite = req.query.overwrite === '1' || req.query.overwrite === 'true';
+      const overwrite =
+        typeof req.query.overwrite === 'string' &&
+        (req.query.overwrite === '1' || req.query.overwrite === 'true');
       try {
         const result = await uploadServerFile(config, server, rawDir, safeName, data, false, { overwrite });
         res.status(201).json({ ok: true, ...result });

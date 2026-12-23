@@ -256,15 +256,17 @@ export function verifySessionToken(token?: string): { valid: boolean; user?: str
   }
 }
 
+const FORBIDDEN_COOKIE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 export function parseCookieHeader(cookieHeader?: string): Record<string, string> {
-  const out: Record<string, string> = {};
+  const out: Record<string, string> = Object.create(null);
   if (!cookieHeader) return out;
   for (const part of cookieHeader.split(';')) {
     const idx = part.indexOf('=');
     if (idx <= 0) continue;
     const key = part.slice(0, idx).trim();
     const val = part.slice(idx + 1).trim();
-    if (key) out[key] = decodeURIComponent(val);
+    if (key && !FORBIDDEN_COOKIE_KEYS.has(key)) out[key] = decodeURIComponent(val);
   }
   return out;
 }

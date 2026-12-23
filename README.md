@@ -72,9 +72,9 @@ and service shown is synthetic.
 | :---: | :---: |
 | ![Tailmesh](docs/screenshots/tailmesh.png) | ![Security Audit](docs/screenshots/audit.png) |
 
-| Servers & Disks | |
+| Servers & Disks | Jobs |
 | :---: | :---: |
-| ![Servers and disks](docs/screenshots/servers.png) | |
+| ![Servers and disks](docs/screenshots/servers.png) | ![Jobs](docs/screenshots/jobs.png) |
 
 </details>
 

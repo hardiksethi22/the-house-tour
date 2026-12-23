@@ -71,6 +71,6 @@ export function fileErrorStatus(err: unknown): number {
   if (/^(?:Cannot (?:preview|download) a directory|Invalid filesystem path|Access denied)/.test(msg)) return 400;
   if (/^Path not found/.test(msg)) return 404;
   if (/^Permission denied/.test(msg)) return 403;
-  if (/exceeds .* limit/.test(msg)) return 413;
+  if (msg.includes('exceeds ') && msg.includes(' limit')) return 413;
   return 502;
 }

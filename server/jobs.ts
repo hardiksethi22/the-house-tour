@@ -103,11 +103,14 @@ export function validateLogFilePath(logFile?: string): string | undefined {
 }
 
 export function slugifyJobName(name: string): string {
-  const base = name
+  let base = name
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 36);
+    .replace(/[^a-z0-9]+/g, '-');
+  let start = 0;
+  let end = base.length;
+  while (start < end && base[start] === '-') start++;
+  while (end > start && base[end - 1] === '-') end--;
+  base = base.slice(start, end).slice(0, 36);
   if (base && CRON_ID_RE.test(base)) return base;
   return `job-${crypto.createHash('sha1').update(name || 'job').digest('hex').slice(0, 8)}`;
 }

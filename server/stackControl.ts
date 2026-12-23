@@ -34,16 +34,24 @@ export interface StackControlResult {
 
 export interface StackCommandTransport {
   runCommand: (server: ServerConfig, command: string, timeoutMs: number) => Promise<string>;
+  runArgs?: (server: ServerConfig, bin: string, args: string[], timeoutMs: number) => Promise<string>;
 }
 
 const defaultTransport: StackCommandTransport = {
   async runCommand(server, command, timeoutMs) {
+    if (server.ssh?.enabled) {
+      return execSshCommand(server, command, timeoutMs);
+    }
+    throw new Error(`No SSH transport available for ${server.name}`);
+  },
+  async runArgs(server, bin, args, timeoutMs) {
     if (server.metricsMode === 'local-linux' && process.platform === 'linux') {
-      const { stdout } = await execFileAsync('sh', ['-c', command], { timeout: timeoutMs });
+      const { stdout } = await execFileAsync(bin, args, { timeout: timeoutMs });
       return stdout;
     }
     if (server.ssh?.enabled) {
-      return execSshCommand(server, command, timeoutMs);
+      const cmd = [bin, ...args].map((a) => shellSingleQuote(a)).join(' ');
+      return execSshCommand(server, cmd, timeoutMs);
     }
     throw new Error(`No SSH or local shell transport available for ${server.name}`);
   },
@@ -95,23 +103,32 @@ export async function controlDockerStack(
   action: StackControlAction,
   transport: StackCommandTransport = defaultTransport,
 ): Promise<StackControlResult> {
-  const lsOut = await transport.runCommand(server, 'docker compose ls -a --format json', 10000);
+  const execArgs = transport.runArgs;
+  const lsOut = execArgs
+    ? await execArgs(server, 'docker', ['compose', 'ls', '-a', '--format', 'json'], 10000)
+    : await transport.runCommand(server, 'docker compose ls -a --format json', 10000);
   const configFiles = resolveComposeConfigFiles(lsOut, stack);
   const projectDir = path.posix.dirname(configFiles[0]);
   const envFile = `${projectDir}/.env`;
 
-  const fileFlags = configFiles.map((f) => `-f ${shellSingleQuote(f)}`).join(' ');
-  const envSnippet = `[ -r ${shellSingleQuote(envFile)} ] && ENV_FLAG="--env-file "${shellSingleQuote(envFile)} || ENV_FLAG="";`;
-  const subCmd = action === 'stop' ? 'stop' : 'up -d';
-  const cmd = `${envSnippet} docker compose --project-directory ${shellSingleQuote(projectDir)} $ENV_FLAG ${fileFlags} ${subCmd}`;
-
-  await transport.runCommand(server, cmd, action === 'stop' ? 30000 : 45000);
+  if (execArgs) {
+    const args = ['compose', '--project-directory', projectDir];
+    for (const f of configFiles) args.push('-f', f);
+    args.push(...(action === 'stop' ? ['stop'] : ['up', '-d']));
+    await execArgs(server, 'docker', args, action === 'stop' ? 30000 : 45000);
+  } else {
+    const fileFlags = configFiles.map((f) => `-f ${shellSingleQuote(f)}`).join(' ');
+    const envSnippet = `[ -r ${shellSingleQuote(envFile)} ] && ENV_FLAG="--env-file "${shellSingleQuote(envFile)} || ENV_FLAG="";`;
+    const subCmd = action === 'stop' ? 'stop' : 'up -d';
+    const cmd = `${envSnippet} docker compose --project-directory ${shellSingleQuote(projectDir)} $ENV_FLAG ${fileFlags} ${subCmd}`;
+    await transport.runCommand(server, cmd, action === 'stop' ? 30000 : 45000);
+  }
   return { serverId: server.id, stack, action, configFiles };
 }
 
 /**
  * Stops, starts, or restarts one or more named Docker containers on the target host.
- * Uses strict name allowlisting and single-quoting to prevent shell injection.
+ * Uses strict name allowlisting and direct argv execution on local-linux to prevent injection.
  */
 export async function controlDockerContainers(
   server: ServerConfig,
@@ -128,8 +145,12 @@ export async function controlDockerContainers(
       throw new Error(`Unsafe container name rejected: ${name}`);
     }
   }
-  const quoted = uniqueNames.map((n) => shellSingleQuote(n)).join(' ');
   const timeoutMs = action === 'stop' ? 30000 : action === 'restart' ? 45000 : 30000;
-  await transport.runCommand(server, `docker ${action} -- ${quoted}`, timeoutMs);
+  if (transport.runArgs) {
+    await transport.runArgs(server, 'docker', [action, '--', ...uniqueNames], timeoutMs);
+  } else {
+    const quoted = uniqueNames.map((n) => shellSingleQuote(n)).join(' ');
+    await transport.runCommand(server, `docker ${action} -- ${quoted}`, timeoutMs);
+  }
   return { serverId: server.id, containerNames: uniqueNames, action };
 }

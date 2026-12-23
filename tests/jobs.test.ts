@@ -162,5 +162,64 @@ describe('Jobs backend validation & parser', () => {
     expect(validateJobCommand('echo ok')).toBe('echo ok');
     expect(validateLogFilePath('/var/log/job.log')).toBe('/var/log/job.log');
     expect(validateScriptContent('#!/usr/bin/env bash\necho ok\n')).toContain('echo ok');
+    expect(() => validateScriptContent('')).toThrow();
+    expect(() => validateScriptContent('x'.repeat(70 * 1024))).toThrow();
+    expect(() => validateJobCommand('echo a\necho b')).toThrow();
+    expect(() => validateJobCommand('')).toThrow();
+    expect(() => validateLogFilePath('relative/job.log')).toThrow();
+    expect(() => validateLogFilePath('/tmp/job;rm.log')).toThrow();
+    expect(extractScriptPath('bash /opt/scripts/run.sh')).toBe('/opt/scripts/run.sh');
+    expect(extractScriptPath('echo hello')).toBeUndefined();
+    expect(detectScriptLanguage('/opt/a.bash')).toBe('bash');
+    expect(detectScriptLanguage('/opt/a.js')).toBe('node');
+    expect(isSafeScriptPath('/home/user/bin/run.sh')).toBe(true);
+    expect(isSafeScriptPath('/etc/shadow')).toBe(false);
+    expect(isSafeScriptPath('/home/user/../../etc/passwd')).toBe(false);
+    expect(isValidCronSchedule('0 0 * * *')).toBe(true);
+    expect(isValidCronSchedule('99 0 * * *')).toBe(false);
+    expect(isValidCronSchedule('0 25 * * *')).toBe(false);
+    expect(isValidCronSchedule('0 0 32 * *')).toBe(false);
+    expect(isValidCronSchedule('0 0 * 13 *')).toBe(false);
+    expect(isValidCronSchedule('0 0 * * 8')).toBe(false);
+    expect(isValidCronSchedule('@reboot')).toBe(true);
+    expect(isValidCronSchedule('@bogus')).toBe(false);
+    expect(describeCronSchedule('*/10 * * * *')).toBe('Every 10 min');
+    expect(describeCronSchedule('0 3 * * 1')).toBe('Mondays 03:00 UTC');
+    expect(describeCronSchedule('@hourly')).toBe('Every hour');
+    expect(describeCronSchedule('@weekly')).toBe('Sundays at 00:00 UTC');
+    expect(describeCronSchedule('@monthly')).toBe('1st of month at 00:00 UTC');
+    expect(describeCronSchedule('@reboot')).toBe('On system boot');
+    expect(getScheduleHoursUtc('@hourly')).toHaveLength(24);
+    expect(getScheduleHoursUtc('@daily')).toEqual([0]);
+    expect(getScheduleHoursUtc('@reboot')).toEqual([]);
+  });
+
+  it('parses failed systemd units, disabled timers, and plain cron entries', () => {
+    const raw = [
+      '__JOBS_TIMERS__',
+      '__JOBS_TIMER_META__',
+      '__UNIT__:broken.timer',
+      'Description=Broken task',
+      'ActiveState=failed',
+      'SubState=failed',
+      'UnitFileState=enabled',
+      'Triggers=broken.service',
+      '__SVC__:broken.service',
+      'ActiveState=failed',
+      'Result=exit-code',
+      'ExecMainStatus=1',
+      '__UNIT__:paused.timer',
+      'Description=Paused task',
+      'ActiveState=inactive',
+      'SubState=dead',
+      'UnitFileState=disabled',
+      '__JOBS_CRON__',
+      '0 6 * * * /usr/local/bin/plain.sh',
+      '__JOBS_PIDS__',
+    ].join('\n');
+    const parsed = parseJobsProbeOutput(raw, { id: 'node-b', name: 'node-b' });
+    expect(parsed.find((j) => j.target === 'broken.timer')?.status).toBe('failed');
+    expect(parsed.find((j) => j.target === 'paused.timer')?.status).toBe('disabled');
+    expect(parsed.find((j) => j.command === '/usr/local/bin/plain.sh')?.managedByUi).toBe(false);
   });
 });
