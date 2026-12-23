@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  ArrowRight,
   Check,
   CheckCircle2,
   ChevronRight,
@@ -28,6 +27,7 @@ import type {
 import { computeAuditPosture } from '../../../../shared/audit';
 import { copyToClipboard } from '../../utils/clipboard';
 import { DetailSideCard } from '../DetailSideCard';
+import { DonutRing } from '../ChartPrimitives';
 import { GlassSelect } from '../GlassSelect';
 import { usePrivacy } from '../../utils/privacy';
 import {
@@ -348,70 +348,62 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
 
   const counts = auditResult?.counts ?? { crit: 0, warn: 0, pass: 0, info: 0, accepted: 0, total: 0 };
   const posture = useMemo(() => computeAuditPosture(auditResult), [auditResult]);
+  const passRatioPct = useMemo(() => {
+    const scored = counts.pass + counts.warn + counts.crit;
+    return scored > 0 ? Math.round((counts.pass / scored) * 100) : null;
+  }, [counts.pass, counts.warn, counts.crit]);
 
   return (
-    <div className="space-y-4">
-      {/* 1. Posture Summary Header */}
-      <section className="liquid-glass rounded-3xl p-4 sm:p-5 space-y-4">
+    <div className="space-y-3.5">
+      {/* 1. Unified Posture Header + Sleek Perimeter Bar */}
+      <section className="liquid-glass rounded-3xl p-4 sm:p-5 space-y-3.5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="min-w-0 space-y-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-sm sm:text-base font-semibold tracking-tight ink-1">
-                Read-Only Security Posture & Drift Audit
-              </h2>
-              {auditResult && (
-                <span
-                  title={posture.hint}
-                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
-                    posture.tone === 'err'
-                      ? 'pill-err'
-                      : posture.tone === 'warn'
-                        ? 'pill-warn'
-                        : posture.tone === 'ok'
-                          ? 'pill-ok'
-                          : 'surface-chip ink-2'
-                  }`}
-                >
-                  {posture.tone === 'err' ? (
-                    <ShieldAlert className="w-3.5 h-3.5" />
-                  ) : posture.tone === 'warn' ? (
-                    <AlertTriangle className="w-3.5 h-3.5" />
-                  ) : (
-                    <ShieldCheck className="w-3.5 h-3.5" />
-                  )}
-                  {posture.label}
-                </span>
-              )}
-              {auditResult?.diff && (
-                <div className="flex items-center gap-1.5 font-mono text-[11px]">
-                  {auditResult.diff.deltaCrit !== 0 && (
-                    <span
-                      className={`rounded-full border px-2 py-0.5 ${
-                        auditResult.diff.deltaCrit < 0 ? 'pill-ok' : 'pill-err'
-                      }`}
-                    >
-                      {auditResult.diff.deltaCrit > 0 ? `+${auditResult.diff.deltaCrit}` : auditResult.diff.deltaCrit} Critical
-                    </span>
-                  )}
-                  {(auditResult.diff.deltaPass ?? 0) !== 0 && (
-                    <span className="pill-ok rounded-full border px-2 py-0.5">
-                      {(auditResult.diff.deltaPass ?? 0) > 0
-                        ? `+${auditResult.diff.deltaPass}`
-                        : auditResult.diff.deltaPass}{' '}
-                      Passed
-                    </span>
-                  )}
-                </div>
-              )}
-            </div>
-            <p className="text-xs ink-2">
-              Multi-node read-only verification for host firewalls, OpenSSH precedence, listeners, Docker isolation, tailnet ACL boundaries, and public exposure.
-            </p>
-            {posture.hint && (
-              <p className="text-[11px] font-mono text-amber-300/90">
-                {posture.hint}
-              </p>
+          <div className="flex items-center gap-3.5 min-w-0">
+            {auditResult && (
+              <DonutRing
+                percent={passRatioPct}
+                stroke={
+                  posture.tone === 'err'
+                    ? '#f28b96'
+                    : posture.tone === 'warn'
+                      ? '#e5b95c'
+                      : '#68b897'
+                }
+                size={48}
+                value={passRatioPct !== null ? `${passRatioPct}%` : '—'}
+              />
             )}
+            <div className="min-w-0 space-y-0.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm sm:text-base font-semibold tracking-tight ink-1">
+                  Read-Only Security Posture & Drift Audit
+                </h2>
+                {auditResult?.diff && auditResult.diff.deltaCrit !== 0 && (
+                  <span
+                    className={`rounded-full border px-2 py-0.5 font-mono text-[10.5px] ${
+                      auditResult.diff.deltaCrit < 0 ? 'pill-ok' : 'pill-err'
+                    }`}
+                  >
+                    {auditResult.diff.deltaCrit > 0
+                      ? `+${auditResult.diff.deltaCrit}`
+                      : auditResult.diff.deltaCrit}{' '}
+                    crit
+                  </span>
+                )}
+                {auditResult?.diff && (auditResult.diff.deltaPass ?? 0) !== 0 && (
+                  <span className="pill-ok rounded-full border px-2 py-0.5 font-mono text-[10.5px]">
+                    {(auditResult.diff.deltaPass ?? 0) > 0
+                      ? `+${auditResult.diff.deltaPass}`
+                      : auditResult.diff.deltaPass}{' '}
+                    pass
+                  </span>
+                )}
+              </div>
+              <p className="text-xs ink-3 truncate">
+                {posture.hint ||
+                  `${counts.pass} passed · ${counts.warn} ${counts.warn === 1 ? 'warning' : 'warnings'} · ${counts.crit} critical across ${auditResult?.nodeSummaries.length ?? 0} ${auditResult?.nodeSummaries.length === 1 ? 'target' : 'targets'}`}
+              </p>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -422,7 +414,7 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
               className="liquid-pill inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-semibold cursor-pointer disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${running ? 'animate-spin' : ''}`} />
-              {running ? 'Running Audit...' : 'Run Full Audit'}
+              {running ? 'Running…' : 'Run Full Audit'}
             </button>
 
             <button
@@ -433,10 +425,51 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
               className="surface-chip inline-flex items-center gap-1.5 rounded-full px-3 py-2 text-xs font-medium ink-1 cursor-pointer disabled:opacity-40"
             >
               <Download className="w-3.5 h-3.5" />
-              Export JSON
+              Export
             </button>
           </div>
         </div>
+
+        {/* Compact Perimeter Strip (replaces tall redundant layer cards) */}
+        {auditResult && (
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 pt-1 border-t border-white/[0.06]">
+            {auditResult.layers.map((layer) => {
+              const active = layerFilter === layer.id;
+              const scored = layer.passCount + layer.warnCount + layer.critCount;
+              const dotClass =
+                layer.status === 'verified'
+                  ? 'bg-emerald-400'
+                  : layer.status === 'warning'
+                    ? 'bg-amber-400'
+                    : layer.status === 'exposed'
+                      ? 'bg-rose-400'
+                      : 'bg-zinc-500';
+
+              return (
+                <button
+                  key={layer.id}
+                  type="button"
+                  title={layer.subtitle}
+                  onClick={() => setLayerFilter((cur) => (cur === layer.id ? null : layer.id))}
+                  aria-pressed={active}
+                  className={`flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs transition cursor-pointer ${
+                    active
+                      ? 'liquid-pill ink-1'
+                      : 'surface-chip ink-2 hover:ink-1'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-2 min-w-0">
+                    <span className={`h-2 w-2 rounded-full shrink-0 ${dotClass}`} />
+                    <span className="truncate font-medium">{layer.label}</span>
+                  </span>
+                  <span className="font-mono text-[11px] ink-3 tabular-nums shrink-0">
+                    {layer.passCount}/{scored}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         {/* Live progress indicator */}
         {progressText && (
@@ -458,99 +491,50 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
         )}
       </section>
 
-      {/* 2. 4-Layer Perimeter Strip */}
-      {auditResult && (
-        <section className="grid grid-cols-2 xl:grid-cols-4 gap-2.5">
-          {auditResult.layers.map((layer, idx) => {
-            const active = layerFilter === layer.id;
-            const badgeClass =
-              layer.status === 'verified'
-                ? 'pill-ok'
-                : layer.status === 'warning'
-                  ? 'pill-warn'
-                  : layer.status === 'exposed'
-                    ? 'pill-err'
-                    : 'surface-chip ink-3';
-            const badgeLabel =
-              layer.status === 'verified'
-                ? 'Verified'
-                : layer.status === 'warning'
-                  ? 'Warning'
-                  : layer.status === 'exposed'
-                    ? 'Exposed'
-                    : 'Unchecked';
-
-            return (
-              <button
-                key={layer.id}
-                type="button"
-                onClick={() => setLayerFilter((cur) => (cur === layer.id ? null : layer.id))}
-                aria-pressed={active}
-                className={`liquid-glass relative flex flex-col rounded-2xl p-3.5 text-left transition cursor-pointer ${
-                  active ? 'ring-1 ring-white/50 border-white/40' : 'hover:border-white/20'
-                }`}
-              >
-                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
-                  <span className="text-xs font-semibold ink-1">{layer.label}</span>
-                  <span className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold ${badgeClass}`}>
-                    {badgeLabel}
-                  </span>
-                </div>
-                <p className="mt-1 text-[11px] ink-3">{layer.subtitle}</p>
-                <div className="mt-auto flex items-center justify-between pt-2.5 font-mono text-[11px] ink-2">
-                  <span>
-                    {layer.passCount}P · {layer.warnCount}W · {layer.critCount}C
-                  </span>
-                  {idx < 3 && <ArrowRight className="hidden xl:block w-3 h-3 ink-3" />}
-                </div>
-              </button>
-            );
-          })}
-        </section>
-      )}
-
-      {/* 3. Node Security Scorecards Grid */}
+      {/* 2. Compact Node Scorecards Grid */}
       {auditResult && auditResult.nodeSummaries.length > 0 && (
         <section className="@container">
-          <div className="grid grid-cols-1 @md:grid-cols-2 @[53.75rem]:grid-cols-4 gap-3">
+          <div className="grid grid-cols-1 @md:grid-cols-2 @[53.75rem]:grid-cols-4 gap-2.5">
             {auditResult.nodeSummaries.map((ns) => {
               const active = nodeFilter === ns.nodeId;
               const isCloudPlane = ns.nodeId === 'cloud-control-plane';
               const cats = isCloudPlane ? (['cloud'] as AuditCategory[]) : NODE_DOT_CATEGORIES;
+              const summaryParts = [
+                ns.counts.crit > 0 ? `${ns.counts.crit} crit` : null,
+                ns.counts.warn > 0 ? `${ns.counts.warn} warn` : null,
+                `${ns.counts.pass} pass`,
+                ns.counts.accepted > 0 ? `${ns.counts.accepted} ack` : null,
+              ]
+                .filter(Boolean)
+                .join(' · ');
 
               return (
                 <div
                   key={ns.nodeId}
                   onClick={() => setNodeFilter((cur) => (cur === ns.nodeId ? 'all' : ns.nodeId))}
-                  className={`liquid-glass rounded-2xl p-3.5 space-y-2.5 cursor-pointer transition ${
-                    active ? 'ring-1 ring-white/50 border-white/40' : 'hover:border-white/20'
+                  className={`liquid-glass group rounded-2xl px-3.5 py-3 space-y-2 cursor-pointer transition ${
+                    active ? 'ring-1 ring-[#6ba8f5]/75' : 'hover:border-white/20'
                   }`}
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    {/* The card's click handler toggles the filter; this button gives keyboard users the same action. */}
+                  <div className="flex items-center justify-between gap-2">
                     <button
                       type="button"
                       aria-pressed={active}
                       title="Filter findings to this node"
-                      className="min-w-0 rounded-md text-left cursor-pointer"
+                      className="min-w-0 rounded-md text-left cursor-pointer flex items-center gap-2"
                     >
-                      <span className="flex items-center gap-1.5">
-                        <span
-                          className={`h-2 w-2 rounded-full shrink-0 ${
-                            ns.counts.crit > 0
-                              ? 'bg-rose-400'
-                              : ns.counts.warn > 0
-                                ? 'bg-amber-400'
-                                : 'bg-emerald-400'
-                          }`}
-                        />
-                        <span className="truncate text-xs font-semibold ink-1">
-                          {privacy.redactHostName(ns.nodeId, ns.nodeLabel)}
-                        </span>
+                      <span
+                        className={`h-2 w-2 rounded-full shrink-0 ${
+                          ns.counts.crit > 0
+                            ? 'bg-rose-400'
+                            : ns.counts.warn > 0
+                              ? 'bg-amber-400'
+                              : 'bg-emerald-400'
+                        }`}
+                      />
+                      <span className="truncate text-xs font-semibold ink-1">
+                        {privacy.redactHostName(ns.nodeId, ns.nodeLabel)}
                       </span>
-                      {ns.role && (
-                        <span className="block truncate text-[11px] ink-3 mt-0.5">{ns.role}</span>
-                      )}
                     </button>
 
                     <button
@@ -561,31 +545,24 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
                         void runAudit({ nodeIds: [ns.nodeId] });
                       }}
                       title={`Re-check ${privacy.redactHostName(ns.nodeId, ns.nodeLabel)}`}
-                      className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium ink-3 hover:bg-white/[0.07] hover:ink-1 transition cursor-pointer shrink-0 disabled:opacity-50"
+                      aria-label={`Re-check ${privacy.redactHostName(ns.nodeId, ns.nodeLabel)}`}
+                      className="inline-flex h-6 w-6 items-center justify-center rounded-lg ink-3 opacity-60 group-hover:opacity-100 hover:bg-white/[0.08] hover:ink-1 transition cursor-pointer shrink-0 disabled:opacity-40"
                     >
                       <RefreshCw className={`w-3 h-3 ${runningNodeId === ns.nodeId ? 'animate-spin' : ''}`} />
-                      Re-check
                     </button>
                   </div>
 
-                  {/* Category Dots */}
-                  <div className="flex flex-wrap gap-x-3 gap-y-1.5">
-                    {cats.map((cat) => (
-                      <span
-                        key={cat}
-                        className="inline-flex items-center gap-1.5 font-mono text-[11px] ink-2"
-                      >
-                        <span className={`h-1.5 w-1.5 rounded-full ${dotColorClass(ns.categories[cat])}`} />
-                        {CATEGORY_SHORT[cat]}
-                      </span>
-                    ))}
-                  </div>
-
-                  <div className="flex items-center justify-between border-t border-white/[0.07] pt-2 font-mono text-[11px] ink-3">
-                    <span>
-                      {ns.counts.crit} Crit · {ns.counts.warn} Warn · {ns.counts.pass} Pass
-                    </span>
-                    {ns.counts.accepted > 0 && <span>{ns.counts.accepted} Ack</span>}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-[11px] ink-3 truncate">{summaryParts}</span>
+                    <div className="flex items-center gap-1 shrink-0" aria-label="Check categories">
+                      {cats.map((cat) => (
+                        <span
+                          key={cat}
+                          title={`${CATEGORY_SHORT[cat]} (${cat})`}
+                          className={`h-2 w-2 rounded-full ${dotColorClass(ns.categories[cat])}`}
+                        />
+                      ))}
+                    </div>
                   </div>
                 </div>
               );
@@ -594,44 +571,50 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
         </section>
       )}
 
-      {/* 4. Findings Explorer */}
+      {/* 3. Findings Explorer */}
       <section className="liquid-glass rounded-3xl p-4 sm:p-5 space-y-3.5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
-          {/* Severity Tabs */}
+          {/* Severity Tabs (clean sentence case, hide 0-count Crit unless active) */}
           <div className="surface-chip flex flex-nowrap sm:inline-flex sm:flex-wrap items-center gap-1 rounded-2xl p-1 max-w-full overflow-x-auto scrollbar-none">
             {(
               [
-                { id: 'all', label: `All (${counts.total})` },
-                { id: 'crit', label: `CRIT (${counts.crit})` },
-                { id: 'warn', label: `WARN (${counts.warn})` },
-                { id: 'pass', label: `PASS (${counts.pass})` },
-                { id: 'info', label: `INFO (${counts.info})` },
+                { id: 'all', label: `All (${counts.total})`, show: true },
+                { id: 'crit', label: `Crit (${counts.crit})`, show: counts.crit > 0 || severityTab === 'crit' },
+                { id: 'warn', label: `Warn (${counts.warn})`, show: counts.warn > 0 || severityTab === 'warn' },
+                { id: 'pass', label: `Pass (${counts.pass})`, show: true },
+                { id: 'info', label: `Info (${counts.info})`, show: counts.info > 0 || severityTab === 'info' },
               ] as const
-            ).map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setSeverityTab(t.id)}
-                aria-pressed={severityTab === t.id}
-                className={`rounded-xl px-2.5 py-1.5 min-h-[30px] text-xs font-medium transition cursor-pointer shrink-0 whitespace-nowrap ${
-                  severityTab === t.id ? 'liquid-pill ink-1' : 'ink-2 hover:ink-1'
-                }`}
-              >
-                {t.label}
-              </button>
-            ))}
-            <span className="mx-0.5 h-4 w-px bg-[var(--surface-border-strong)] shrink-0" aria-hidden="true" />
-            <button
-              type="button"
-              onClick={() => setSeverityTab('accepted')}
-              aria-pressed={severityTab === 'accepted'}
-              title="Accepted risks are tracked separately from active CRIT/WARN/PASS/INFO counts"
-              className={`rounded-xl px-2.5 py-1.5 min-h-[30px] text-xs font-medium transition cursor-pointer shrink-0 whitespace-nowrap ${
-                severityTab === 'accepted' ? 'liquid-pill ink-1' : 'ink-2 hover:ink-1'
-              }`}
-            >
-              Accepted ({counts.accepted})
-            </button>
+            )
+              .filter((t) => t.show)
+              .map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setSeverityTab(t.id)}
+                  aria-pressed={severityTab === t.id}
+                  className={`rounded-xl px-2.5 py-1.5 min-h-[30px] text-xs font-medium transition cursor-pointer shrink-0 whitespace-nowrap ${
+                    severityTab === t.id ? 'liquid-pill ink-1' : 'ink-2 hover:ink-1'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            {(counts.accepted > 0 || severityTab === 'accepted') && (
+              <>
+                <span className="mx-0.5 h-4 w-px bg-[var(--surface-border-strong)] shrink-0" aria-hidden="true" />
+                <button
+                  type="button"
+                  onClick={() => setSeverityTab('accepted')}
+                  aria-pressed={severityTab === 'accepted'}
+                  title="Accepted risks are tracked separately from active counts"
+                  className={`rounded-xl px-2.5 py-1.5 min-h-[30px] text-xs font-medium transition cursor-pointer shrink-0 whitespace-nowrap ${
+                    severityTab === 'accepted' ? 'liquid-pill ink-1' : 'ink-2 hover:ink-1'
+                  }`}
+                >
+                  Accepted ({counts.accepted})
+                </button>
+              </>
+            )}
           </div>
 
           {/* Node, Category, Search */}
