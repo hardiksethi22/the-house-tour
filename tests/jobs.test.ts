@@ -6,6 +6,7 @@ import {
   isValidCronSchedule,
 } from '../shared/jobs.js';
 import {
+  buildJobsProbeScript,
   detectScriptLanguage,
   extractScriptPath,
   isSafeScriptPath,
@@ -129,5 +130,37 @@ describe('Jobs backend validation & parser', () => {
     expect(apt?.isSystem).toBe(true);
     // Homelab jobs sort before OS system timers
     expect(jobs[jobs.length - 1]?.target).toBe('apt-daily.timer');
+  });
+
+  it('builds probe script and handles schedule/system timer helpers', () => {
+    const script = buildJobsProbeScript();
+    expect(script).toContain('__JOBS_CRON__');
+    expect(script).toContain('__JOBS_PIDS__');
+    expect(describeCronSchedule('0 * * * *')).toBe('Hourly at :00');
+    expect(describeCronSchedule('@daily')).toBe('Every day at 00:00 UTC');
+    expect(describeCronSchedule('0 */6 * * *')).toBe('Every 6h at :00');
+    expect(describeCronSchedule('30 2 */3 * *')).toBe('Every 3 days 02:30');
+    expect(describeCronSchedule('0 4 15 * *')).toBe('Monthly day 15 04:00');
+    expect(getScheduleHoursUtc('0 3,15 * * *')).toEqual([3, 15]);
+    expect(getScheduleHoursUtc('0 */6 * * *')).toEqual([0, 6, 12, 18]);
+    expect(getScheduleHoursUtc('*/5 * * * *')).toHaveLength(24);
+    expect(getScheduleHoursUtc('Sun *-*-* 03:30:00')).toEqual([3]);
+    expect(isSystemTimerUnit('systemd-tmpfiles-clean.timer')).toBe(true);
+    expect(isSystemTimerUnit('docker-autoupdate.timer')).toBe(false);
+    expect(isValidCronId('backup-1')).toBe(true);
+    expect(isValidCronId('bad id!')).toBe(false);
+    expect(isValidSystemdUnit('backup.timer')).toBe(true);
+    expect(isValidSystemdUnit('../etc/passwd')).toBe(false);
+    expect(detectScriptLanguage('/tmp/x.py')).toBe('python');
+    expect(detectScriptLanguage('/tmp/x.mjs')).toBe('node');
+    expect(detectScriptLanguage('/tmp/x.sh')).toBe('sh');
+    expect(extractScriptPath('/usr/bin/python3 /usr/local/bin/job.py --flag')).toBe('/usr/local/bin/job.py');
+    expect(isSafeScriptPath('/usr/local/bin/job.py')).toBe(true);
+    expect(isSafeScriptPath('../job.sh')).toBe(false);
+    expect(slugifyJobName('My Nightly Backup!')).toBe('my-nightly-backup');
+    expect(shellSingleQuote("a'b")).toBe("'a'\"'\"'b'");
+    expect(validateJobCommand('echo ok')).toBe('echo ok');
+    expect(validateLogFilePath('/var/log/job.log')).toBe('/var/log/job.log');
+    expect(validateScriptContent('#!/usr/bin/env bash\necho ok\n')).toContain('echo ok');
   });
 });

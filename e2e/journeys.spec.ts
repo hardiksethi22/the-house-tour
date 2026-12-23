@@ -7,7 +7,8 @@ const DESKTOP_PAGES = [
   { label: 'Flows', hash: '#/flows' },
   { label: 'Tailmesh', hash: '#/tailmesh' },
   { label: 'Security Audit', hash: '#/audit' },
-  { label: 'Servers & Disks', hash: '#/servers' },
+  { label: 'Nodes & Disks', hash: '#/servers' },
+  { label: 'Jobs', hash: '#/jobs' },
   { label: 'Files', hash: '#/files' },
   { label: 'Terminals', hash: '#/terminals' },
 ];
@@ -109,7 +110,7 @@ test.describe('desktop journeys', () => {
       .getByRole('button', { name: 'Security Findings' })
       .click();
     await expect(page).toHaveURL(/#audit$/);
-    await expect(page.getByLabel('Filter by node')).toHaveValue('home-node');
+    await expect(page.getByLabel('Filter by node')).toHaveAttribute('data-value', 'home-node');
     await expectViewSettled(page);
   });
 
@@ -129,11 +130,11 @@ test.describe('desktop journeys', () => {
     await page.locator('article').filter({ hasText: VISIBLE_HOST }).first()
       .getByRole('button', { name: 'Inspect', exact: true }).click();
     await page.getByRole('dialog', { name: VISIBLE_HOST }).getByRole('button', { name: 'Security Findings' }).click();
-    await expect(page.getByLabel('Filter by node')).toHaveValue('home-node');
+    await expect(page.getByLabel('Filter by node')).toHaveAttribute('data-value', 'home-node');
     const nav = page.getByRole('navigation', { name: 'Primary navigation' });
     await nav.getByRole('button', { name: /^Overview/ }).click();
     await nav.getByRole('button', { name: /^Security Audit/ }).click();
-    await expect(page.getByLabel('Filter by node')).toHaveValue('all');
+    await expect(page.getByLabel('Filter by node')).toHaveAttribute('data-value', 'all');
     await expectViewSettled(page);
   });
 

@@ -63,7 +63,7 @@ const WIDGET_SIZE_LABELS: Array<{ id: WidgetSize; short: string; title: string }
 
 function resolveWidgetSize(w: DashboardWidgetConfig): WidgetSize {
   if (w.size === 'sm' || w.size === 'md' || w.size === 'lg') return w.size;
-  return w.kind === 'cpu-trend' ? 'lg' : 'md';
+  return w.kind === 'cpu-trend' || w.kind === 'dns-sync' ? 'lg' : 'md';
 }
 
 const WIDGET_SPAN_CLASS: Record<WidgetSize, string> = {
@@ -72,14 +72,15 @@ const WIDGET_SPAN_CLASS: Record<WidgetSize, string> = {
   lg: 'md:col-span-12 lg:col-span-12',
 };
 
-const STORAGE_KEY = 'homelab_widgets_v1';
+const STORAGE_KEY = 'homelab_widgets_v2';
 const NOTES_STORAGE_KEY = 'homelab_widget_notes_v1';
 const HOST_SERIES_PALETTE = ['#6ba8f5', '#7ac4a5', '#dda171', '#b49df0', '#e88da3', '#e0b95f'];
 
 const DEFAULT_WIDGETS: DashboardWidgetConfig[] = [
-  { id: 'w-cpu-trend', kind: 'cpu-trend' },
-  { id: 'w-memory-leaders', kind: 'memory-leaders' },
-  { id: 'w-jobs-pulse', kind: 'jobs-pulse' },
+  { id: 'w-cpu-trend', kind: 'cpu-trend', size: 'lg' },
+  { id: 'w-memory-leaders', kind: 'memory-leaders', size: 'md' },
+  { id: 'w-jobs-pulse', kind: 'jobs-pulse', size: 'md' },
+  { id: 'w-dns-sync', kind: 'dns-sync', size: 'lg' },
 ];
 
 const BUILTIN_CATALOG: Array<{ kind: Exclude<WidgetKind, 'app-stats'>; title: string; desc: string }> = [
@@ -87,7 +88,7 @@ const BUILTIN_CATALOG: Array<{ kind: Exclude<WidgetKind, 'app-stats'>; title: st
   { kind: 'memory-leaders', title: 'Memory Leaders', desc: 'Top containers ranked by RAM usage' },
   { kind: 'storage-overview', title: 'Storage', desc: 'Local disk utilization across nodes' },
   { kind: 'jobs-pulse', title: 'Jobs Pulse', desc: 'Running, failed, and upcoming schedules' },
-  { kind: 'dns-sync', title: 'DNS & Sync', desc: 'Compact AdGuard & Syncthing counters' },
+  { kind: 'dns-sync', title: 'AdGuard DNS & Sync', desc: '24h queries vs blocked graph & Syncthing' },
   { kind: 'media-photos', title: 'Media & Photos', desc: 'Compact library counters for media apps' },
   { kind: 'notes', title: 'Scratchpad', desc: 'Private local operator note card' },
 ];
@@ -465,7 +466,7 @@ export const OverviewWidgets: React.FC<OverviewWidgetsProps> = ({
                   key={j.id}
                   type="button"
                   onClick={onNavigateJobs}
-                  className="w-full flex items-center justify-between gap-2 text-xs hover:ink-1 ink-2 cursor-pointer"
+                  className="w-full min-h-[28px] py-1 px-1.5 -mx-1.5 rounded-lg flex items-center justify-between gap-2 text-xs hover:bg-white/[0.04] hover:ink-1 ink-2 cursor-pointer transition"
                 >
                   <span className="truncate font-medium ink-1">{j.name}</span>
                   <span className="font-mono text-[11px] ink-3 shrink-0">{describeCronSchedule(j.schedule)}</span>
@@ -479,35 +480,113 @@ export const OverviewWidgets: React.FC<OverviewWidgetsProps> = ({
 
     if (w.kind === 'dns-sync') {
       const totalQ = adguard?.totalQueries;
+      const blockedCount = adguard?.blockedFiltering;
       const blockedPct =
         adguard?.blockedPercent ??
-        (totalQ && totalQ > 0 && adguard?.blockedFiltering !== undefined
-          ? (adguard.blockedFiltering / totalQ) * 100
-          : null);
+        (totalQ && totalQ > 0 && blockedCount !== undefined ? (blockedCount / totalQ) * 100 : null);
+      const qSeries = adguard?.dnsQueriesSeries ?? [];
+      const bSeries = adguard?.blockedSeries ?? [];
+      const hasSeries = qSeries.length >= 2 || bSeries.length >= 2;
+      const topBlocked = adguard?.topBlockedDomains?.slice(0, 3) ?? [];
+      const dnsLines = [
+        ...(qSeries.length > 0
+          ? [{ id: 'dns-queries', label: 'Queries', stroke: '#68b897', values: qSeries }]
+          : []),
+        ...(bSeries.length > 0
+          ? [{ id: 'dns-blocked', label: 'Blocked', stroke: '#f28b96', values: bSeries }]
+          : []),
+      ];
       return wrapWidget(
         w,
-        <div className={`liquid-glass rounded-2xl p-4 sm:p-5 ${spanClass} space-y-3`}>
-          <h3 className="text-sm font-semibold tracking-tight ink-1">DNS & Sync</h3>
-          <div className="grid grid-cols-2 gap-3">
-            <div className="surface-chip rounded-xl p-3 space-y-1">
-              <span className="block text-[11px] ink-3">DNS Blocked</span>
-              <span className="font-mono text-base font-semibold ink-1 tabular-nums">
-                {blockedPct !== null ? `${blockedPct.toFixed(1)}%` : '—'}
-              </span>
-              <span className="block font-mono text-[11px] ink-3 tabular-nums">
-                {totalQ !== undefined ? `${totalQ.toLocaleString()} q` : 'Not configured'}
-              </span>
+        <div className={`liquid-glass rounded-2xl p-4 sm:p-5 ${spanClass} flex flex-col justify-between gap-3.5`}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <BrandMark name="shield" appId="adguard-home" className="h-7 w-7 shrink-0" />
+              <h3 className="text-sm font-semibold tracking-tight ink-1 truncate">AdGuard DNS</h3>
+              {adguard?.protectionEnabled !== undefined && (
+                <span
+                  className={`rounded-full border px-2 py-0.5 text-[10.5px] font-medium ${
+                    adguard.protectionEnabled ? 'pill-ok' : 'pill-warn'
+                  }`}
+                >
+                  {adguard.protectionEnabled ? 'Protected' : 'Paused'}
+                </span>
+              )}
             </div>
-            <div className="surface-chip rounded-xl p-3 space-y-1">
-              <span className="block text-[11px] ink-3">Syncthing</span>
-              <span className="font-mono text-base font-semibold ink-1 tabular-nums">
-                {syncthing ? `${syncthing.connectedDevices}/${syncthing.totalDevices}` : '—'}
+            <div className="flex flex-wrap items-center gap-3 text-xs font-mono tabular-nums">
+              <span className="ink-1">
+                {totalQ !== undefined ? totalQ.toLocaleString() : '—'}{' '}
+                <span className="ink-3">queries</span>
               </span>
-              <span className="block font-mono text-[11px] ink-3 tabular-nums">
-                {syncthing ? `${syncthing.folders.length} folders` : 'Not configured'}
+              <span className="text-emerald-400 font-semibold">
+                {blockedPct !== null ? `${blockedPct.toFixed(1)}%` : '—'}{' '}
+                <span className="ink-3 font-normal">blocked</span>
               </span>
+              {adguard?.avgProcessingMs !== undefined && (
+                <span className="hidden sm:inline ink-2">
+                  {adguard.avgProcessingMs.toFixed(1)}ms
+                </span>
+              )}
+              {syncthing && (
+                <span className="surface-chip rounded-full px-2.5 py-0.5 text-[11px] ink-2">
+                  Sync {syncthing.connectedDevices}/{syncthing.totalDevices} · {syncthing.folders.length}f
+                </span>
+              )}
             </div>
           </div>
+
+          {hasSeries ? (
+            <div className={`grid gap-4 ${size === 'lg' && topBlocked.length > 0 ? 'lg:grid-cols-12 items-center' : ''}`}>
+              <div className={size === 'lg' && topBlocked.length > 0 ? 'lg:col-span-8 min-w-0' : 'min-w-0'}>
+                <MultiAreaChart
+                  series={dnsLines}
+                  height={size === 'sm' ? 92 : 114}
+                  unit=""
+                  autoScale
+                />
+              </div>
+              {size === 'lg' && topBlocked.length > 0 && (
+                <div className="lg:col-span-4 space-y-2 border-t lg:border-t-0 lg:border-l border-white/[0.06] pt-3 lg:pt-0 lg:pl-4 min-w-0">
+                  <div className="text-[11px] font-medium uppercase tracking-wider ink-3">
+                    Top Blocked
+                  </div>
+                  <div className="space-y-1.5">
+                    {topBlocked.map((item) => (
+                      <div key={item.name} className="flex items-center justify-between gap-2 text-xs min-w-0">
+                        <span className="truncate font-mono text-[11px] ink-2">
+                          {privacy.redactText(item.name)}
+                        </span>
+                        <span className="font-mono text-[11px] text-rose-300 tabular-nums shrink-0">
+                          {item.count.toLocaleString()}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-3">
+              <div className="surface-chip rounded-xl p-3 space-y-1">
+                <span className="block text-[11px] ink-3">DNS Blocked</span>
+                <span className="font-mono text-base font-semibold ink-1 tabular-nums">
+                  {blockedPct !== null ? `${blockedPct.toFixed(1)}%` : '—'}
+                </span>
+                <span className="block font-mono text-[11px] ink-3 tabular-nums">
+                  {totalQ !== undefined ? `${totalQ.toLocaleString()} q` : 'Not configured'}
+                </span>
+              </div>
+              <div className="surface-chip rounded-xl p-3 space-y-1">
+                <span className="block text-[11px] ink-3">Syncthing</span>
+                <span className="font-mono text-base font-semibold ink-1 tabular-nums">
+                  {syncthing ? `${syncthing.connectedDevices}/${syncthing.totalDevices}` : '—'}
+                </span>
+                <span className="block font-mono text-[11px] ink-3 tabular-nums">
+                  {syncthing ? `${syncthing.folders.length} folders` : 'Not configured'}
+                </span>
+              </div>
+            </div>
+          )}
         </div>,
       );
     }

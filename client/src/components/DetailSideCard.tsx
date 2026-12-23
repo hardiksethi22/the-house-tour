@@ -32,6 +32,9 @@ export const DetailSideCard: React.FC<DetailSideCardProps> = ({
   inspector = false,
 }) => {
   const scrollBodyRef = useRef<HTMLDivElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const lastResetKeyRef = useRef<string | null>(null);
   const [isWide, setIsWide] = useState(() =>
     typeof window !== 'undefined' ? window.matchMedia(WIDE_QUERY).matches : false,
   );
@@ -41,19 +44,22 @@ export const DetailSideCard: React.FC<DetailSideCardProps> = ({
 
   useEffect(() => {
     if (!open) {
+      lastResetKeyRef.current = null;
       setDragY(0);
       setIsDragging(false);
       return;
     }
-    if (scrollBodyRef.current) {
+    const resetKey = title;
+    if (lastResetKeyRef.current !== resetKey && scrollBodyRef.current) {
       scrollBodyRef.current.scrollTop = 0;
+      lastResetKeyRef.current = resetKey;
     }
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') onCloseRef.current();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, title, onClose]);
+  }, [open, title]);
 
   useEffect(() => {
     if (!inspector || typeof window === 'undefined') return;

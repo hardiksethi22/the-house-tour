@@ -300,7 +300,7 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                 }`}
                 style={{ ['--brand-tint' as string]: '#6b9bd2' }}
               >
-                <div className="relative flex flex-wrap items-start justify-between gap-3">
+                <div className="relative flex flex-col sm:flex-row sm:flex-wrap sm:items-start justify-between gap-3">
                   <div className="flex min-w-0 flex-1 items-start gap-3">
                     <div className="relative shrink-0">
                       <BrandMark name="server" appId={srv.os?.toLowerCase().includes('android') ? 'termux' : 'server'} className="h-12 w-12" />
@@ -323,7 +323,7 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                               toastLabel: `Copied ${privacy.redactIp(srv.tailscaleIp)}`,
                             });
                           }}
-                          className="surface-chip inline-flex min-h-[26px] items-center gap-1 rounded-lg px-2 py-0.5 font-mono text-[11px] ink-2 hover:ink-1 transition cursor-pointer"
+                          className="surface-chip inline-flex min-h-[28px] sm:min-h-[26px] whitespace-nowrap items-center gap-1 rounded-lg px-2 py-0.5 font-mono text-[11px] ink-2 hover:ink-1 transition cursor-pointer"
                           title="Copy Tailscale IP"
                         >
                           {privacy.redactIp(srv.tailscaleIp)}

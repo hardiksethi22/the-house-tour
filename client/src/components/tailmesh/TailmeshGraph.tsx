@@ -70,6 +70,7 @@ interface MeshEdgeData extends Record<string, unknown> {
   label?: MeshEdgeLabel;
   moved?: boolean;
   dimmed: boolean;
+  dragActive?: boolean;
   isSelected: boolean;
   onSelect?: (edge: TailmeshEdge) => void;
 }
@@ -319,10 +320,10 @@ const TailmeshEdgeRenderer: React.FC<EdgeProps<Edge<MeshEdgeData>>> = ({
         interactionWidth={14}
         style={{
           stroke,
-          strokeWidth: data.isSelected ? 3 : 2,
+          strokeWidth: data.isSelected || data.dragActive ? 3 : 2,
           strokeDasharray: dash,
-          opacity: data.dimmed ? 0.12 : data.isSelected ? 1 : 0.85,
-          transition: 'opacity 200ms ease',
+          opacity: data.dimmed ? 0.14 : data.isSelected || data.dragActive ? 1 : 0.85,
+          transition: 'opacity 140ms ease, stroke-width 140ms ease',
         }}
       />
       {label && (
@@ -598,6 +599,8 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
 
   const spring = useSpringGraph({
     layoutKey: springLayoutKey,
+    persistKey: `tailmesh-${verticalLayout ? 'v' : 'h'}`,
+    nodeSize: { w: CARD_W, h: CARD_H },
     basePositions,
     edges: springEdges,
     springEnabled,
@@ -607,8 +610,11 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
   const {
     applyOffset,
     movedIds,
+    draggingId,
     hasMoved,
+    resetNode,
     resetLayout,
+    wasJustDragged,
     handleNodeDragStart,
     handleNodeDrag,
     handleNodeDragStop,
@@ -651,7 +657,10 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
             isOrigin: c.peer.id === originId,
             isSelected: selectedPeerId === c.peer.id,
             dimmed,
-            onSelect: onSelectPeer,
+            onSelect: (peer) => {
+              if (wasJustDragged()) return;
+              onSelectPeer(peer);
+            },
           },
         });
       } else if (c.subnet) {
@@ -685,7 +694,7 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
       }
     }
     return rfNodes;
-  }, [layout, bounds, originId, selectedPeerId, onSelectPeer, applyOffset]);
+  }, [layout, bounds, originId, selectedPeerId, onSelectPeer, applyOffset, wasJustDragged]);
 
   const [rfNodes, setRfNodes, onNodesChange] = useNodesState<
     Node<PeerNodeData> | Node<SubnetNodeData> | Node<ZoneHeaderData> | Node<Record<string, unknown>>
@@ -706,25 +715,31 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
   }, [derivedNodes, springLayoutKey, setRfNodes]);
 
   const edges = useMemo(() => {
-    const rfEdges: Edge<MeshEdgeData>[] = layout.edges.map((e) => ({
-      id: e.id,
-      source: e.edge.sourcePeerId,
-      target: e.edge.targetPeerId,
-      type: 'tailmeshEdge',
-      zIndex: selectedEdgeId === e.id ? 2 : e.dimmed ? 0 : 1,
-      data: {
-        meshEdge: e.edge,
-        path: e.path,
-        label: e.label,
-        moved: movedIds.has(e.edge.sourcePeerId) || movedIds.has(e.edge.targetPeerId),
-        dimmed: e.dimmed,
-        isSelected: selectedEdgeId === e.id,
-        onSelect: onSelectEdge,
-      },
-    }));
+    const rfEdges: Edge<MeshEdgeData>[] = layout.edges.map((e) => {
+      const isDragConnected =
+        Boolean(draggingId) && (e.edge.sourcePeerId === draggingId || e.edge.targetPeerId === draggingId);
+      const dimmed = draggingId ? !isDragConnected : e.dimmed;
+      return {
+        id: e.id,
+        source: e.edge.sourcePeerId,
+        target: e.edge.targetPeerId,
+        type: 'tailmeshEdge',
+        zIndex: selectedEdgeId === e.id || isDragConnected ? 2 : dimmed ? 0 : 1,
+        data: {
+          meshEdge: e.edge,
+          path: e.path,
+          label: e.label,
+          moved: movedIds.has(e.edge.sourcePeerId) || movedIds.has(e.edge.targetPeerId),
+          dimmed,
+          dragActive: isDragConnected,
+          isSelected: selectedEdgeId === e.id,
+          onSelect: onSelectEdge,
+        },
+      };
+    });
     // Faded lines first so lit ones are drawn on top.
     return rfEdges.sort((a, b) => (a.zIndex ?? 0) - (b.zIndex ?? 0));
-  }, [layout, selectedEdgeId, onSelectEdge, movedIds]);
+  }, [layout, selectedEdgeId, onSelectEdge, movedIds, draggingId]);
 
   const handleEdgeClick = useCallback<EdgeMouseHandler<Edge<MeshEdgeData>>>(
     (_event, edge) => {
@@ -897,6 +912,7 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
           onNodeDragStart={handleNodeDragStart}
           onNodeDrag={handleNodeDrag}
           onNodeDragStop={handleNodeDragStop}
+          onNodeDoubleClick={(_, node) => resetNode(node.id)}
           onEdgeClick={handleEdgeClick}
           onPaneClick={onClearSelection}
           className="tailmesh-flow"

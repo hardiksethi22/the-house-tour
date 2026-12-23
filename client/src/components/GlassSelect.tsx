@@ -190,6 +190,7 @@ export const GlassSelect: React.FC<GlassSelectProps> = ({
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-label={ariaLabel}
+        data-value={value}
         onClick={() => !disabled && setOpen((cur) => !cur)}
         onKeyDown={handleKeyDown}
         className={`glass-input w-full flex items-center justify-between text-left ink-1 cursor-pointer disabled:opacity-55 disabled:cursor-not-allowed focus:outline-none ${sizeClass} ${triggerClassName}`}

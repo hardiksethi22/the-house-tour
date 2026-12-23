@@ -211,7 +211,9 @@ export const MultiAreaChart: React.FC<{
   series: MultiSeriesLine[];
   height?: number;
   unit?: string;
-}> = ({ series, height = 104, unit = '%' }) => {
+  /** When true, scale Y-axis to the data peak instead of capping at 100 (for counts like DNS queries). */
+  autoScale?: boolean;
+}> = ({ series, height = 104, unit = '%', autoScale = false }) => {
   const uid = useId().replace(/:/g, '-');
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const maxLen = Math.max(2, ...series.map((s) => s.values.length));
@@ -220,8 +222,14 @@ export const MultiAreaChart: React.FC<{
   const padT = 8;
   const padB = 8;
   const plotH = h - padT - padB;
-  const peak = Math.max(25, ...series.flatMap((s) => s.values));
-  const ceil = Math.min(100, Math.ceil(peak / 25) * 25 || 100);
+  const rawPeak = Math.max(1, ...series.flatMap((s) => s.values));
+  const ceil = autoScale
+    ? rawPeak >= 1000
+      ? Math.ceil((rawPeak * 1.1) / 500) * 500
+      : rawPeak >= 100
+        ? Math.ceil((rawPeak * 1.1) / 50) * 50
+        : Math.max(10, Math.ceil((rawPeak * 1.15) / 5) * 5)
+    : Math.min(100, Math.ceil(Math.max(25, rawPeak) / 25) * 25 || 100);
 
   const normalized = series.map((s) => {
     const padded =
@@ -249,6 +257,9 @@ export const MultiAreaChart: React.FC<{
     const relX = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
     setHoverIdx(Math.round(relX * (maxLen - 1)));
   };
+
+  const formatVal = (v: number) =>
+    autoScale ? Math.round(v).toLocaleString() : v.toFixed(1);
 
   return (
     <div className="space-y-2">
@@ -324,7 +335,7 @@ export const MultiAreaChart: React.FC<{
                 <span key={s.id} className="inline-flex items-center gap-1">
                   <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: s.stroke }} />
                   <span>{s.label}</span>
-                  <strong className="font-semibold">{val.toFixed(1)}{unit}</strong>
+                  <strong className="font-semibold">{formatVal(val)}{unit}</strong>
                 </span>
               );
             })}
@@ -340,13 +351,13 @@ export const MultiAreaChart: React.FC<{
                 <span className="h-2 w-2 rounded-full" style={{ backgroundColor: s.stroke }} />
                 <span className="ink-2 font-medium">{s.label}</span>
                 <span className="font-mono tabular-nums ink-1">
-                  {latest !== undefined ? `${latest.toFixed(1)}${unit}` : '—'}
+                  {latest !== undefined ? `${formatVal(latest)}${unit}` : '—'}
                 </span>
               </span>
             );
           })}
         </div>
-        <span className="font-mono tabular-nums">0–{ceil}{unit}</span>
+        <span className="font-mono tabular-nums">0–{formatVal(ceil)}{unit}</span>
       </div>
     </div>
   );

@@ -224,6 +224,10 @@ export function registerJobsRoutes(
     }
     if (!requireFilePin(req, res)) return;
     const { serverId, cronId } = req.params;
+    if (!isValidCronId(cronId)) {
+      res.status(400).json({ error: 'Invalid cron job identifier' });
+      return;
+    }
     const parsed = UpdateJobSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
       res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid update payload' });
@@ -255,6 +259,14 @@ export function registerJobsRoutes(
       return;
     }
     const { serverId, kind, target, action } = parsed.data;
+    if (kind === 'systemd-timer' && !isValidSystemdUnit(target)) {
+      res.status(400).json({ error: 'Invalid systemd unit name' });
+      return;
+    }
+    if (kind === 'cron' && !isValidCronId(target)) {
+      res.status(400).json({ error: 'Invalid cron job identifier' });
+      return;
+    }
     if (isReqDemo(req)) {
       res.json({
         ok: true,

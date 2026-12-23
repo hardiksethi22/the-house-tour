@@ -52,6 +52,8 @@ interface DottedEdgeData extends Record<string, unknown> {
   stepOffset?: number;
   accent?: AccentTone;
   animated?: boolean;
+  /** Highlighted brightly when either endpoint is actively dragged; softly dimmed otherwise. */
+  dragEmphasis?: 'active' | 'dim';
 }
 
 function getFlowNodeState(
@@ -177,14 +179,39 @@ const DottedFlowEdge: React.FC<EdgeProps<Edge<DottedEdgeData>>> = ({
   targetPosition,
   data,
 }) => {
+  const dx = targetX - sourceX;
+  const dy = targetY - sourceY;
+  const flipped =
+    (sourcePosition === Position.Right && dx < -36) ||
+    (sourcePosition === Position.Left && dx > 36);
+  const useVertical = Math.abs(dy) > Math.abs(dx) * 1.35 && Math.abs(dy) > 90;
+  const effectiveSourcePos = useVertical
+    ? dy >= 0
+      ? Position.Bottom
+      : Position.Top
+    : flipped
+      ? sourcePosition === Position.Right
+        ? Position.Left
+        : Position.Right
+      : sourcePosition;
+  const effectiveTargetPos = useVertical
+    ? dy >= 0
+      ? Position.Top
+      : Position.Bottom
+    : flipped
+      ? targetPosition === Position.Left
+        ? Position.Right
+        : Position.Left
+      : targetPosition;
+
   const [edgePath, labelX, labelY] = getBezierPath({
     sourceX,
     sourceY,
-    sourcePosition,
+    sourcePosition: effectiveSourcePos,
     targetX,
     targetY,
-    targetPosition,
-    curvature: 0.36,
+    targetPosition: effectiveTargetPos,
+    curvature: 0.34,
   });
 
   const accentTone = data?.accent || 'sky';
@@ -192,6 +219,8 @@ const DottedFlowEdge: React.FC<EdgeProps<Edge<DottedEdgeData>>> = ({
   const markerId = `flow-arrow-${accentTone}`;
   const finalLabelX = labelX + (data?.labelOffsetX || 0);
   const finalLabelY = labelY + (data?.labelOffsetY || 0);
+  const dragOpacity = data?.dragEmphasis === 'dim' ? 0.22 : 1;
+  const strokeW = data?.dragEmphasis === 'active' ? 2.8 : 2;
 
   return (
     <>
@@ -200,9 +229,11 @@ const DottedFlowEdge: React.FC<EdgeProps<Edge<DottedEdgeData>>> = ({
         path={edgePath}
         style={{
           stroke: accent.glow,
-          strokeWidth: 4.5,
+          strokeWidth: data?.dragEmphasis === 'active' ? 6.5 : 4.5,
           strokeDasharray: '2 10',
           strokeLinecap: 'round',
+          opacity: dragOpacity,
+          transition: 'opacity 140ms ease',
         }}
       />
       <path
@@ -213,9 +244,11 @@ const DottedFlowEdge: React.FC<EdgeProps<Edge<DottedEdgeData>>> = ({
         className={data?.animated !== false ? 'animate-dash-flow' : undefined}
         style={{
           stroke: accent.stroke,
-          strokeWidth: 2,
+          strokeWidth: strokeW,
           strokeDasharray: '4 7',
           strokeLinecap: 'round',
+          opacity: dragOpacity,
+          transition: 'opacity 140ms ease, stroke-width 140ms ease',
         }}
       />
       {data?.label && (
@@ -225,6 +258,8 @@ const DottedFlowEdge: React.FC<EdgeProps<Edge<DottedEdgeData>>> = ({
               position: 'absolute',
               transform: `translate(-50%, -50%) translate(${finalLabelX}px,${finalLabelY}px)`,
               pointerEvents: 'none',
+              opacity: dragOpacity,
+              transition: 'opacity 140ms ease',
             }}
             className="edge-label-pill whitespace-nowrap rounded-full px-2.5 py-0.5 text-[10px] font-medium shadow-sm"
           >
@@ -363,6 +398,8 @@ export const FlowTopology: React.FC<FlowTopologyProps> = ({
 
   const spring = useSpringGraph({
     layoutKey: activeFlow?.id || 'none',
+    persistKey: activeFlow ? `flow-${activeFlow.id}` : undefined,
+    nodeSize: { w: 218, h: 98 },
     basePositions,
     edges: activeFlow?.edges ?? [],
     springEnabled,
@@ -371,8 +408,11 @@ export const FlowTopology: React.FC<FlowTopologyProps> = ({
 
   const {
     applyOffset,
+    draggingId,
     hasMoved,
+    resetNode,
     resetLayout,
+    wasJustDragged,
     handleNodeDragStart,
     handleNodeDrag,
     handleNodeDragStop,
@@ -404,7 +444,10 @@ export const FlowTopology: React.FC<FlowTopologyProps> = ({
           container,
           insight,
           isSelected: selectedNode?.id === n.id,
-          onSelect: (node) => setSelectedNode((cur) => (cur?.id === node.id ? null : node)),
+          onSelect: (node) => {
+            if (wasJustDragged()) return;
+            setSelectedNode((cur) => (cur?.id === node.id ? null : node));
+          },
         },
       };
     });
@@ -424,11 +467,16 @@ export const FlowTopology: React.FC<FlowTopologyProps> = ({
         stepOffset: e.stepOffset,
         accent: e.accent,
         animated: e.animated ?? true,
+        dragEmphasis: draggingId
+          ? e.source === draggingId || e.target === draggingId
+            ? 'active'
+            : 'dim'
+          : undefined,
       },
     }));
 
     return { nodes: rfNodes, edges: rfEdges };
-  }, [activeFlow, containerByKey, appHealth, appInsights, hosts, selectedNode?.id, privacy, applyOffset]);
+  }, [activeFlow, containerByKey, appHealth, appInsights, hosts, selectedNode?.id, privacy, applyOffset, draggingId, wasJustDragged]);
 
   const [rfNodes, setRfNodes, onNodesChange] = useNodesState<Node<FlowNodeData>>(derivedNodes);
   useEffect(() => {
@@ -736,6 +784,7 @@ export const FlowTopology: React.FC<FlowTopologyProps> = ({
               onNodeDragStart={handleNodeDragStart}
               onNodeDrag={handleNodeDrag}
               onNodeDragStop={handleNodeDragStop}
+              onNodeDoubleClick={(_, node) => resetNode(node.id)}
               preventScrolling={false}
               fitView
               fitViewOptions={{ padding: 0.14 }}
