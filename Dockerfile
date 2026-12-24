@@ -1,7 +1,7 @@
 # Multi-stage multi-arch build (linux/amd64 & linux/arm64)
 # The base image is pinned by multi-arch index digest for reproducible builds;
 # Dependabot (docker ecosystem) proposes digest bumps for security patches.
-FROM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS builder
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS builder
 WORKDIR /app
 
 COPY package.json package-lock.json ./
@@ -15,7 +15,7 @@ COPY scripts/precompress.mjs ./scripts/precompress.mjs
 
 RUN npm run build
 
-FROM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS runner
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS runner
 WORKDIR /app
 ENV NODE_ENV=production
 ENV HOST=127.0.0.1
