@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import Docker from 'dockerode';
 import type { ContainerInfo, ServerConfig } from '../../shared/types.js';
+import { isInfraSidecarContainer } from '../../shared/autoApps.js';
 import { execSshCommand } from '../sshClient.js';
 
 const DOCKER_STATS_CACHE_TTL_MS = 60 * 1000;
@@ -15,12 +16,129 @@ interface CachedDockerStats {
   digestByRepoTag: Map<string, string>;
 }
 
+interface CachedContainerPorts {
+  shortId: string;
+  ports: string[];
+  portBindings?: NonNullable<ContainerInfo['portBindings']>;
+}
+
+export interface InspectPortSource {
+  HostConfig?: {
+    PortBindings?: Record<string, Array<{ HostIp?: string; HostPort?: string }> | null | undefined> | null;
+  } | null;
+  Config?: {
+    ExposedPorts?: Record<string, unknown> | null;
+  } | null;
+}
+
 const prevContainerCpuSamples = new Map<string, { totalUsage: number; systemCpuUsage: number }>();
 const containerEnvPortCache = new Map<string, number | null>();
+const lastKnownPortsById = new Map<string, CachedContainerPorts>();
+const lastKnownPortsByName = new Map<string, CachedContainerPorts>();
+const inspectedStoppedIds = new Set<string>();
 const dockerStatsCache = new Map<string, CachedDockerStats>();
 // Shared with the overview orchestrator, which evicts a host when it comes back online.
 export const sshDockerCache = new Map<string, { containers: ContainerInfo[]; fetchedAt: number }>();
 const proxyNoStatsUntil = new Map<string, number>();
+
+const portIdKey = (serverId: string, fullOrShortId: string): string =>
+  `${serverId}:${fullOrShortId.slice(0, 12)}`;
+
+const portNameKey = (serverId: string, name: string): string =>
+  `${serverId}:${name.trim().toLowerCase()}`;
+
+function rememberContainerPorts(
+  serverId: string,
+  fullOrShortId: string,
+  name: string,
+  ports: string[],
+  portBindings?: NonNullable<ContainerInfo['portBindings']>,
+): void {
+  if (ports.length === 0) return;
+  const entry: CachedContainerPorts = {
+    shortId: fullOrShortId.slice(0, 12),
+    ports: [...ports],
+    ...(portBindings && portBindings.length > 0
+      ? { portBindings: portBindings.map((b) => ({ ...b })) }
+      : {}),
+  };
+  lastKnownPortsById.set(portIdKey(serverId, fullOrShortId), entry);
+  lastKnownPortsByName.set(portNameKey(serverId, name), entry);
+}
+
+function recallContainerPorts(
+  serverId: string,
+  fullOrShortId: string,
+  name: string,
+): { ports: string[]; portBindings?: NonNullable<ContainerInfo['portBindings']> } | undefined {
+  const entry =
+    lastKnownPortsById.get(portIdKey(serverId, fullOrShortId)) ??
+    lastKnownPortsByName.get(portNameKey(serverId, name));
+  if (!entry || entry.ports.length === 0) return undefined;
+  return {
+    ports: [...entry.ports],
+    ...(entry.portBindings ? { portBindings: entry.portBindings.map((b) => ({ ...b })) } : {}),
+  };
+}
+
+/**
+ * Extracts published bindings (`HostConfig.PortBindings`) and exposed ports
+ * (`Config.ExposedPorts`) from a Docker inspect payload so stopped containers
+ * keep their port metadata on cold start.
+ */
+export function extractPortsFromInspect(info: InspectPortSource): {
+  ports: string[];
+  portBindings: NonNullable<ContainerInfo['portBindings']>;
+} {
+  const portsSet = new Set<string>();
+  const portBindings: NonNullable<ContainerInfo['portBindings']> = [];
+  const boundTargets = new Set<string>();
+
+  const rawBindings = info.HostConfig?.PortBindings;
+  if (rawBindings && typeof rawBindings === 'object') {
+    for (const [key, bindings] of Object.entries(rawBindings)) {
+      const match = key.match(/^(\d+)(?:\/(tcp|udp))?$/i);
+      if (!match) continue;
+      const privatePort = Number(match[1]);
+      const type = (match[2] || 'tcp').toLowerCase();
+      if (privatePort <= 0 || privatePort > 65535) continue;
+
+      if (Array.isArray(bindings) && bindings.length > 0) {
+        for (const b of bindings) {
+          const parsedHostPort = b?.HostPort ? Number(b.HostPort) : NaN;
+          const publicPort =
+            Number.isFinite(parsedHostPort) && parsedHostPort > 0 && parsedHostPort <= 65535
+              ? parsedHostPort
+              : undefined;
+          boundTargets.add(`${privatePort}/${type}`);
+          portBindings.push({
+            ip: b?.HostIp || undefined,
+            publicPort,
+            privatePort,
+            type,
+          });
+          portsSet.add(`${publicPort ? `${publicPort}:` : ''}${privatePort}/${type}`);
+        }
+      }
+    }
+  }
+
+  const rawExposed = info.Config?.ExposedPorts;
+  if (rawExposed && typeof rawExposed === 'object') {
+    for (const key of Object.keys(rawExposed)) {
+      const match = key.match(/^(\d+)(?:\/(tcp|udp))?$/i);
+      if (!match) continue;
+      const privatePort = Number(match[1]);
+      const type = (match[2] || 'tcp').toLowerCase();
+      if (privatePort <= 0 || privatePort > 65535) continue;
+      if (boundTargets.has(`${privatePort}/${type}`)) continue;
+      portBindings.push({ privatePort, type });
+      portsSet.add(`${privatePort}/${type}`);
+    }
+  }
+
+  return { ports: Array.from(portsSet), portBindings };
+}
 
 /**
  * Drop per-container samples for containers that no longer exist (IDs change on every
@@ -32,6 +150,16 @@ export function pruneContainerCaches(liveShortIds: Set<string>): void {
   }
   for (const id of containerEnvPortCache.keys()) {
     if (!liveShortIds.has(id.slice(0, 12))) containerEnvPortCache.delete(id);
+  }
+  for (const [key, entry] of lastKnownPortsById.entries()) {
+    if (!liveShortIds.has(entry.shortId)) lastKnownPortsById.delete(key);
+  }
+  for (const [key, entry] of lastKnownPortsByName.entries()) {
+    if (!liveShortIds.has(entry.shortId)) lastKnownPortsByName.delete(key);
+  }
+  for (const key of inspectedStoppedIds) {
+    const shortId = key.slice(key.lastIndexOf(':') + 1);
+    if (!liveShortIds.has(shortId)) inspectedStoppedIds.delete(key);
   }
 }
 
@@ -230,31 +358,60 @@ export async function collectContainersViaDockerApi(server: ServerConfig, docker
     });
   }
 
-  // Inspect host-networked dashboard/web containers once to read their true PORT= env (e.g. PORT=3003)
+  // Inspect host-networked dashboard containers for PORT= env, and cold-start stopped containers
+  // for static PortBindings/ExposedPorts so stopped web apps keep their ports across restarts.
+  const isHouseTourItem = (item: Docker.ContainerInfo): boolean => {
+    const n = (item.Names?.[0] || '').toLowerCase();
+    return n.includes('house-tour') || item.Image.toLowerCase().includes('the-house-tour');
+  };
+
   await mapLimit(
-    list.filter(
-      (item) =>
-        item.State === 'running' &&
-        (item.Ports || []).length === 0 &&
+    list.filter((item) => {
+      const cleanName = (item.Names?.[0] || item.Id.slice(0, 12)).replace(/^\//, '');
+      const hasRawPorts = (item.Ports || []).some((p) => p.PublicPort || p.PrivatePort);
+      if (hasRawPorts) return false;
+      const needsHostPort =
         item.HostConfig?.NetworkMode === 'host' &&
         !containerEnvPortCache.has(item.Id) &&
-        ((item.Names?.[0] || '').toLowerCase().includes('house-tour') ||
-          item.Image.toLowerCase().includes('the-house-tour')),
-    ),
-    2,
+        isHouseTourItem(item);
+      const needsStoppedPorts =
+        item.State !== 'running' &&
+        !isInfraSidecarContainer(cleanName, item.Image) &&
+        !recallContainerPorts(server.id, item.Id, cleanName) &&
+        !inspectedStoppedIds.has(portIdKey(server.id, item.Id));
+      return needsHostPort || needsStoppedPorts;
+    }),
+    4,
     async (item) => {
+      const cleanName = (item.Names?.[0] || item.Id.slice(0, 12)).replace(/^\//, '');
+      const idKey = portIdKey(server.id, item.Id);
+      const wantsHostPort = item.HostConfig?.NetworkMode === 'host' && isHouseTourItem(item);
       try {
         const info = await Promise.race([
           docker.getContainer(item.Id).inspect(),
           new Promise<never>((_, rej) => setTimeout(() => rej(new Error('inspect timeout')), 1500)),
         ]);
-        const portEnv = (info.Config?.Env || [])
-          .map((e) => e.match(/^PORT=(\d+)$/))
-          .find((m) => Boolean(m));
-        const portNum = portEnv ? Number(portEnv[1]) : null;
-        containerEnvPortCache.set(item.Id, portNum && portNum > 0 ? portNum : null);
+        if (wantsHostPort) {
+          const portEnv = (info.Config?.Env || [])
+            .map((e) => e.match(/^PORT=(\d+)$/))
+            .find((m) => Boolean(m));
+          const portNum = portEnv ? Number(portEnv[1]) : null;
+          containerEnvPortCache.set(item.Id, portNum && portNum > 0 ? portNum : null);
+        }
+        if (item.State !== 'running') {
+          const extracted = extractPortsFromInspect(info);
+          if (extracted.ports.length > 0) {
+            rememberContainerPorts(server.id, item.Id, cleanName, extracted.ports, extracted.portBindings);
+          }
+          inspectedStoppedIds.add(idKey);
+        }
       } catch {
-        containerEnvPortCache.set(item.Id, null);
+        if (wantsHostPort) {
+          containerEnvPortCache.set(item.Id, null);
+        }
+        if (item.State !== 'running') {
+          inspectedStoppedIds.add(idKey);
+        }
       }
     },
   );
@@ -262,7 +419,7 @@ export async function collectContainersViaDockerApi(server: ServerConfig, docker
   return list.map((item) => {
     const cleanName = (item.Names?.[0] || item.Id.slice(0, 12)).replace(/^\//, '');
     const st = statsMap.get(item.Id);
-    const portBindings = (item.Ports || [])
+    let portBindings: NonNullable<ContainerInfo['portBindings']> = (item.Ports || [])
       .filter((p) => p.PrivatePort)
       .map((p) => ({
         ip: p.IP || undefined,
@@ -270,13 +427,22 @@ export async function collectContainersViaDockerApi(server: ServerConfig, docker
         privatePort: p.PrivatePort,
         type: p.Type || 'tcp',
       }));
-    const ports = Array.from(
+    let ports = Array.from(
       new Set(
         (item.Ports || [])
           .filter((p) => p.PublicPort || p.PrivatePort)
           .map((p) => `${p.PublicPort ? `${p.PublicPort}:` : ''}${p.PrivatePort}/${p.Type}`),
       ),
     );
+    if (ports.length > 0) {
+      rememberContainerPorts(server.id, item.Id, cleanName, ports, portBindings);
+    } else if (item.State !== 'running') {
+      const recalled = recallContainerPorts(server.id, item.Id, cleanName);
+      if (recalled) {
+        ports = recalled.ports;
+        portBindings = recalled.portBindings || [];
+      }
+    }
     if (
       ports.length === 0 &&
       (cleanName.toLowerCase().includes('house-tour') || item.Image.toLowerCase().includes('the-house-tour'))
@@ -286,6 +452,7 @@ export async function collectContainersViaDockerApi(server: ServerConfig, docker
         inspectedPort || (server.metricsMode === 'local-linux' ? Number(process.env.PORT) || undefined : undefined);
       if (runtimePort) {
         ports.push(`${runtimePort}:${runtimePort}/tcp`);
+        rememberContainerPorts(server.id, item.Id, cleanName, ports);
       }
     }
     const state = (['running', 'exited', 'paused', 'restarting', 'dead'].includes(item.State)
@@ -327,14 +494,43 @@ function parseMemSizeMb(token: string): number | null {
 
 async function collectContainersViaSsh(server: ServerConfig): Promise<ContainerInfo[]> {
   const cmd =
-    'docker ps -a --format "{{.ID}}\\t{{.Names}}\\t{{.Image}}\\t{{.State}}\\t{{.Status}}\\t{{.Ports}}\\t{{.Label \\"com.docker.compose.project\\"}}"; echo "__STATS__"; docker stats --no-stream --format "{{.Name}}\\t{{.CPUPerc}}\\t{{.MemUsage}}"; echo "__DIGESTS__"; docker image ls --digests --no-trunc --format "{{.Repository}}:{{.Tag}}\\t{{.Digest}}"; echo "__HOSTPORTS__"; docker inspect --format "{{.Name}}\\t{{range .Config.Env}}{{.}} {{end}}" the-house-tour 2>/dev/null || true';
+    'docker ps -a --format "{{.ID}}\\t{{.Names}}\\t{{.Image}}\\t{{.State}}\\t{{.Status}}\\t{{.Ports}}\\t{{.Label \\"com.docker.compose.project\\"}}"; echo "__STATS__"; docker stats --no-stream --format "{{.Name}}\\t{{.CPUPerc}}\\t{{.MemUsage}}"; echo "__DIGESTS__"; docker image ls --digests --no-trunc --format "{{.Repository}}:{{.Tag}}\\t{{.Digest}}"; echo "__HOSTPORTS__"; docker inspect --format "{{.Name}}\\t{{range .Config.Env}}{{.}} {{end}}" the-house-tour 2>/dev/null || true; echo "__STOPPEDPORTS__"; docker ps -aq --filter status=exited --filter status=paused --filter status=dead --filter status=created | xargs -r docker inspect --format "{{.Id}}\\t{{.Name}}\\t{{json .HostConfig.PortBindings}}\\t{{json .Config.ExposedPorts}}" 2>/dev/null || true';
   const raw = await execSshCommand(server, cmd, 8000);
   const [psPart, restPart = ''] = raw.split('__STATS__');
   const [statsPart, tailPart = ''] = restPart.split('__DIGESTS__');
-  const [digestsPart, hostPortsPart = ''] = tailPart.split('__HOSTPORTS__');
+  const [digestsPart, hostAndStoppedPart = ''] = tailPart.split('__HOSTPORTS__');
+  const [hostPortsPart, stoppedPortsPart = ''] = hostAndStoppedPart.split('__STOPPEDPORTS__');
   const statsMap = new Map<string, { cpu: number | null; memMb: number | null; limitMb: number | null }>();
   const digestMap = new Map<string, string>();
   const envPortByName = new Map<string, number>();
+  const stoppedInspectPorts = new Map<string, { ports: string[]; portBindings: NonNullable<ContainerInfo['portBindings']> }>();
+
+  for (const line of stoppedPortsPart.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const [rawId, rawName, bindingsJson, exposedJson] = line.split('\t');
+    if (!rawId) continue;
+    try {
+      const bindings = bindingsJson && bindingsJson !== 'null'
+        ? (JSON.parse(bindingsJson) as InspectPortSource['HostConfig'] extends { PortBindings?: infer T } ? T : never)
+        : null;
+      const exposed = exposedJson && exposedJson !== 'null'
+        ? (JSON.parse(exposedJson) as Record<string, unknown>)
+        : null;
+      const extracted = extractPortsFromInspect({
+        HostConfig: { PortBindings: bindings },
+        Config: { ExposedPorts: exposed },
+      });
+      if (extracted.ports.length > 0) {
+        const cleanName = (rawName || '').replace(/^\//, '').trim();
+        stoppedInspectPorts.set(rawId.trim().slice(0, 12), extracted);
+        if (cleanName) {
+          rememberContainerPorts(server.id, rawId.trim(), cleanName, extracted.ports, extracted.portBindings);
+        }
+      }
+    } catch {
+      // Ignore malformed inspect JSON lines
+    }
+  }
 
   for (const line of hostPortsPart.split(/\r?\n/)) {
     const [rawName, envStr = ''] = line.split('\t');
@@ -371,8 +567,8 @@ async function collectContainersViaSsh(server: ServerConfig): Promise<ContainerI
     if (!name) continue;
     const cleanName = name.trim();
     const st = statsMap.get(cleanName);
-    const ports = portsRaw ? portsRaw.split(',').map((p) => p.trim()).filter(Boolean) : [];
-    const portBindings = ports
+    let ports = portsRaw ? portsRaw.split(',').map((p) => p.trim()).filter(Boolean) : [];
+    let portBindings: NonNullable<ContainerInfo['portBindings']> = ports
       .map((p) => {
         const m = p.match(/^(\[[^\]]+\]|[^:]+):(\d+)->(\d+)\/(tcp|udp)$/i);
         if (!m) return null;
@@ -384,13 +580,26 @@ async function collectContainersViaSsh(server: ServerConfig): Promise<ContainerI
         };
       })
       .filter((x): x is NonNullable<typeof x> => Boolean(x));
-    const envPort = envPortByName.get(cleanName);
-    if (ports.length === 0 && envPort) {
-      ports.push(`${envPort}:${envPort}/tcp`);
-    }
     const state = (['running', 'exited', 'paused', 'restarting', 'dead'].includes(stateRaw)
       ? stateRaw
       : 'unknown') as ContainerInfo['state'];
+    if (ports.length > 0) {
+      rememberContainerPorts(server.id, id, cleanName, ports, portBindings);
+    } else if (state !== 'running') {
+      const recalled =
+        recallContainerPorts(server.id, id, cleanName) ??
+        stoppedInspectPorts.get(id.trim().slice(0, 12));
+      if (recalled) {
+        ports = [...recalled.ports];
+        portBindings = recalled.portBindings ? recalled.portBindings.map((b) => ({ ...b })) : [];
+        rememberContainerPorts(server.id, id, cleanName, ports, portBindings);
+      }
+    }
+    const envPort = envPortByName.get(cleanName);
+    if (ports.length === 0 && envPort) {
+      ports.push(`${envPort}:${envPort}/tcp`);
+      rememberContainerPorts(server.id, id, cleanName, ports);
+    }
     out.push({
       id: `${server.id}-${id}`,
       name: cleanName,

@@ -408,8 +408,8 @@ export const OverviewClusterStrip: React.FC<OverviewClusterStripProps> = ({
           </div>
           <div className="h-[3px] w-full overflow-hidden rounded-full bg-white/[0.07]">
             <div
-              className="h-full rounded-full bg-[#78a9e2] transition-all duration-500"
-              style={{ width: `${Math.min(100, stats.avgCpu ?? 0)}%` }}
+              className="h-full w-full origin-left rounded-full bg-[#78a9e2] motion-safe:transition-transform motion-safe:duration-200 motion-safe:ease-[var(--ease-out)]"
+              style={{ transform: `scaleX(${Math.max(0, Math.min(1, (stats.avgCpu ?? 0) / 100))})` }}
             />
           </div>
         </div>
@@ -439,8 +439,8 @@ export const OverviewClusterStrip: React.FC<OverviewClusterStripProps> = ({
           </div>
           <div className="h-[3px] w-full overflow-hidden rounded-full bg-white/[0.07]">
             <div
-              className="h-full rounded-full bg-[#68b897] transition-all duration-500"
-              style={{ width: `${Math.min(100, stats.memPct ?? 0)}%` }}
+              className="h-full w-full origin-left rounded-full bg-[#68b897] motion-safe:transition-transform motion-safe:duration-200 motion-safe:ease-[var(--ease-out)]"
+              style={{ transform: `scaleX(${Math.max(0, Math.min(1, (stats.memPct ?? 0) / 100))})` }}
             />
           </div>
         </div>
@@ -473,8 +473,8 @@ export const OverviewClusterStrip: React.FC<OverviewClusterStripProps> = ({
           </div>
           <div className="h-[3px] w-full overflow-hidden rounded-full bg-white/[0.07]">
             <div
-              className="h-full rounded-full bg-[#cf9260] transition-all duration-500"
-              style={{ width: `${Math.min(100, stats.diskPct ?? 0)}%` }}
+              className="h-full w-full origin-left rounded-full bg-[#cf9260] motion-safe:transition-transform motion-safe:duration-200 motion-safe:ease-[var(--ease-out)]"
+              style={{ transform: `scaleX(${Math.max(0, Math.min(1, (stats.diskPct ?? 0) / 100))})` }}
             />
           </div>
         </button>
@@ -521,13 +521,13 @@ export const OverviewClusterStrip: React.FC<OverviewClusterStripProps> = ({
           </div>
           <div className="h-[3px] w-full overflow-hidden rounded-full bg-white/[0.07]">
             <div
-              className="h-full rounded-full bg-[#9298dc] transition-all duration-500"
+              className="h-full w-full origin-left rounded-full bg-[#9298dc] motion-safe:transition-transform motion-safe:duration-200 motion-safe:ease-[var(--ease-out)]"
               style={{
-                width: `${
+                transform: `scaleX(${
                   stats.totalApps > 0 && stats.checkedCount > 0
-                    ? Math.min(100, (stats.reachableCount / stats.totalApps) * 100)
-                    : 100
-                }%`,
+                    ? Math.max(0, Math.min(1, stats.reachableCount / stats.totalApps))
+                    : 1
+                })`,
               }}
             />
           </div>
@@ -549,7 +549,7 @@ export const OverviewClusterStrip: React.FC<OverviewClusterStripProps> = ({
                     key={item.id}
                     type="button"
                     onClick={() => handleAttentionClick(item)}
-                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition hover:brightness-110 active:scale-[0.98] cursor-pointer ${
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-[background-color,border-color,opacity,transform] duration-150 ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:brightness-110 motion-safe:active:scale-[0.98] cursor-pointer ${
                       item.tone === 'critical' ? 'pill-err' : 'pill-warn'
                     }`}
                   >

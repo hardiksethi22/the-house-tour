@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import yaml from 'js-yaml';
+import { load as loadYaml } from 'js-yaml';
 import type {
   AppConfig,
   HomelabConfig,
@@ -68,7 +68,7 @@ export function loadHomelabConfig(cwd = process.cwd()): LoadedConfig {
   const raw = fs.readFileSync(configPath, 'utf8');
   let parsed: Partial<HomelabConfig> | null;
   try {
-    parsed = yaml.load(raw) as Partial<HomelabConfig> | null;
+    parsed = loadYaml(raw) as Partial<HomelabConfig> | null;
   } catch (err) {
     // js-yaml messages include the line and column of the syntax error.
     throw new Error(`Invalid YAML in ${configPath}: ${err instanceof Error ? err.message : String(err)}`, {

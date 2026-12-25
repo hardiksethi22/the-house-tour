@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import express from 'express';
+import { rateLimit } from 'express-rate-limit';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { acceptsEncoding, isHashedAsset, precompressedAssets } from '../server/staticAssets.js';
 
@@ -54,6 +55,7 @@ describe('precompressed static assets', () => {
     fs.writeFileSync(path.join(root, 'secret.txt'), 'outside the client root');
 
     const app = express();
+    app.use(rateLimit({ windowMs: 60_000, limit: 1000 }));
     app.use(precompressedAssets(clientDist));
     app.use(express.static(clientDist));
     server = app.listen(0, '127.0.0.1');

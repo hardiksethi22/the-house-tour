@@ -420,6 +420,8 @@ export async function listLocalDirectory(
     : normalizeVirtualPath(rawPath);
 
   try {
+    const lexicalDirPath = resolveLocalDiskPath(hostRoot, vPath);
+    const lexicalDirPrefix = lexicalDirPath === '/' ? '/' : `${lexicalDirPath}/`;
     const diskPath = await canonicalizeLocalDiskPath(hostRoot, vPath);
     const dirents = await withFsTimeout(
       fs.promises.readdir(diskPath, { withFileTypes: true }),
@@ -431,8 +433,10 @@ export async function listLocalDirectory(
 
     const statEntry = async (index: number): Promise<void> => {
       const dirent = dirents[index];
+      if (!dirent.name || dirent.name === '.' || dirent.name === '..' || /[/\\\0]/.test(dirent.name)) return;
       const childVPath = path.posix.join(vPath, dirent.name);
       const childDiskPath = resolveLocalDiskPath(hostRoot, childVPath);
+      if (!childDiskPath.startsWith(lexicalDirPrefix)) return;
       try {
         const lstat = await withFsTimeout(fs.promises.lstat(childDiskPath), 2000, `Stat ${dirent.name}`);
         let kind: FileEntry['kind'] = 'other';
@@ -612,6 +616,7 @@ export async function uploadLocalFile(
       : normalizeVirtualPath(rawDirPath);
   const vTarget = path.posix.join(vDir, filename);
 
+  let resolvedDest = '';
   try {
     const dirDiskPath = await canonicalizeLocalDiskPath(hostRoot, vDir);
     const dirStat = await withFsTimeout(fs.promises.stat(dirDiskPath), FS_OP_TIMEOUT_MS, `Stat ${vDir}`);
@@ -620,32 +625,29 @@ export async function uploadLocalFile(
     }
 
     const destDiskPath = path.join(dirDiskPath, filename);
-    const resolvedDest = path.resolve(destDiskPath);
+    resolvedDest = path.resolve(destDiskPath);
     const prefix = dirDiskPath === '/' ? '/' : `${dirDiskPath}/`;
     if (!resolvedDest.startsWith(prefix)) {
       throw new Error('Invalid upload destination path');
     }
 
-    const existingLstat = await fs.promises.lstat(resolvedDest).catch(() => null);
-    if (existingLstat?.isSymbolicLink()) {
-      throw new Error(`Refusing to overwrite symlink (${vTarget})`);
-    }
-    if (existingLstat?.isDirectory()) {
-      throw new Error(`A directory with that name already exists (${vTarget})`);
-    }
-    if (existingLstat && !overwrite) {
-      throw new FileExistsError(vTarget);
-    }
-
-    // O_NOFOLLOW closes the race where a symlink is swapped in after the lstat check above;
-    // O_EXCL does the same for a file created in between when the caller did not ask to replace.
+    // Open atomically without a prior lstat check to avoid TOCTOU races.
+    // O_NOFOLLOW refuses symlinks (ELOOP); O_EXCL refuses existing files when not overwriting (EEXIST);
+    // omitting O_TRUNC ensures non-regular files (e.g. FIFOs/devices) are never truncated before fstat.
     const flags =
       fs.constants.O_WRONLY |
       fs.constants.O_CREAT |
-      (overwrite ? fs.constants.O_TRUNC : fs.constants.O_EXCL) |
+      (overwrite ? 0 : fs.constants.O_EXCL) |
       (fs.constants.O_NOFOLLOW ?? 0);
     const handle = await withFsTimeout(fs.promises.open(resolvedDest, flags), FS_OP_TIMEOUT_MS, `Opening ${vTarget}`);
     try {
+      const openStat = await withFsTimeout(handle.stat(), FS_OP_TIMEOUT_MS, `Stat ${vTarget}`);
+      if (!openStat.isFile()) {
+        throw new Error(`Upload destination is not a regular file (${vTarget})`);
+      }
+      if (overwrite) {
+        await withFsTimeout(handle.truncate(0), FS_OP_TIMEOUT_MS, `Truncating ${vTarget}`);
+      }
       await withFsTimeout(handle.writeFile(data), 20000, `Uploading ${vTarget}`);
     } finally {
       await handle.close().catch(() => {});
@@ -656,7 +658,18 @@ export async function uploadLocalFile(
     if (code === 'ELOOP') {
       throw new Error(`Refusing to overwrite symlink (${vTarget})`, { cause: err });
     }
+    if (code === 'EISDIR') {
+      throw new Error(`A directory with that name already exists (${vTarget})`, { cause: err });
+    }
     if (code === 'EEXIST') {
+      // POSIX O_CREAT|O_EXCL|O_NOFOLLOW reports EEXIST even when the existing entry is a symlink or directory.
+      const existingStat = resolvedDest ? await fs.promises.lstat(resolvedDest).catch(() => null) : null;
+      if (existingStat?.isSymbolicLink()) {
+        throw new Error(`Refusing to overwrite symlink (${vTarget})`, { cause: err });
+      }
+      if (existingStat?.isDirectory()) {
+        throw new Error(`A directory with that name already exists (${vTarget})`, { cause: err });
+      }
       throw new FileExistsError(vTarget);
     }
     throw formatFsError(err, server.id, vTarget);

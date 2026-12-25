@@ -147,15 +147,27 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
   const [uploadConflict, setUploadConflict] = useState<UploadConflict | null>(null);
   const keepExistingRef = useRef<HTMLButtonElement | null>(null);
   const [dragActive, setDragActive] = useState(false);
-  const [previewDragY, setPreviewDragY] = useState(0);
-  const [previewDragging, setPreviewDragging] = useState(false);
-  const previewDragRef = useRef<{ y: number; time: number; pointerId: number } | null>(null);
+  const previewSheetRef = useRef<HTMLDivElement | null>(null);
+  const previewAnimCleanupRef = useRef<(() => void) | null>(null);
+  const previewDismissingRef = useRef(false);
+  const previewDragRef = useRef<{
+    startY: number;
+    pointerId: number;
+    samples: Array<{ y: number; t: number }>;
+  } | null>(null);
   const [isCompactViewer, setIsCompactViewer] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth < 1024 : false,
   );
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const canUpload = !readOnly && !staticMode && !demoMode;
   const visibleConflict = uploadConflict && uploadConflict.serverId === activeServerId ? uploadConflict : null;
+
+  useEffect(() => {
+    return () => {
+      previewAnimCleanupRef.current?.();
+      previewAnimCleanupRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     if (visibleConflict) keepExistingRef.current?.focus();
@@ -260,7 +272,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
 
   useEffect(() => {
     let activeUrl: string | null = null;
-    if (!selectedFile?.isImage || !activeServerId) {
+    if (staticMode || !selectedFile?.isImage || !activeServerId) {
       setImageObjectUrl(null);
       return;
     }
@@ -288,7 +300,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
     return () => {
       if (activeUrl) URL.revokeObjectURL(activeUrl);
     };
-  }, [selectedFile?.path, selectedFile?.isImage, activeServerId, buildHeaders]);
+  }, [staticMode, selectedFile?.path, selectedFile?.isImage, activeServerId, buildHeaders]);
 
   const navigateToPath = (nextPath: string) => {
     if (!activeServerId) return;
@@ -348,6 +360,22 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
 
   const handleDownload = async () => {
     if (!activeServerId || !selectedFile) return;
+    if (staticMode) {
+      if (!selectedFile.isBinary && typeof selectedFile.content === 'string') {
+        const blob = new Blob([selectedFile.content], {
+          type: selectedFile.mimeType || 'text/plain; charset=utf-8',
+        });
+        const href = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = href;
+        a.download = selectedFile.name;
+        a.click();
+        URL.revokeObjectURL(href);
+      } else {
+        setFileError('Binary file download is unavailable in the static browser demo.');
+      }
+      return;
+    }
     setDownloading(true);
     try {
       const params = new URLSearchParams({ serverId: activeServerId, path: selectedFile.path });
@@ -571,42 +599,158 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
     onSelectServer(serverId);
   };
 
+  const clearPreviewSheetAnim = () => {
+    previewAnimCleanupRef.current?.();
+    previewAnimCleanupRef.current = null;
+  };
+
+  const resetPreviewSheetStyles = () => {
+    const sheet = previewSheetRef.current;
+    if (sheet) {
+      sheet.style.transition = '';
+      sheet.style.transform = '';
+    }
+  };
+
   const closePreview = () => {
-    setPreviewDragY(0);
-    setPreviewDragging(false);
+    clearPreviewSheetAnim();
+    previewDragRef.current = null;
+    previewDismissingRef.current = false;
+    resetPreviewSheetStyles();
     setSelectedFile(null);
     setFileError(null);
   };
 
+  const prefersReducedMotion = () =>
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const snapPreviewBack = () => {
+    clearPreviewSheetAnim();
+    const sheet = previewSheetRef.current;
+    if (!sheet) return;
+    if (prefersReducedMotion()) {
+      resetPreviewSheetStyles();
+      return;
+    }
+    sheet.style.transition = 'transform 260ms var(--ease-drawer)';
+    sheet.style.transform = 'translate3d(0, 0, 0)';
+    let done = false;
+    const cleanup = () => {
+      done = true;
+      sheet.removeEventListener('transitionend', onEnd);
+      window.clearTimeout(fallbackTimer);
+    };
+    const finish = () => {
+      if (done) return;
+      cleanup();
+      if (previewAnimCleanupRef.current === cleanup) {
+        previewAnimCleanupRef.current = null;
+      }
+      if (!previewDragRef.current && !previewDismissingRef.current) {
+        resetPreviewSheetStyles();
+      }
+    };
+    const onEnd = (ev: TransitionEvent) => {
+      if (ev.target === sheet && ev.propertyName === 'transform') finish();
+    };
+    sheet.addEventListener('transitionend', onEnd);
+    const fallbackTimer = window.setTimeout(finish, 300);
+    previewAnimCleanupRef.current = cleanup;
+  };
+
+  const dismissPreviewWithSlide = () => {
+    clearPreviewSheetAnim();
+    const sheet = previewSheetRef.current;
+    if (!sheet || prefersReducedMotion()) {
+      closePreview();
+      return;
+    }
+    previewDismissingRef.current = true;
+    sheet.style.transition = 'transform 220ms var(--ease-drawer)';
+    sheet.style.transform = 'translate3d(0, 100%, 0)';
+    let done = false;
+    const cleanup = () => {
+      done = true;
+      sheet.removeEventListener('transitionend', onEnd);
+      window.clearTimeout(fallbackTimer);
+    };
+    const finish = () => {
+      if (done) return;
+      cleanup();
+      if (previewAnimCleanupRef.current === cleanup) {
+        previewAnimCleanupRef.current = null;
+      }
+      closePreview();
+    };
+    const onEnd = (ev: TransitionEvent) => {
+      if (ev.target === sheet && ev.propertyName === 'transform') finish();
+    };
+    sheet.addEventListener('transitionend', onEnd);
+    const fallbackTimer = window.setTimeout(finish, 260);
+    previewAnimCleanupRef.current = cleanup;
+  };
+
   const handlePreviewDragStart = (e: React.PointerEvent<HTMLDivElement>) => {
     if (typeof window !== 'undefined' && window.innerWidth >= 1024) return;
+    if (previewDismissingRef.current) return;
     if ((e.target as HTMLElement).closest('button, a, input, select')) return;
+    clearPreviewSheetAnim();
     e.currentTarget.setPointerCapture(e.pointerId);
-    previewDragRef.current = { y: e.clientY, time: performance.now(), pointerId: e.pointerId };
-    setPreviewDragging(true);
+    const now = performance.now();
+    previewDragRef.current = {
+      startY: e.clientY,
+      pointerId: e.pointerId,
+      samples: [{ y: e.clientY, t: now }],
+    };
+    if (previewSheetRef.current) {
+      previewSheetRef.current.style.transition = 'none';
+    }
   };
 
   const handlePreviewDragMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!previewDragRef.current || previewDragRef.current.pointerId !== e.pointerId) return;
-    const dy = e.clientY - previewDragRef.current.y;
-    if (dy < 0) {
-      setPreviewDragY(((dy * 120) / (120 + Math.abs(dy) * 0.55)) * 0.35);
-    } else {
-      setPreviewDragY(dy);
+    const drag = previewDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    const now = performance.now();
+    drag.samples.push({ y: e.clientY, t: now });
+    if (drag.samples.length > 3) drag.samples.shift();
+    const dy = e.clientY - drag.startY;
+    const offset = dy < 0 ? ((dy * 120) / (120 + Math.abs(dy) * 0.55)) * 0.35 : dy;
+    const sheet = previewSheetRef.current;
+    if (sheet) {
+      sheet.style.transition = 'none';
+      sheet.style.transform = `translate3d(0, ${offset}px, 0)`;
     }
   };
 
   const handlePreviewDragEnd = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!previewDragRef.current || previewDragRef.current.pointerId !== e.pointerId) return;
-    const dy = e.clientY - previewDragRef.current.y;
-    const elapsed = Math.max(1, performance.now() - previewDragRef.current.time);
-    const velocity = dy / elapsed;
+    const drag = previewDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
     previewDragRef.current = null;
-    setPreviewDragging(false);
+    if (e.type === 'pointercancel') {
+      snapPreviewBack();
+      return;
+    }
+    const now = performance.now();
+    const dy = e.clientY - drag.startY;
+    const lastSample = drag.samples[drag.samples.length - 1];
+    let velocity = 0;
+    if (!lastSample || now - lastSample.t <= 120) {
+      if (!lastSample || lastSample.y !== e.clientY) {
+        drag.samples.push({ y: e.clientY, t: now });
+        if (drag.samples.length > 3) drag.samples.shift();
+      }
+      const first = drag.samples[0];
+      const latest = drag.samples[drag.samples.length - 1];
+      if (first && latest && latest.t > first.t) {
+        velocity = (latest.y - first.y) / (latest.t - first.t);
+      }
+    }
     if (dy > 110 || velocity > 0.45) {
-      closePreview();
+      dismissPreviewWithSlide();
     } else {
-      setPreviewDragY(0);
+      snapPreviewBack();
     }
   };
 
@@ -1096,7 +1240,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                       >
                         <div className="flex items-center gap-2.5 min-w-0">
                           <span
-                            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl transition-transform duration-200 group-hover:scale-105 ${badgeTone}`}
+                            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl motion-safe:transition-transform motion-safe:duration-200 [@media(hover:hover)_and_(pointer:fine)]:motion-safe:group-hover:scale-105 ${badgeTone}`}
                           >
                             {isDir ? (
                               <Folder className="w-4 h-4" />
@@ -1162,23 +1306,25 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                   }
                 >
                   <div
+                    ref={previewSheetRef}
                     onClick={(e) => e.stopPropagation()}
-                    style={
-                      previewDragY !== 0 && hasActivePreview
-                        ? {
-                            transform: `translate3d(0, ${previewDragY}px, 0)`,
-                            transition: previewDragging ? 'none' : 'transform 260ms var(--ease-drawer)',
-                          }
-                        : undefined
-                    }
                     className={
                       !hasActivePreview
-                        ? 'flex flex-1 flex-col overflow-hidden'
+                        ? 'flex flex-1 min-h-0 flex-col overflow-hidden'
                         : isCompactViewer
-                          ? 'liquid-glass animate-sheet-in flex w-full max-w-2xl flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl h-[86dvh] sm:h-[78dvh] pb-[env(safe-area-inset-bottom,0px)] shadow-2xl border-t sm:border border-[var(--surface-border-strong)]'
-                          : 'flex flex-1 flex-col overflow-hidden'
+                          ? 'flex w-full max-w-2xl flex-col h-[86dvh] sm:h-[78dvh]'
+                          : 'flex flex-1 min-h-0 flex-col overflow-hidden'
                     }
                   >
+                    <div
+                      className={
+                        !hasActivePreview
+                          ? 'flex flex-1 min-h-0 flex-col overflow-hidden'
+                          : isCompactViewer
+                            ? 'liquid-glass animate-sheet-in flex w-full flex-1 min-h-0 flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl pb-[env(safe-area-inset-bottom,0px)] shadow-2xl border-t sm:border border-[var(--surface-border-strong)]'
+                            : 'flex flex-1 min-h-0 flex-col overflow-hidden'
+                      }
+                    >
                 {/* Mobile swipe-down grab handle when sheet open */}
                 {(selectedFile || fileLoading || fileError) && (
                   <div
@@ -1186,6 +1332,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                     onPointerMove={handlePreviewDragMove}
                     onPointerUp={handlePreviewDragEnd}
                     onPointerCancel={handlePreviewDragEnd}
+                    style={{ touchAction: 'none' }}
                     className="lg:hidden touch-none flex justify-center pt-2.5 pb-1 shrink-0 bg-[var(--surface-terminal-chrome)]"
                   >
                     <div className="h-1 w-9 rounded-full bg-[var(--surface-border-strong)]" />
@@ -1243,7 +1390,8 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                       onPointerMove={handlePreviewDragMove}
                       onPointerUp={handlePreviewDragEnd}
                       onPointerCancel={handlePreviewDragEnd}
-                      className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--surface-border)] px-3.5 py-2.5 bg-[var(--surface-terminal-chrome)] shrink-0"
+                      style={isCompactViewer ? { touchAction: 'none' } : undefined}
+                      className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--surface-border)] px-3.5 py-2.5 bg-[var(--surface-terminal-chrome)] shrink-0 touch-none lg:touch-auto"
                     >
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2 flex-wrap">
@@ -1431,6 +1579,7 @@ export const FileExplorer: React.FC<FileExplorerProps> = ({
                     </div>
                   </>
                 ) : null}
+                    </div>
                   </div>
                 </div>
               );

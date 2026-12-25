@@ -397,7 +397,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       aria-label="Command palette"
     >
       <div
-        className="liquid-glass animate-modal-in w-full max-w-xl overflow-hidden rounded-3xl shadow-2xl"
+        className="liquid-glass w-full max-w-xl overflow-hidden rounded-3xl shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center gap-2.5 border-b border-white/10 px-4 py-3">

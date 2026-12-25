@@ -674,11 +674,13 @@ export const JobsView: React.FC<JobsViewProps> = ({
                   className="flex flex-col items-center justify-end h-full gap-1 cursor-pointer group"
                 >
                   <span
-                    className={`w-full rounded-sm transition-all duration-200 ${
-                      active ? 'ring-1 ring-white/80 brightness-125' : 'group-hover:brightness-125'
+                    className={`h-full w-full origin-bottom rounded-sm motion-safe:transition-transform motion-safe:duration-200 motion-safe:ease-[var(--ease-out)] ${
+                      active
+                        ? 'ring-1 ring-white/80 brightness-125'
+                        : '[@media(hover:hover)_and_(pointer:fine)]:group-hover:brightness-125'
                     }`}
                     style={{
-                      height: `${pct}%`,
+                      transform: `scaleY(${Math.max(0, Math.min(1, pct / 100))})`,
                       backgroundColor: bucket.length > 0 ? color : 'var(--ring-track, rgba(255,255,255,0.08))',
                       opacity: bucket.length > 0 ? (active ? 1 : 0.85) : 0.45,
                     }}

@@ -14,6 +14,8 @@ export type ServerLike = Pick<
 export interface BuildAutoAppsOptions {
   selfPort?: number | string;
   includeInfraSidecars?: boolean;
+  /** Previously discovered auto-apps to retain while their container still exists in a non-running state. */
+  previousApps?: ReadonlyArray<AppConfig>;
 }
 
 const KNOWN_TITLES: Record<string, string> = {
@@ -206,11 +208,15 @@ export function buildAutoDiscoveredApps(
   options: BuildAutoAppsOptions = {},
 ): AppConfig[] {
   const serverById = new Map(servers.map((s) => [s.id, s]));
+  const previousByKey = new Map<string, AppConfig>();
+  for (const prev of options.previousApps ?? []) {
+    if (!prev.containerName) continue;
+    previousByKey.set(`${prev.serverId}:${prev.containerName.trim().toLowerCase()}`, prev);
+  }
   const discovered: AppConfig[] = [];
   const seenIds = new Set(configuredApps.map((a) => a.id));
 
   for (const c of containers) {
-    if (c.state !== 'running') continue;
     if (isContainerMappedToApp(c, configuredApps)) continue;
     if (!options.includeInfraSidecars && isInfraSidecarContainer(c.name, c.image)) continue;
 
@@ -234,12 +240,41 @@ export function buildAutoDiscoveredApps(
       candidateSelfPort && !publishedElsewhere.has(candidateSelfPort)
         ? candidateSelfPort
         : undefined;
-    const isHostNet = c.restartPolicy === 'host' || c.networks.includes('host');
     const webPort = inferWebPort(c.ports, selfPort);
+    const previousApp = previousByKey.get(`${c.serverId}:${c.name.trim().toLowerCase()}`);
 
-    // Avoid generating broken HTTP cards for host-networked headless services (unless HTTP port is known)
-    if (!webPort && !isSelf && isHostNet) continue;
-    if (!webPort && c.ports.length === 0 && !isSelf) continue;
+    // Avoid generating broken HTTP cards for headless or non-web-port containers unless previously discovered.
+    if (!webPort && !isSelf) {
+      if (previousApp) {
+        let prevId = previousApp.id;
+        if (seenIds.has(prevId)) {
+          prevId = `${prevId}-${c.id.slice(-4)}`;
+        }
+        seenIds.add(prevId);
+        discovered.push({
+          ...previousApp,
+          id: prevId,
+          containerName: c.name,
+          autoDiscovered: true,
+        });
+      }
+      continue;
+    }
+
+    if (!webPort && previousApp) {
+      let prevId = previousApp.id;
+      if (seenIds.has(prevId)) {
+        prevId = `${prevId}-${c.id.slice(-4)}`;
+      }
+      seenIds.add(prevId);
+      discovered.push({
+        ...previousApp,
+        id: prevId,
+        containerName: c.name,
+        autoDiscovered: true,
+      });
+      continue;
+    }
 
     const inferred = inferContainerCategoryAndIcon(c.name, c.image);
     const port = webPort || selfPort;

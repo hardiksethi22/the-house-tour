@@ -81,6 +81,116 @@ function useMountOnFirstOpen(open: boolean): boolean {
 
 const APPEARANCE_STORAGE_KEY = 'homelab_appearance_v1';
 const LEFT_COLLAPSED_KEY = 'homelab_left_collapsed';
+const DEMO_CONTAINER_STATES_KEY = 'homelab_demo_container_states_v1';
+
+interface DemoContainerOverride {
+  state: 'running' | 'exited';
+  status: string;
+}
+
+type DemoContainerOverrideMap = Record<string, DemoContainerOverride>;
+
+function demoContainerKey(serverId: string, containerName: string): string {
+  return `${serverId}:${containerName.toLowerCase()}`;
+}
+
+function loadDemoContainerOverrides(): DemoContainerOverrideMap {
+  try {
+    const raw = sessionStorage.getItem(DEMO_CONTAINER_STATES_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const out: DemoContainerOverrideMap = {};
+    for (const [key, val] of Object.entries(parsed as Record<string, unknown>)) {
+      if (
+        val &&
+        typeof val === 'object' &&
+        ((val as DemoContainerOverride).state === 'running' ||
+          (val as DemoContainerOverride).state === 'exited') &&
+        typeof (val as DemoContainerOverride).status === 'string'
+      ) {
+        out[key] = {
+          state: (val as DemoContainerOverride).state,
+          status: (val as DemoContainerOverride).status,
+        };
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function saveDemoContainerOverrides(overrides: DemoContainerOverrideMap): void {
+  try {
+    sessionStorage.setItem(DEMO_CONTAINER_STATES_KEY, JSON.stringify(overrides));
+  } catch {
+    // ignore
+  }
+}
+
+function applyDemoContainerOverrides(
+  base: OverviewPayload,
+  cfg: SanitizedHomelabConfig,
+  overrides: DemoContainerOverrideMap,
+): OverviewPayload {
+  if (Object.keys(overrides).length === 0) return base;
+
+  const containers = base.containers.map((c) => {
+    const override = overrides[demoContainerKey(c.serverId, c.name)];
+    if (!override) return c;
+    const nextHealth: OverviewPayload['containers'][number]['health'] =
+      override.state === 'exited' ? 'none' : c.health === 'none' ? 'healthy' : c.health;
+    return {
+      ...c,
+      state: override.state,
+      status: override.status,
+      health: nextHealth,
+      cpuPercent: override.state === 'exited' ? 0 : c.cpuPercent,
+    };
+  });
+
+  const hosts = { ...base.hosts };
+  for (const srv of cfg.servers) {
+    const host = hosts[srv.id];
+    if (!host) continue;
+    const srvContainers = containers.filter((c) => c.serverId === srv.id);
+    hosts[srv.id] = {
+      ...host,
+      containersRunning: srvContainers.filter((c) => c.state === 'running').length,
+      containersTotal: srvContainers.length,
+    };
+  }
+
+  const appHealth = { ...base.appHealth };
+  const appInsights = { ...base.appInsights };
+  const allApps = [...cfg.apps, ...(base.discoveredApps || [])];
+  for (const app of allApps) {
+    if (!app.containerName) continue;
+    const override = overrides[demoContainerKey(app.serverId, app.containerName)];
+    if (!override || override.state !== 'exited') continue;
+    appHealth[app.id] = {
+      ...(appHealth[app.id] || { appId: app.id, checkedAt: base.timestamp }),
+      state: 'offline',
+      reachable: false,
+      statusCode: undefined,
+      latencyMs: undefined,
+      reason: 'Container stopped (demo)',
+      checkedAt: base.timestamp,
+    };
+    if (appInsights[app.id]) {
+      appInsights[app.id] = {
+        ...appInsights[app.id],
+        status: 'offline',
+        summary: 'Container stopped (simulated)',
+        metrics: [],
+        updatedAt: base.timestamp,
+      };
+    }
+  }
+
+  return { ...base, containers, hosts, appHealth, appInsights };
+}
 
 const DEFAULT_APPEARANCE: AppearanceSettings = {
   theme: 'graphite',
@@ -278,14 +388,17 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   });
   const [tourStep, setTourStep] = useState(0);
 
+  const configRef = useRef(config);
+  configRef.current = config;
+  const demoModeFlag = config.demoMode;
   useEffect(() => {
     if (staticDemo) {
-      const counts = buildStaticDemoAuditLatest(config).counts;
+      const counts = buildStaticDemoAuditLatest(configRef.current).counts;
       setAuditCriticalCount(counts.crit);
       setAuditWarningCount(counts.warn);
       return;
     }
-    const qs = config.demoMode ? '?demo=1' : '';
+    const qs = demoModeFlag ? '?demo=1' : '';
     void fetch(`/api/audit${qs}`)
       .then((r) => (r.ok ? (r.json() as Promise<AuditRunResult | null>) : null))
       .then((data) => {
@@ -295,7 +408,12 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         }
       })
       .catch(() => {});
-  }, [config, staticDemo]);
+  }, [demoModeFlag, staticDemo]);
+
+  const handleAuditUpdated = useCallback((res: AuditRunResult | null) => {
+    setAuditCriticalCount(res?.counts.crit ?? 0);
+    setAuditWarningCount(res?.counts.warn ?? 0);
+  }, []);
 
   useEffect(() => {
     if (page === 'audit' && pendingAuditRun && auditRunRef.current) {
@@ -308,7 +426,6 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     setPage(nextPage);
     setMoreSheetOpen(false);
     setMobileNavOpen(false);
-    mainRef.current?.scrollTo({ top: 0, behavior: 'auto' });
     const targetHash = `#${nextPage}`;
     if (window.location.hash !== targetHash) {
       window.history.pushState(null, '', targetHash);
@@ -610,6 +727,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       <LeftNavRail
         brand={config.brand}
         demoMode={config.demoMode}
+        staticDemo={staticDemo}
         readOnly={config.readOnly}
         upgradesCount={upgradesCount}
         tabsCount={tabs.length}
@@ -669,7 +787,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
           <ErrorBoundary key={page} scope={WORKSPACE_NAV_ITEMS.find((item) => item.id === page)?.label ?? 'This view'}>
             <React.Suspense fallback={<PageLoading />}>
-              <div className="animate-panel-in space-y-6">
+              <div key={page} className="animate-panel-in space-y-6">
                 {/* PAGE: OVERVIEW */}
                 {page === 'overview' && (
                   <>
@@ -843,10 +961,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                     demoMode={config.demoMode}
                     staticMode={staticDemo}
                     initialNodeFilter={auditNodeFilter}
-                    onAuditUpdated={(res) => {
-                      setAuditCriticalCount(res?.counts.crit ?? 0);
-                      setAuditWarningCount(res?.counts.warn ?? 0);
-                    }}
+                    onAuditUpdated={handleAuditUpdated}
                     runTriggerRef={auditRunRef}
                   />
                 )}
@@ -861,6 +976,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                     selectedHostFilter={serversHostFilter}
                     activeTab={serversSectionTab}
                     readOnly={config.readOnly}
+                    staticMode={staticDemo}
                     hostFsPrefix={config.hostFsPrefix}
                     onChangeTab={setServersSectionTab}
                     dozzleUrl={config.integrations.dozzleUrl}
@@ -1097,11 +1213,30 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 };
 
 export const App: React.FC = () => {
+  const demoContainerStatesRef = useRef<DemoContainerOverrideMap | null>(null);
+  if (demoContainerStatesRef.current === null) {
+    demoContainerStatesRef.current = loadDemoContainerOverrides();
+  }
+  const buildDemoOverviewWithOverrides = useCallback(
+    () =>
+      applyDemoContainerOverrides(
+        buildStaticDemoOverview(STATIC_DEMO_CONFIG),
+        STATIC_DEMO_CONFIG,
+        demoContainerStatesRef.current || {},
+      ),
+    [],
+  );
   const [config, setConfig] = useState<SanitizedHomelabConfig | null>(() =>
     IS_BUILD_STATIC_DEMO ? STATIC_DEMO_CONFIG : null,
   );
   const [overview, setOverview] = useState<OverviewPayload | null>(() =>
-    IS_BUILD_STATIC_DEMO ? buildStaticDemoOverview(STATIC_DEMO_CONFIG) : null,
+    IS_BUILD_STATIC_DEMO
+      ? applyDemoContainerOverrides(
+          buildStaticDemoOverview(STATIC_DEMO_CONFIG),
+          STATIC_DEMO_CONFIG,
+          demoContainerStatesRef.current || {},
+        )
+      : null,
   );
   const [cpuHistory, setCpuHistory] = useState<Record<string, number[]>>({});
   const [latencyHistory, setLatencyHistory] = useState<Record<string, number[]>>({});
@@ -1137,11 +1272,18 @@ export const App: React.FC = () => {
     root.setAttribute('data-theme', normalized);
     root.style.setProperty('--bg-dim', String(appearance.backdropDim));
     root.style.setProperty('--flow-speed', `${appearance.flowSpeedSec}s`);
-    localStorage.setItem(APPEARANCE_STORAGE_KEY, JSON.stringify(appearance));
     const color = THEME_META_COLORS[normalized];
     document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => {
       meta.setAttribute('content', color);
     });
+    const timer = window.setTimeout(() => {
+      try {
+        localStorage.setItem(APPEARANCE_STORAGE_KEY, JSON.stringify(appearance));
+      } catch {
+        // ignore
+      }
+    }, 150);
+    return () => window.clearTimeout(timer);
   }, [appearance]);
 
   const applyOverviewSnapshot = useCallback((data: OverviewPayload) => {
@@ -1175,7 +1317,7 @@ export const App: React.FC = () => {
     if (IS_BUILD_STATIC_DEMO) {
       setStaticDemo(true);
       setConfig(STATIC_DEMO_CONFIG);
-      applyOverviewSnapshot(buildStaticDemoOverview(STATIC_DEMO_CONFIG));
+      applyOverviewSnapshot(buildDemoOverviewWithOverrides());
       return true;
     }
     try {
@@ -1197,7 +1339,7 @@ export const App: React.FC = () => {
         if (urlDemo) {
           setStaticDemo(true);
           setConfig(STATIC_DEMO_CONFIG);
-          applyOverviewSnapshot(buildStaticDemoOverview(STATIC_DEMO_CONFIG));
+          applyOverviewSnapshot(buildDemoOverviewWithOverrides());
           return true;
         }
         throw new Error(`Failed to load config (${res.status})`);
@@ -1221,18 +1363,18 @@ export const App: React.FC = () => {
       if (urlDemo) {
         setStaticDemo(true);
         setConfig(STATIC_DEMO_CONFIG);
-        applyOverviewSnapshot(buildStaticDemoOverview(STATIC_DEMO_CONFIG));
+        applyOverviewSnapshot(buildDemoOverviewWithOverrides());
         return true;
       }
       setLoadError(err instanceof Error ? err.message : String(err));
       return false;
     }
-  }, [demoSuffix, urlDemo, applyOverviewSnapshot]);
+  }, [demoSuffix, urlDemo, applyOverviewSnapshot, buildDemoOverviewWithOverrides]);
 
   const fetchOverview = useCallback(
     async (force = false) => {
       if (staticDemo) {
-        applyOverviewSnapshot(buildStaticDemoOverview(STATIC_DEMO_CONFIG));
+        applyOverviewSnapshot(buildDemoOverviewWithOverrides());
         return;
       }
       if (force) setRefreshing(true);
@@ -1262,7 +1404,7 @@ export const App: React.FC = () => {
         if (force) setRefreshing(false);
       }
     },
-    [staticDemo, urlDemo, applyOverviewSnapshot],
+    [staticDemo, urlDemo, applyOverviewSnapshot, buildDemoOverviewWithOverrides],
   );
 
   useEffect(() => {
@@ -1371,10 +1513,10 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!staticDemo) return;
     const t = setInterval(() => {
-      applyOverviewSnapshot(buildStaticDemoOverview(STATIC_DEMO_CONFIG));
+      applyOverviewSnapshot(buildDemoOverviewWithOverrides());
     }, appearance.refreshIntervalSec * 1000);
     return () => clearInterval(t);
-  }, [staticDemo, appearance.refreshIntervalSec, applyOverviewSnapshot]);
+  }, [staticDemo, appearance.refreshIntervalSec, applyOverviewSnapshot, buildDemoOverviewWithOverrides]);
 
   useEffect(() => {
     if (staticDemo || authRequired) return;
@@ -1433,7 +1575,11 @@ export const App: React.FC = () => {
   };
 
   const checkUpdatesNow = async () => {
-    if (staticDemo) return;
+    if (staticDemo) {
+      await new Promise((resolve) => window.setTimeout(resolve, 350));
+      applyOverviewSnapshot(buildDemoOverviewWithOverrides());
+      return;
+    }
     const res = await fetch('/api/updates/check', { method: 'POST' });
     if (res.ok) {
       const data = (await res.json()) as OverviewPayload;
@@ -1444,23 +1590,20 @@ export const App: React.FC = () => {
   const controlStack = async (serverId: string, stack: string, action: 'stop' | 'start') => {
     if (staticDemo) {
       const nextState = action === 'stop' ? 'exited' : 'running';
-      setOverview((prev) =>
-        prev
-          ? {
-              ...prev,
-              containers: prev.containers.map((c) =>
-                c.serverId === serverId && c.project === stack
-                  ? {
-                      ...c,
-                      state: nextState,
-                      status: action === 'stop' ? 'Exited (0) just now' : 'Up just now',
-                      cpuPercent: action === 'stop' ? 0 : c.cpuPercent,
-                    }
-                  : c,
-              ),
-            }
-          : prev,
-      );
+      const nextStatus = action === 'stop' ? 'Exited (0) just now' : 'Up just now';
+      const baseContainers = overview?.containers ?? buildStaticDemoOverview(STATIC_DEMO_CONFIG).containers;
+      const nextOverrides: DemoContainerOverrideMap = { ...demoContainerStatesRef.current };
+      for (const c of baseContainers) {
+        if (c.serverId === serverId && c.project === stack) {
+          nextOverrides[demoContainerKey(c.serverId, c.name)] = {
+            state: nextState,
+            status: nextStatus,
+          };
+        }
+      }
+      demoContainerStatesRef.current = nextOverrides;
+      saveDemoContainerOverrides(nextOverrides);
+      applyOverviewSnapshot(buildDemoOverviewWithOverrides());
       return;
     }
 
@@ -1489,30 +1632,23 @@ export const App: React.FC = () => {
   ) => {
     if (targets.length === 0) return;
     if (staticDemo) {
-      const keySet = new Set(targets.map((t) => `${t.serverId}:${t.containerName}`));
       const nextState = action === 'stop' ? 'exited' : 'running';
-      setOverview((prev) =>
-        prev
-          ? {
-              ...prev,
-              containers: prev.containers.map((c) =>
-                keySet.has(`${c.serverId}:${c.name}`)
-                  ? {
-                      ...c,
-                      state: nextState,
-                      status:
-                        action === 'stop'
-                          ? 'Exited (0) just now'
-                          : action === 'restart'
-                            ? 'Up 1 second'
-                            : 'Up just now',
-                      cpuPercent: action === 'stop' ? 0 : c.cpuPercent,
-                    }
-                  : c,
-              ),
-            }
-          : prev,
-      );
+      const nextStatus =
+        action === 'stop'
+          ? 'Exited (0) just now'
+          : action === 'restart'
+            ? 'Up 1 second'
+            : 'Up just now';
+      const nextOverrides: DemoContainerOverrideMap = { ...demoContainerStatesRef.current };
+      for (const t of targets) {
+        nextOverrides[demoContainerKey(t.serverId, t.containerName)] = {
+          state: nextState,
+          status: nextStatus,
+        };
+      }
+      demoContainerStatesRef.current = nextOverrides;
+      saveDemoContainerOverrides(nextOverrides);
+      applyOverviewSnapshot(buildDemoOverviewWithOverrides());
       return;
     }
 

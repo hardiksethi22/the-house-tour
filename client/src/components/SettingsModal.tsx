@@ -133,12 +133,12 @@ function DarkSwitch({
       </span>
       <span
         aria-hidden="true"
-        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors duration-200 ${
+        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border motion-safe:transition-colors duration-200 ease-[var(--ease-out)] ${
           checked ? 'bg-emerald-500/25 border-emerald-500/45' : 'surface-chip'
         }`}
       >
         <span
-          className={`inline-block h-3.5 w-3.5 rounded-full shadow-sm transition-transform duration-200 ${
+          className={`inline-block h-3.5 w-3.5 rounded-full shadow-sm motion-safe:transition-transform duration-200 ease-[var(--ease-out)] ${
             checked ? 'translate-x-4 bg-emerald-400' : 'translate-x-0.5 bg-zinc-400'
           }`}
         />
@@ -379,7 +379,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             scroller.scrollTop +
             (cardRect.top - scrollerRect.top) -
             (scrollerRect.height - cardRect.height) / 2;
-          scroller.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' });
+          const reduceMotion =
+            typeof window !== 'undefined' &&
+            typeof window.matchMedia === 'function' &&
+            window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+          scroller.scrollTo({ top: Math.max(0, targetTop), behavior: reduceMotion ? 'auto' : 'smooth' });
         }
         const input = inputRefs.current[highlightedMeta.field.key];
         if (

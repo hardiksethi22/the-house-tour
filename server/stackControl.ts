@@ -8,6 +8,7 @@ import { execSshCommand } from './sshClient.js';
 const execFileAsync = promisify(execFile);
 
 const SAFE_POSIX_PATH_RE = /^[/A-Za-z0-9._-]+$/;
+const SAFE_STACK_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 export const SAFE_CONTAINER_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 
 export type StackControlAction = 'stop' | 'start';
@@ -103,6 +104,9 @@ export async function controlDockerStack(
   action: StackControlAction,
   transport: StackCommandTransport = defaultTransport,
 ): Promise<StackControlResult> {
+  if (!SAFE_STACK_NAME_RE.test(stack)) {
+    throw new Error(`Unsafe stack name rejected: ${stack}`);
+  }
   const execArgs = transport.runArgs;
   const lsOut = execArgs
     ? await execArgs(server, 'docker', ['compose', 'ls', '-a', '--format', 'json'], 10000)

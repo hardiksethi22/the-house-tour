@@ -99,7 +99,14 @@ function resolveBeszelEndpointAndCreds(config: HomelabConfig): {
 }
 
 async function authenticateBeszel(baseUrl: string, email: string, password: string): Promise<string | null> {
-  const res = await fetch(`${baseUrl}/api/collections/users/auth-with-password`, {
+  let authUrl: URL;
+  try {
+    authUrl = new URL(`${baseUrl}/api/collections/users/auth-with-password`);
+  } catch {
+    return null;
+  }
+  if (authUrl.protocol !== 'http:' && authUrl.protocol !== 'https:') return null;
+  const res = await fetch(authUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ identity: email, password }),

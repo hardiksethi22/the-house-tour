@@ -28,9 +28,9 @@ const BACKDROP_STYLES: Record<
     secondaryMist:
       'radial-gradient(55% 45% at 88% 100%, rgba(122, 168, 152, 0.055) 0%, transparent 74%)',
     aurora: [
-      'radial-gradient(circle at 30% 30%, rgba(92, 142, 232, 0.20), transparent 62%)',
-      'radial-gradient(circle at 70% 40%, rgba(130, 108, 220, 0.16), transparent 62%)',
-      'radial-gradient(circle at 50% 70%, rgba(72, 178, 156, 0.14), transparent 62%)',
+      'radial-gradient(closest-side at 50% 50%, rgba(92, 142, 232, 0.20) 0%, rgba(92, 142, 232, 0.13) 26%, rgba(92, 142, 232, 0.05) 54%, rgba(92, 142, 232, 0.012) 78%, transparent 100%)',
+      'radial-gradient(closest-side at 50% 50%, rgba(130, 108, 220, 0.16) 0%, rgba(130, 108, 220, 0.10) 26%, rgba(130, 108, 220, 0.04) 54%, rgba(130, 108, 220, 0.01) 78%, transparent 100%)',
+      'radial-gradient(closest-side at 50% 50%, rgba(72, 178, 156, 0.14) 0%, rgba(72, 178, 156, 0.09) 26%, rgba(72, 178, 156, 0.035) 54%, rgba(72, 178, 156, 0.008) 78%, transparent 100%)',
     ],
     grid: 'rgba(180, 200, 235, 0.05)',
   },
@@ -41,9 +41,9 @@ const BACKDROP_STYLES: Record<
     secondaryMist:
       'radial-gradient(50% 40% at 82% 95%, rgba(180, 192, 220, 0.035) 0%, transparent 74%)',
     aurora: [
-      'radial-gradient(circle at 30% 30%, rgba(160, 176, 255, 0.16), transparent 62%)',
-      'radial-gradient(circle at 72% 38%, rgba(230, 152, 200, 0.11), transparent 62%)',
-      'radial-gradient(circle at 50% 72%, rgba(120, 190, 235, 0.11), transparent 62%)',
+      'radial-gradient(closest-side at 50% 50%, rgba(160, 176, 255, 0.16) 0%, rgba(160, 176, 255, 0.10) 26%, rgba(160, 176, 255, 0.04) 54%, rgba(160, 176, 255, 0.01) 78%, transparent 100%)',
+      'radial-gradient(closest-side at 50% 50%, rgba(230, 152, 200, 0.11) 0%, rgba(230, 152, 200, 0.07) 26%, rgba(230, 152, 200, 0.028) 54%, rgba(230, 152, 200, 0.007) 78%, transparent 100%)',
+      'radial-gradient(closest-side at 50% 50%, rgba(120, 190, 235, 0.11) 0%, rgba(120, 190, 235, 0.07) 26%, rgba(120, 190, 235, 0.028) 54%, rgba(120, 190, 235, 0.007) 78%, transparent 100%)',
     ],
     grid: 'rgba(210, 220, 245, 0.045)',
   },
@@ -54,9 +54,9 @@ const BACKDROP_STYLES: Record<
     secondaryMist:
       'radial-gradient(55% 45% at 85% 98%, rgba(212, 164, 132, 0.05) 0%, transparent 74%)',
     aurora: [
-      'radial-gradient(circle at 30% 30%, rgba(238, 176, 118, 0.16), transparent 62%)',
-      'radial-gradient(circle at 70% 40%, rgba(222, 130, 150, 0.11), transparent 62%)',
-      'radial-gradient(circle at 50% 70%, rgba(196, 170, 104, 0.11), transparent 62%)',
+      'radial-gradient(closest-side at 50% 50%, rgba(238, 176, 118, 0.16) 0%, rgba(238, 176, 118, 0.10) 26%, rgba(238, 176, 118, 0.04) 54%, rgba(238, 176, 118, 0.01) 78%, transparent 100%)',
+      'radial-gradient(closest-side at 50% 50%, rgba(222, 130, 150, 0.11) 0%, rgba(222, 130, 150, 0.07) 26%, rgba(222, 130, 150, 0.028) 54%, rgba(222, 130, 150, 0.007) 78%, transparent 100%)',
+      'radial-gradient(closest-side at 50% 50%, rgba(196, 170, 104, 0.11) 0%, rgba(196, 170, 104, 0.07) 26%, rgba(196, 170, 104, 0.028) 54%, rgba(196, 170, 104, 0.007) 78%, transparent 100%)',
     ],
     grid: 'rgba(244, 220, 196, 0.05)',
   },
@@ -67,9 +67,9 @@ const BACKDROP_STYLES: Record<
     secondaryMist:
       'radial-gradient(58% 48% at 88% 100%, rgba(52, 211, 153, 0.12) 0%, transparent 74%)',
     aurora: [
-      'radial-gradient(circle at 30% 30%, rgba(96, 165, 250, 0.20), transparent 62%)',
-      'radial-gradient(circle at 70% 40%, rgba(168, 130, 250, 0.16), transparent 62%)',
-      'radial-gradient(circle at 50% 70%, rgba(52, 211, 153, 0.14), transparent 62%)',
+      'radial-gradient(closest-side at 50% 50%, rgba(96, 165, 250, 0.20) 0%, rgba(96, 165, 250, 0.13) 26%, rgba(96, 165, 250, 0.05) 54%, rgba(96, 165, 250, 0.012) 78%, transparent 100%)',
+      'radial-gradient(closest-side at 50% 50%, rgba(168, 130, 250, 0.16) 0%, rgba(168, 130, 250, 0.10) 26%, rgba(168, 130, 250, 0.04) 54%, rgba(168, 130, 250, 0.01) 78%, transparent 100%)',
+      'radial-gradient(closest-side at 50% 50%, rgba(52, 211, 153, 0.14) 0%, rgba(52, 211, 153, 0.09) 26%, rgba(52, 211, 153, 0.035) 54%, rgba(52, 211, 153, 0.008) 78%, transparent 100%)',
     ],
     grid: 'rgba(15, 23, 42, 0.045)',
   },
@@ -85,21 +85,21 @@ export const CozyBackdrop: React.FC<BackdropProps> = ({ theme }) => {
 
   return (
     <div className="pointer-events-none fixed inset-0 -z-10 select-none overflow-hidden" aria-hidden="true">
-      <div className="absolute inset-0 transition-all duration-300" style={{ background: palette.base }} />
+      <div className="absolute inset-0 transition-[background-color,opacity] duration-300" style={{ background: palette.base }} />
       <div className="absolute inset-0" style={{ background: palette.primaryMist }} />
       <div className="absolute inset-0" style={{ background: palette.secondaryMist }} />
-      {/* Slow-drifting ambient aurora: gives the dark glass something to refract. */}
-      <div className="absolute -inset-[22%] opacity-70 cozy-aurora">
+      {/* Slow-drifting ambient aurora rendered with multi-stop radial gradients (zero GPU blur passes). */}
+      <div className="absolute -inset-[22%] opacity-75 cozy-aurora">
         <div
-          className="absolute left-[4%] top-[2%] h-[58%] w-[52%] rounded-full blur-[90px] cozy-aurora-a"
+          className="absolute -left-[4%] -top-[6%] h-[76%] w-[68%] rounded-full cozy-aurora-a"
           style={{ background: palette.aurora[0] }}
         />
         <div
-          className="absolute right-[2%] top-[8%] h-[56%] w-[50%] rounded-full blur-[100px] cozy-aurora-b"
+          className="absolute -right-[6%] top-[0%] h-[74%] w-[66%] rounded-full cozy-aurora-b"
           style={{ background: palette.aurora[1] }}
         />
         <div
-          className="absolute left-[22%] bottom-[0%] h-[52%] w-[56%] rounded-full blur-[110px] cozy-aurora-c"
+          className="absolute left-[14%] -bottom-[8%] h-[72%] w-[72%] rounded-full cozy-aurora-c"
           style={{ background: palette.aurora[2] }}
         />
       </div>

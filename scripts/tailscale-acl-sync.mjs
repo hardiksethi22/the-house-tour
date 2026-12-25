@@ -435,11 +435,15 @@ async function main() {
   }
 
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const cwd = path.resolve(process.cwd());
   const backupFile = opts.backupPath
-    ? path.resolve(process.cwd(), opts.backupPath)
-    : path.resolve(process.cwd(), 'data', `tailscale-acl-backup-${stamp}.json`);
+    ? path.resolve(cwd, opts.backupPath)
+    : path.resolve(cwd, 'data', `tailscale-acl-backup-${stamp}.json`);
+  if (backupFile !== cwd && !backupFile.startsWith(`${cwd}${path.sep}`)) {
+    throw new Error(`Backup path must stay inside repository directory: ${backupFile}`);
+  }
   fs.mkdirSync(path.dirname(backupFile), { recursive: true });
-  fs.writeFileSync(backupFile, rawText, { mode: 0o600 });
+  fs.writeFileSync(backupFile, rawText, { mode: 0o600, flag: 'wx' });
   console.log(`Saved pre-update ACL backup to: ${backupFile}`);
 
   const applyRes = await tailscaleApiRequest(apiKey, `/tailnet/${tailnetEsc}/acl`, {

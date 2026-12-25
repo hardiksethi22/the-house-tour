@@ -142,8 +142,10 @@ const TailmeshPeerNode: React.FC<NodeProps<Node<PeerNodeData>>> = ({ data, dragg
         }
       }}
       style={{ width: CARD_W, height: CARD_H }}
-      className={`liquid-glass group relative flex select-none flex-col rounded-2xl p-3 transition-[opacity,border-color,box-shadow] duration-150 ${
-        dragging ? 'cursor-grabbing' : 'cursor-grab hover:border-[var(--surface-border-strong)]'
+      className={`liquid-glass group relative flex select-none flex-col rounded-2xl p-3 transition-[opacity,border-color] duration-150 ease-[var(--ease-out)] ${
+        dragging
+          ? 'cursor-grabbing'
+          : 'cursor-grab [@media(hover:hover)_and_(pointer:fine)]:hover:border-[var(--surface-border-strong)]'
       } ${
         dimmed ? 'opacity-35' : !peer.online ? 'opacity-70' : ''
       } ${isSelected ? 'ring-2 ring-[var(--focus-ring)] border-[var(--surface-border-strong)]' : ''}`}
@@ -228,7 +230,7 @@ const TailmeshSubnetNode: React.FC<NodeProps<Node<SubnetNodeData>>> = ({ data, d
   return (
     <div
       style={{ width: CARD_W, height: CARD_H }}
-      className={`liquid-glass-subtle flex select-none flex-col rounded-2xl border border-dashed border-amber-400/35 p-3 transition-opacity duration-150 ${
+      className={`liquid-glass-subtle flex select-none flex-col rounded-2xl border border-dashed border-amber-400/35 p-3 transition-opacity duration-150 ease-[var(--ease-out)] ${
         dragging ? 'cursor-grabbing' : 'cursor-grab'
       } ${
         dimmed ? 'opacity-35' : ''
@@ -323,7 +325,7 @@ const TailmeshEdgeRenderer: React.FC<EdgeProps<Edge<MeshEdgeData>>> = ({
           strokeWidth: data.isSelected || data.dragActive ? 3 : 2,
           strokeDasharray: dash,
           opacity: data.dimmed ? 0.14 : data.isSelected || data.dragActive ? 1 : 0.85,
-          transition: 'opacity 140ms ease, stroke-width 140ms ease',
+          transition: 'opacity 140ms var(--ease-out)',
         }}
       />
       {label && (
@@ -412,22 +414,26 @@ const FOCUS_PAD_X = 56;
 const FOCUS_PAD_Y = 40;
 
 const SpringPositionBridge: React.FC<{
-  register: (fn: (positions: Record<string, { x: number; y: number }>) => void) => void;
+  register: (fn: ((positions: Record<string, { x: number; y: number }>) => void) | null) => void;
 }> = ({ register }) => {
   const { setNodes } = useReactFlow();
   useEffect(() => {
     register((positions) => {
-      setNodes((cur) =>
-        cur.map((n) => {
+      setNodes((cur) => {
+        let changed = false;
+        const nextNodes = cur.map((n) => {
           const next = positions[n.id];
           if (!next) return n;
           if (Math.abs(n.position.x - next.x) < 0.05 && Math.abs(n.position.y - next.y) < 0.05) {
             return n;
           }
+          changed = true;
           return { ...n, position: next };
-        }),
-      );
+        });
+        return changed ? nextNodes : cur;
+      });
     });
+    return () => register(null);
   }, [register, setNodes]);
   return null;
 };
@@ -585,7 +591,7 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
     ((positions: Record<string, { x: number; y: number }>) => void) | null
   >(null);
   const registerSetter = useCallback(
-    (fn: (positions: Record<string, { x: number; y: number }>) => void) => {
+    (fn: ((positions: Record<string, { x: number; y: number }>) => void) | null) => {
       imperativeSetterRef.current = fn;
     },
     [],
@@ -729,7 +735,10 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
           meshEdge: e.edge,
           path: e.path,
           label: e.label,
-          moved: movedIds.has(e.edge.sourcePeerId) || movedIds.has(e.edge.targetPeerId),
+          moved:
+            isDragConnected ||
+            movedIds.has(e.edge.sourcePeerId) ||
+            movedIds.has(e.edge.targetPeerId),
           dimmed,
           dragActive: isDragConnected,
           isSelected: selectedEdgeId === e.id,

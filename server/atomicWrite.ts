@@ -12,9 +12,15 @@ export function writeFileAtomicSync(filePath: string, data: string, mode = 0o600
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
   // rename() would replace a file the operator deliberately made read-only (e.g. a SOPS
-  // export); honour its permissions the same way an in-place write would.
-  if (fs.existsSync(filePath)) {
-    fs.accessSync(filePath, fs.constants.W_OK);
+  // export); open for writing without creating/truncating to verify writability with no TOCTOU race.
+  try {
+    const checkFd = fs.openSync(filePath, fs.constants.O_WRONLY | (fs.constants.O_NOFOLLOW ?? 0));
+    fs.closeSync(checkFd);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    if (code !== 'ENOENT') {
+      throw err;
+    }
   }
   const tmpPath = path.join(dir, `.${path.basename(filePath)}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`);
   let fd: number | undefined;
@@ -40,7 +46,17 @@ export function writeFileAtomicSync(filePath: string, data: string, mode = 0o600
     }
     const code = (err as NodeJS.ErrnoException | undefined)?.code;
     if (code === 'EBUSY' || code === 'EXDEV') {
-      fs.writeFileSync(filePath, data, { mode });
+      const targetFd = fs.openSync(
+        filePath,
+        fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | (fs.constants.O_NOFOLLOW ?? 0),
+        mode,
+      );
+      try {
+        fs.writeFileSync(targetFd, data);
+        fs.fsyncSync(targetFd);
+      } finally {
+        fs.closeSync(targetFd);
+      }
       return;
     }
     throw err;

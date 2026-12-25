@@ -70,7 +70,7 @@ export const RadialGauge: React.FC<RadialGaugeProps> = ({
             strokeLinecap="round"
             strokeDasharray={circ}
             strokeDashoffset={dashOffset}
-            style={{ transition: 'stroke-dashoffset 600ms cubic-bezier(0.22, 1, 0.36, 1)' }}
+            className="motion-safe:[transition:stroke-dashoffset_260ms_var(--ease-out)]"
           />
         </svg>
         <span className="absolute font-mono text-[11px] font-semibold ink-1 tabular-nums">
@@ -400,7 +400,7 @@ export const DonutRing: React.FC<DonutRingProps> = ({ percent, stroke, size = 44
             strokeLinecap="round"
             strokeDasharray={circ}
             strokeDashoffset={dashOffset}
-            style={{ transition: 'stroke-dashoffset 600ms cubic-bezier(0.22, 1, 0.36, 1)' }}
+            className="motion-safe:[transition:stroke-dashoffset_260ms_var(--ease-out)]"
           />
         </svg>
         {value !== undefined ? (

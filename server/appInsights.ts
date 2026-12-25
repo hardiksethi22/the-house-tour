@@ -969,21 +969,26 @@ export async function collectSingleAppInsight(
       const { username: email, password } = resolveAppCredentials(app, 'BESZEL_EMAIL', 'BESZEL_PASSWORD');
       if (email && password) {
         try {
-          const authRes = await fetch(`${baseUrl}/api/collections/users/auth-with-password`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ identity: email, password }),
-            signal: AbortSignal.timeout(1800),
-          });
-          if (authRes.ok) {
-            const authData = (await authRes.json()) as { token?: string };
-            if (authData.token) {
-              tokenHeader = { Authorization: authData.token };
-            } else {
-              beszelAuthError = 'Beszel auth token missing';
-            }
+          const authUrl = new URL(`${baseUrl}/api/collections/users/auth-with-password`);
+          if (authUrl.protocol !== 'http:' && authUrl.protocol !== 'https:') {
+            beszelAuthError = 'Unsupported Beszel URL scheme';
           } else {
-            beszelAuthError = `HTTP ${authRes.status} on Beszel auth`;
+            const authRes = await fetch(authUrl, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ identity: email, password }),
+              signal: AbortSignal.timeout(1800),
+            });
+            if (authRes.ok) {
+              const authData = (await authRes.json()) as { token?: string };
+              if (authData.token) {
+                tokenHeader = { Authorization: authData.token };
+              } else {
+                beszelAuthError = 'Beszel auth token missing';
+              }
+            } else {
+              beszelAuthError = `HTTP ${authRes.status} on Beszel auth`;
+            }
           }
         } catch {
           beszelAuthError = 'Beszel auth request failed';

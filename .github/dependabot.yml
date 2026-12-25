@@ -22,6 +22,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # Stay on Node 22 LTS until an intentional runtime upgrade across CI and docs.
+      - dependency-name: node
+        update-types: [version-update:semver-major]
 
   # Keeps the pinned docker-socket-proxy tag in docker-compose.yml current.
   - package-ecosystem: docker-compose

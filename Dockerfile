@@ -25,7 +25,7 @@ ENV PORT=3000
 # iproute2 provides `ss` for live local listening socket security audits
 # tini runs as PID 1: forwards SIGTERM for graceful shutdown and reaps orphaned
 # children of the ss/df/ssh helper processes the collectors spawn.
-RUN apk add --no-cache coreutils iproute2 tini
+RUN apk upgrade --no-cache && apk add --no-cache coreutils iproute2 tini
 
 COPY package.json package-lock.json ./
 # The runtime only needs `node`. Removing the package managers removes their bundled

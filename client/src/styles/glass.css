@@ -7,8 +7,8 @@
   :root[data-theme="graphite"] {
     --bg-dim: 0;
     --flow-speed: 2.0s;
-    --ease-fluid: cubic-bezier(0.22, 1, 0.36, 1);
     --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+    --ease-fluid: var(--ease-out);
     --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
 
     --bg-canvas: #08090c;
@@ -226,7 +226,7 @@
   .surface-chip {
     background: var(--surface-chip);
     border: 1px solid var(--surface-border);
-    transition: background 160ms var(--ease-out), border-color 160ms var(--ease-out), transform 120ms var(--ease-out);
+    transition: background-color 160ms var(--ease-out), border-color 160ms var(--ease-out), transform 120ms var(--ease-out);
   }
 
   .surface-chip:active {
@@ -252,7 +252,7 @@
       0 1px 2px rgba(0, 0, 0, 0.36),
       0 18px 40px -20px rgba(0, 0, 0, 0.72),
       inset 0 1px 0 var(--surface-specular);
-    transition: border-color 220ms var(--ease-fluid), box-shadow 240ms var(--ease-fluid), transform 220ms var(--ease-fluid);
+    transition: border-color 200ms var(--ease-out), transform 200ms var(--ease-out);
   }
 
   /* Quiet nested hairline surface */
@@ -261,9 +261,9 @@
     border: 1px solid rgba(255, 255, 255, 0.068);
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
     transition:
-      border-color 200ms var(--ease-fluid),
-      background 200ms var(--ease-fluid),
-      transform 220ms var(--ease-fluid);
+      border-color 180ms var(--ease-out),
+      background-color 180ms var(--ease-out),
+      transform 180ms var(--ease-out);
   }
 
   /* Elevated tactile Apple glass pill */
@@ -277,7 +277,7 @@
       0 1px 2px rgba(0, 0, 0, 0.28),
       inset 0 1px 0 rgba(255, 255, 255, 0.16);
     transition:
-      background 160ms var(--ease-out),
+      background-color 160ms var(--ease-out),
       border-color 160ms var(--ease-out),
       transform 120ms var(--ease-out);
   }
@@ -293,25 +293,6 @@
 
   .liquid-pill:active {
     transform: scale(0.97);
-  }
-
-  /* Interactive card hover/press gated by pointer capability so touch devices never suffer sticky hover */
-  .card-interactive {
-    transition:
-      border-color 180ms var(--ease-out),
-      box-shadow 200ms var(--ease-out),
-      transform 140ms var(--ease-out);
-  }
-
-  @media (hover: hover) and (pointer: fine) {
-    .card-interactive:hover {
-      transform: translateY(-2px);
-      border-color: var(--surface-border-strong);
-    }
-  }
-
-  .card-interactive:active {
-    transform: scale(0.985);
   }
 
   .scroll-pane {
@@ -496,14 +477,30 @@
   to { stroke-dashoffset: -28; }
 }
 
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
 @keyframes panelEnter {
   from {
     opacity: 0;
-    transform: translateY(8px);
+    transform: translate3d(0, 6px, 0) scale(0.992);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes popoverEnter {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
   }
 }
 
@@ -542,7 +539,7 @@
 
 /* Subtle hover-only lift on mascots instead of continuous idle bobbing */
 .animate-float-slow {
-  transition: transform 220ms var(--ease-fluid);
+  transition: transform 200ms var(--ease-out);
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -561,6 +558,10 @@
   animation: panelEnter 200ms var(--ease-out) both;
 }
 
+.animate-popover-in {
+  animation: popoverEnter 160ms var(--ease-out) both;
+}
+
 .animate-modal-in {
   animation: modalEnter 200ms var(--ease-out) both;
 }
@@ -573,47 +574,11 @@
   animation: sheetEnter 260ms var(--ease-drawer) both;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .animate-panel-in,
-  .animate-modal-in,
-  .animate-drawer-in,
-  .animate-sheet-in {
-    animation: none !important;
-    transition: opacity 150ms ease !important;
-  }
-  .animate-float-slow {
-    transition: none !important;
-    transform: none !important;
-  }
-  /* Decorative infinite loops (flow dashes, status pulses, animated graph edges). Static
-     styling still conveys state; loading spinners (.animate-spin) are kept as activity cues. */
-  .animate-dash-flow,
-  .animate-pulse,
-  .animate-ping,
-  .animate-bounce,
-  .react-flow__edge.animated path {
-    animation: none !important;
-  }
-  .liquid-glass,
-  .liquid-pill,
-  .surface-chip,
-  .card-interactive,
-  .touch-target,
-  .touch-target-lg {
-    transition: none !important;
-    transform: none !important;
-  }
-  .liquid-pill:active,
-  .surface-chip:active,
-  .card-interactive:active {
-    transform: none !important;
-  }
-}
-
 @media (prefers-reduced-transparency: reduce) {
   .glass-rail,
   .glass-chrome,
-  .liquid-glass {
+  .liquid-glass,
+  .glass-tile {
     -webkit-backdrop-filter: none !important;
     backdrop-filter: none !important;
     background: var(--bg-canvas) !important;
@@ -639,8 +604,10 @@
   fill: var(--ink-1) !important;
 }
 
-.react-flow__controls-button:hover {
-  background: var(--surface-chip-hover) !important;
+@media (hover: hover) and (pointer: fine) {
+  .react-flow__controls-button:hover {
+    background: var(--surface-chip-hover) !important;
+  }
 }
 
 [data-theme="white"] .react-flow__controls {
@@ -667,11 +634,14 @@ input[type="range"].glass-slider {
   );
   outline: none;
   cursor: pointer;
-  transition: filter 160ms ease;
+  opacity: 0.92;
+  transition: opacity 150ms var(--ease-out);
 }
 
-input[type="range"].glass-slider:hover {
-  filter: brightness(1.08);
+@media (hover: hover) and (pointer: fine) {
+  input[type="range"].glass-slider:hover {
+    opacity: 1;
+  }
 }
 
 input[type="range"].glass-slider::-webkit-slider-thumb {
@@ -684,12 +654,14 @@ input[type="range"].glass-slider::-webkit-slider-thumb {
   border: 2px solid #18181b;
   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.25), 0 2px 6px rgba(0, 0, 0, 0.6);
   cursor: pointer;
-  transition: transform 160ms var(--ease-fluid), box-shadow 160ms ease;
+  transition: transform 150ms var(--ease-out);
 }
 
-input[type="range"].glass-slider::-webkit-slider-thumb:hover {
-  transform: scale(1.15);
-  box-shadow: 0 0 0 4px rgba(255, 255, 255, 0.14), 0 2px 8px rgba(0, 0, 0, 0.7);
+@media (hover: hover) and (pointer: fine) {
+  input[type="range"].glass-slider::-webkit-slider-thumb:hover {
+    transform: scale(1.15);
+    box-shadow: 0 0 0 4px rgba(255, 255, 255, 0.14), 0 2px 8px rgba(0, 0, 0, 0.7);
+  }
 }
 
 [data-theme="white"] input[type="range"].glass-slider {
@@ -880,7 +852,7 @@ button,
     justify-content: center;
     border-radius: 24%;
     overflow: hidden;
-    transition: transform 200ms var(--ease-fluid), box-shadow 220ms var(--ease-fluid), border-color 200ms var(--ease-out);
+    transition: transform 180ms var(--ease-out), border-color 180ms var(--ease-out);
   }
 
   .brand-tile-glass {
@@ -957,20 +929,38 @@ button,
       0 12px 30px -18px rgba(0, 0, 0, 0.66),
       inset 0 1px 0 var(--surface-specular);
     transition:
-      transform 240ms var(--ease-fluid),
-      border-color 200ms var(--ease-out),
-      box-shadow 260ms var(--ease-fluid),
-      background 200ms var(--ease-out);
+      border-color 180ms var(--ease-out),
+      background-color 180ms var(--ease-out);
   }
 
-  .group:hover > .glass-tile,
-  .glass-tile:hover {
-    border-color: var(--surface-border-strong);
-    box-shadow:
-      0 2px 4px rgba(0, 0, 0, 0.32),
-      0 20px 40px -20px rgba(0, 0, 0, 0.74),
-      0 0 0 1px rgba(255, 255, 255, 0.04),
-      inset 0 1px 0 rgba(255, 255, 255, 0.2);
+  @media (hover: hover) and (pointer: fine) {
+    .group:hover > .glass-tile,
+    .glass-tile:hover {
+      border-color: var(--surface-border-strong);
+      box-shadow:
+        0 2px 4px rgba(0, 0, 0, 0.32),
+        0 20px 40px -20px rgba(0, 0, 0, 0.74),
+        0 0 0 1px rgba(255, 255, 255, 0.04),
+        inset 0 1px 0 rgba(255, 255, 255, 0.2);
+    }
+  }
+
+  /* Interactive card hover/press declared after .glass-tile so crisp transform timing always wins. */
+  .card-interactive {
+    transition:
+      border-color 180ms var(--ease-out),
+      transform 140ms var(--ease-out);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .card-interactive:hover {
+      transform: translateY(-2px);
+      border-color: var(--surface-border-strong);
+    }
+  }
+
+  .card-interactive:active {
+    transform: scale(0.985);
   }
 
   /* Segmented glass control (iOS style) */
@@ -1052,49 +1042,11 @@ button,
     font-family: "SF Mono", "JetBrains Mono Variable", ui-monospace, monospace;
   }
 
-  /* Animated draw-in for chart strokes */
-  @keyframes chartDraw {
-    from { stroke-dashoffset: var(--chart-len, 400); }
-    to { stroke-dashoffset: 0; }
-  }
-
-  .chart-draw {
-    stroke-dasharray: var(--chart-len, 400);
-    animation: chartDraw 900ms var(--ease-out) both;
-  }
-
-  @keyframes chartRise {
-    from { opacity: 0; transform: translateY(6px); }
-    to { opacity: 1; transform: translateY(0); }
-  }
-
-  .chart-rise {
-    animation: chartRise 420ms var(--ease-out) both;
-  }
-
-  /* Shimmer sweep on progress / meters */
-  .meter-sheen {
-    position: relative;
-    overflow: hidden;
-  }
-  .meter-sheen::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.35) 50%, transparent 100%);
-    transform: translateX(-100%);
-    animation: meterSheen 2.8s ease-in-out infinite;
-  }
-  @keyframes meterSheen {
-    0%, 55% { transform: translateX(-100%); }
-    100% { transform: translateX(100%); }
-  }
-
   /* Tile grid quick-action reveal */
   .tile-actions {
     opacity: 0;
     transform: translateY(3px);
-    transition: opacity 180ms var(--ease-out), transform 180ms var(--ease-out);
+    transition: opacity 160ms var(--ease-out), transform 160ms var(--ease-out);
   }
   @media (hover: hover) and (pointer: fine) {
     .group:hover .tile-actions,
@@ -1125,54 +1077,10 @@ button,
     font-weight: 600;
   }
 
-  /* Ambient glass sheen used on hero tiles */
-  .glass-sheen {
-    background-image: linear-gradient(118deg, transparent 30%, rgba(255, 255, 255, 0.06) 46%, transparent 62%);
-    background-size: 220% 100%;
-    background-position: 100% 0;
-    transition: background-position 700ms var(--ease-fluid);
-  }
-  .group:hover .glass-sheen {
-    background-position: 0 0;
-  }
-
   /* Dot-matrix / matrix ornament for empty spaces */
   .dot-ornament {
     background-image: radial-gradient(color-mix(in srgb, var(--ink-3) 30%, transparent) 1px, transparent 1px);
     background-size: 14px 14px;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .brand-tile,
-  .glass-tile,
-  .tile-actions,
-  .glass-sheen {
-    transition: none !important;
-  }
-  .group:hover .brand-tile,
-  a:hover > .brand-tile,
-  button:hover > .brand-tile {
-    transform: none !important;
-  }
-  .chart-draw {
-    stroke-dasharray: none !important;
-    animation: none !important;
-  }
-  .chart-rise {
-    animation: none !important;
-  }
-  .meter-sheen::after {
-    animation: none !important;
-    display: none;
-  }
-}
-
-@media (prefers-reduced-transparency: reduce) {
-  .glass-tile {
-    -webkit-backdrop-filter: none !important;
-    backdrop-filter: none !important;
-    background: var(--bg-canvas) !important;
   }
 }
 
@@ -1204,9 +1112,11 @@ button,
     inset 0 1px 0 rgba(255, 255, 255, 0.96);
 }
 
-[data-theme="white"] .glass-tile:hover,
-[data-theme="white"] .group:hover > .glass-tile {
-  border-color: rgba(15, 23, 42, 0.16);
+@media (hover: hover) and (pointer: fine) {
+  [data-theme="white"] .glass-tile:hover,
+  [data-theme="white"] .group:hover > .glass-tile {
+    border-color: rgba(15, 23, 42, 0.16);
+  }
 }
 
 [data-theme="white"] .chart-tooltip {
@@ -1227,11 +1137,13 @@ button,
     0 12px 34px -12px rgba(90, 140, 230, 0.55),
     inset 0 1px 0 rgba(255, 255, 255, 0.16);
 }
-.flow-glass-node:hover {
-  box-shadow:
-    0 12px 30px -14px rgba(0, 0, 0, 0.7),
-    0 0 0 1px rgba(255, 255, 255, 0.06),
-    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+@media (hover: hover) and (pointer: fine) {
+  .flow-glass-node:hover {
+    box-shadow:
+      0 12px 30px -14px rgba(0, 0, 0, 0.7),
+      0 0 0 1px rgba(255, 255, 255, 0.06),
+      inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  }
 }
 .flow-canvas {
   background:
@@ -1253,10 +1165,12 @@ button,
   color: var(--ink-2);
   fill: var(--ink-2);
 }
-.flow-canvas .react-flow__controls-button:hover {
-  background: var(--surface-pill);
-  color: var(--ink-1);
-  fill: var(--ink-1);
+@media (hover: hover) and (pointer: fine) {
+  .flow-canvas .react-flow__controls-button:hover {
+    background: var(--surface-pill);
+    color: var(--ink-1);
+    fill: var(--ink-1);
+  }
 }
 .flow-canvas .react-flow__controls-button svg {
   fill: currentColor;
@@ -1274,10 +1188,12 @@ button,
   pointer-events: none;
   background: radial-gradient(120% 85% at 8% 0%, color-mix(in srgb, var(--brand-tint, transparent) 20%, transparent) 0%, transparent 62%);
   opacity: 0.65;
-  transition: opacity 220ms var(--ease-out);
+  transition: opacity 200ms var(--ease-out);
 }
-.group:hover .brand-wash::before {
-  opacity: 1;
+@media (hover: hover) and (pointer: fine) {
+  .group:hover .brand-wash::before {
+    opacity: 1;
+  }
 }
 [data-theme="white"] .brand-wash::before {
   opacity: 0.38;
@@ -1288,10 +1204,12 @@ button,
 .glass-input {
   background: var(--surface-chip);
   border: 1px solid var(--surface-border);
-  transition: border-color 160ms var(--ease-out), box-shadow 160ms var(--ease-out), background 160ms var(--ease-out);
+  transition: border-color 160ms var(--ease-out), background-color 160ms var(--ease-out);
 }
-.glass-input:hover {
-  border-color: var(--surface-border-strong);
+@media (hover: hover) and (pointer: fine) {
+  .glass-input:hover {
+    border-color: var(--surface-border-strong);
+  }
 }
 .glass-input:focus-within,
 .glass-input:focus {
@@ -1347,28 +1265,64 @@ button,
   background-clip: padding-box;
 }
 
-/* Page enter: content rises and sharpens */
-/* Silky GPU composite-only entrance (no expensive software blur filter). */
-@keyframes pageRise {
-  from { opacity: 0; transform: translate3d(0, 6px, 0) scale(0.992); }
-  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
-}
-.animate-panel-in {
-  animation: pageRise 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-/* Zero CSS transition lag while dragging graph nodes so cards track 1:1 with pointer. */
+/* Subtle elevation while dragging graph nodes with crisp 90ms scale-in (no jarring jump). */
 .react-flow__node.dragging {
   z-index: 40 !important;
   cursor: grabbing !important;
 }
 .react-flow__node.dragging > * {
-  transition: none !important;
-  transform: scale(1.02) !important;
+  transition: transform 90ms var(--ease-out) !important;
+  transform: scale(1.015);
   box-shadow: 0 22px 48px -12px rgba(0, 0, 0, 0.65) !important;
 }
+
+/* Unified reduced-motion rule: opacity-only entrances, zero transform/loop motion. */
 @media (prefers-reduced-motion: reduce) {
-  .animate-panel-in {
+  .animate-panel-in,
+  .animate-popover-in,
+  .animate-modal-in,
+  .animate-drawer-in,
+  .animate-sheet-in {
+    animation-name: fadeIn !important;
+  }
+  .animate-dash-flow,
+  .animate-pulse,
+  .animate-ping,
+  .animate-bounce,
+  .react-flow__edge.animated path,
+  .cozy-aurora-a,
+  .cozy-aurora-b,
+  .cozy-aurora-c {
     animation: none !important;
+  }
+  .animate-float-slow,
+  .liquid-glass,
+  .liquid-glass-subtle,
+  .liquid-pill,
+  .surface-chip,
+  .card-interactive,
+  .touch-target,
+  .touch-target-lg,
+  .brand-tile,
+  .glass-tile,
+  .tile-actions,
+  .glass-slider,
+  .glass-slider::-webkit-slider-thumb,
+  .brand-wash::before,
+  .glass-input,
+  .react-flow__node.dragging > * {
+    transition: none !important;
+    transform: none !important;
+  }
+  .liquid-pill:active,
+  .surface-chip:active,
+  .card-interactive:active,
+  .card-interactive:hover,
+  .group:hover .brand-tile,
+  a:hover > .brand-tile,
+  button:hover > .brand-tile,
+  input[type="range"].glass-slider::-webkit-slider-thumb:hover {
+    transform: none !important;
   }
 }
 
@@ -1416,13 +1370,6 @@ button,
 @keyframes cozyDriftC {
   from { transform: translate3d(0, 3%, 0) scale(1); }
   to { transform: translate3d(4%, -4%, 0) scale(1.1); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .cozy-aurora-a,
-  .cozy-aurora-b,
-  .cozy-aurora-c {
-    animation: none !important;
-  }
 }
 
 /* High contrast forced-colors mode */

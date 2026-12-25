@@ -395,11 +395,17 @@ export async function runSshHardeningCheck(
       try {
         for (const name of fs.readdirSync(hostSshdDir).filter((n) => n.endsWith('.conf')).sort(lexicalAsciiCompare)) {
           const full = path.join(hostSshdDir, name);
-          if (fs.statSync(full).isFile()) {
-            configFiles.push({
-              path: `/etc/ssh/sshd_config.d/${name}`,
-              content: fs.readFileSync(full, 'utf8'),
-            });
+          let fd: number | undefined;
+          try {
+            fd = fs.openSync(full, 'r');
+            if (fs.fstatSync(fd).isFile()) {
+              configFiles.push({
+                path: `/etc/ssh/sshd_config.d/${name}`,
+                content: fs.readFileSync(fd, 'utf8'),
+              });
+            }
+          } finally {
+            if (fd !== undefined) fs.closeSync(fd);
           }
         }
       } catch {

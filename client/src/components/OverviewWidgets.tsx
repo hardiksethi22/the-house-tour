@@ -301,7 +301,7 @@ export const OverviewWidgets: React.FC<OverviewWidgetsProps> = ({
               e.stopPropagation();
               setWidgetSize(w.id, opt.id);
             }}
-            className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] font-semibold cursor-pointer transition ${
+            className={`min-h-6 min-w-6 inline-flex items-center justify-center rounded-full px-1.5 py-0.5 font-mono text-[10px] font-semibold cursor-pointer transition-colors ${
               active === opt.id ? 'liquid-pill ink-1' : 'ink-3 hover:ink-1'
             }`}
           >
@@ -317,7 +317,7 @@ export const OverviewWidgets: React.FC<OverviewWidgetsProps> = ({
     return (
       <div key={w.id} className={`group relative ${spanClass} flex flex-col`}>
         {inner}
-        <div className="pointer-events-none absolute -top-2.5 right-3 z-10 opacity-0 group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto transition-opacity duration-150">
+        <div className="hidden sm:block pointer-events-none absolute -top-2.5 right-3 z-10 opacity-0 [@media(hover:hover)_and_(pointer:fine)]:group-hover:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto [@media(hover:none),(pointer:coarse)]:opacity-95 [@media(hover:none),(pointer:coarse)]:pointer-events-auto transition-opacity duration-150 ease-[var(--ease-out)]">
           {renderSizePill(w)}
         </div>
       </div>
@@ -372,8 +372,8 @@ export const OverviewWidgets: React.FC<OverviewWidgetsProps> = ({
                     </div>
                     <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.07]">
                       <div
-                        className="h-full rounded-full bg-gradient-to-r from-[#5a8de0] to-[#7ac4a5] transition-all duration-500"
-                        style={{ width: `${pct}%` }}
+                        className="h-full w-full origin-left rounded-full bg-gradient-to-r from-[#5a8de0] to-[#7ac4a5] motion-safe:transition-transform motion-safe:duration-200 motion-safe:ease-[var(--ease-out)]"
+                        style={{ transform: `scaleX(${Math.max(0, Math.min(1, pct / 100))})` }}
                       />
                     </div>
                   </div>
@@ -410,10 +410,10 @@ export const OverviewWidgets: React.FC<OverviewWidgetsProps> = ({
                 </div>
                 <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.07]">
                   <div
-                    className={`h-full rounded-full transition-all duration-500 ${
+                    className={`h-full w-full origin-left rounded-full motion-safe:transition-transform motion-safe:duration-200 motion-safe:ease-[var(--ease-out)] ${
                       row.pct >= 88 ? 'bg-rose-400' : row.pct >= 75 ? 'bg-amber-400' : 'bg-[#cf9260]'
                     }`}
-                    style={{ width: `${row.pct}%` }}
+                    style={{ transform: `scaleX(${Math.max(0, Math.min(1, row.pct / 100))})` }}
                   />
                 </div>
               </div>

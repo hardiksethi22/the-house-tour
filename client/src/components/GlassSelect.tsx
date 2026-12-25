@@ -29,6 +29,7 @@ interface MenuCoords {
   left: number;
   width: number;
   maxHeight: number;
+  transformOrigin: string;
 }
 
 /**
@@ -50,6 +51,7 @@ export const GlassSelect: React.FC<GlassSelectProps> = ({
 }) => {
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const rafRef = useRef<number | null>(null);
   const [open, setOpen] = useState(false);
   const [coords, setCoords] = useState<MenuCoords | null>(null);
 
@@ -72,21 +74,33 @@ export const GlassSelect: React.FC<GlassSelectProps> = ({
     const spaceBelow = vh - rect.bottom - 12;
     const spaceAbove = rect.top - 12;
     const openUp = spaceBelow < 180 && spaceAbove > spaceBelow;
-    if (openUp) {
-      setCoords({
-        bottom: vh - rect.top + 6,
-        left,
-        width,
-        maxHeight: Math.min(280, Math.max(120, spaceAbove - 6)),
-      });
-    } else {
-      setCoords({
-        top: rect.bottom + 6,
-        left,
-        width,
-        maxHeight: Math.min(280, Math.max(120, spaceBelow - 6)),
-      });
-    }
+    const originX = Math.round(Math.max(0, Math.min(width, rect.left + rect.width / 2 - left)));
+    const next: MenuCoords = openUp
+      ? {
+          bottom: vh - rect.top + 6,
+          left,
+          width,
+          maxHeight: Math.min(280, Math.max(120, spaceAbove - 6)),
+          transformOrigin: `${originX}px bottom`,
+        }
+      : {
+          top: rect.bottom + 6,
+          left,
+          width,
+          maxHeight: Math.min(280, Math.max(120, spaceBelow - 6)),
+          transformOrigin: `${originX}px top`,
+        };
+    setCoords((prev) =>
+      prev &&
+      prev.top === next.top &&
+      prev.bottom === next.bottom &&
+      prev.left === next.left &&
+      prev.width === next.width &&
+      prev.maxHeight === next.maxHeight &&
+      prev.transformOrigin === next.transformOrigin
+        ? prev
+        : next,
+    );
   };
 
   useLayoutEffect(() => {
@@ -112,13 +126,21 @@ export const GlassSelect: React.FC<GlassSelectProps> = ({
     };
     const onRelayout = (e: Event) => {
       if (e.type === 'scroll' && menuRef.current?.contains(e.target as Node)) return;
-      updatePosition();
+      if (rafRef.current !== null) return;
+      rafRef.current = window.requestAnimationFrame(() => {
+        rafRef.current = null;
+        updatePosition();
+      });
     };
     document.addEventListener('mousedown', onPointerDown);
     document.addEventListener('keydown', onKey, true);
     window.addEventListener('resize', onRelayout);
     window.addEventListener('scroll', onRelayout, true);
     return () => {
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
       document.removeEventListener('mousedown', onPointerDown);
       document.removeEventListener('keydown', onKey, true);
       window.removeEventListener('resize', onRelayout);
@@ -199,7 +221,7 @@ export const GlassSelect: React.FC<GlassSelectProps> = ({
           {selected ? selected.label : placeholder}
         </span>
         <ChevronDown
-          className={`w-3.5 h-3.5 shrink-0 ink-3 transition-transform duration-150 ${
+          className={`w-3.5 h-3.5 shrink-0 ink-3 motion-safe:transition-transform duration-150 ease-[var(--ease-out)] ${
             open ? 'rotate-180 ink-1' : ''
           }`}
         />
@@ -220,9 +242,10 @@ export const GlassSelect: React.FC<GlassSelectProps> = ({
               left: coords.left,
               width: coords.width,
               maxHeight: coords.maxHeight,
+              transformOrigin: coords.transformOrigin,
               zIndex: 1200,
             }}
-            className="glass-popover scroll-pane overflow-y-auto rounded-2xl p-1.5 animate-panel-in"
+            className="glass-popover scroll-pane overflow-y-auto rounded-2xl p-1.5 animate-popover-in"
           >
             {options.length === 0 ? (
               <div className="px-3 py-2 text-xs ink-3">No options</div>

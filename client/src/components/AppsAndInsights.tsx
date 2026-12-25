@@ -195,7 +195,8 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
     }
   };
 
-  const containerKey = (serverId: string, containerName: string) => `${serverId}:${containerName}`;
+  const containerKey = (serverId: string, containerName: string) =>
+    `${serverId}:${containerName.trim().toLowerCase()}`;
 
   const toggleSelectKey = (key: string) => {
     setSelectedKeys((cur) => {
@@ -248,7 +249,7 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
 
   const containerByKey = useMemo(() => {
     const map = new Map<string, ContainerInfo>();
-    containers.forEach((c) => map.set(`${c.serverId}:${c.name}`, c));
+    containers.forEach((c) => map.set(containerKey(c.serverId, c.name), c));
     return map;
   }, [containers]);
 
@@ -263,7 +264,6 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
 
   const unmappedContainers = useMemo(() => {
     return containers.filter((c) => {
-      if (c.state !== 'running') return false;
       if (selectedHostFilter && c.serverId !== selectedHostFilter) return false;
       return !isContainerMappedToApp(c, allApps);
     });
@@ -329,7 +329,7 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
     let reachable = 0;
     let down = 0;
     for (const app of filteredApps) {
-      const linked = app.containerName ? containerByKey.get(`${app.serverId}:${app.containerName}`) : undefined;
+      const linked = app.containerName ? containerByKey.get(containerKey(app.serverId, app.containerName)) : undefined;
       if (isKilledMediaStackContainer(linked, killedMediaServers)) {
         continue;
       }
@@ -526,7 +526,7 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
                       strokeLinecap="round"
                       strokeDasharray={`${dash} ${circumference}`}
                       style={{ transform: 'rotate(-90deg)', transformOrigin: 'center' }}
-                      className="transition-all duration-500"
+                      className="motion-safe:transition-[stroke-dasharray,stroke-dashoffset] motion-safe:duration-250 motion-safe:ease-[var(--ease-out)]"
                     />
                   </svg>
                   <span className="font-semibold ink-1">
@@ -597,6 +597,13 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
               const port = inferWebPort(c.ports);
               const meta = inferContainerCategoryAndIcon(c.name, c.image);
               const isCopied = copiedYamlId === c.id;
+              const isRunning = c.state === 'running';
+              const isBusy = busyKeys.has(containerKey(c.serverId, c.name));
+              const dotClass = isRunning
+                ? 'bg-emerald-400'
+                : c.state === 'paused' || c.state === 'restarting'
+                  ? 'bg-amber-400'
+                  : 'bg-zinc-500';
               return (
                 <div
                   key={c.id}
@@ -604,8 +611,13 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
                 >
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
-                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shrink-0" />
+                      <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${dotClass}`} />
                       <span className="truncate text-xs font-semibold ink-1">{c.name}</span>
+                      {!isRunning && (
+                        <span className="rounded-full border px-1.5 py-0 text-[10px] font-medium surface-chip ink-3 shrink-0 capitalize">
+                          {c.state === 'unknown' ? 'stopped' : c.state}
+                        </span>
+                      )}
                       <span className="surface-chip rounded px-1.5 py-0.5 font-mono text-[11px] ink-3">
                         {privacy.redactHostName(c.serverId, c.serverId)}
                       </span>
@@ -616,6 +628,33 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
                     </div>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
+                    {onControlContainers && !readOnly && (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() =>
+                          void runContainerAction(
+                            [{ serverId: c.serverId, containerName: c.name }],
+                            isRunning ? 'stop' : 'start',
+                          )
+                        }
+                        className={`surface-chip rounded-lg p-1.5 transition cursor-pointer disabled:opacity-50 ${
+                          isRunning
+                            ? 'ink-3 hover:bg-rose-500/15 hover:text-rose-400'
+                            : 'ink-3 hover:bg-emerald-500/15 hover:text-emerald-400'
+                        }`}
+                        title={isRunning ? `Stop ${c.name}` : `Start ${c.name}`}
+                        aria-label={isRunning ? `Stop ${c.name}` : `Start ${c.name}`}
+                      >
+                        {isBusy ? (
+                          <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                        ) : isRunning ? (
+                          <Square className="w-3 h-3 fill-current" />
+                        ) : (
+                          <Play className="w-3.5 h-3.5 fill-current" />
+                        )}
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => onOpenLogs(c.serverId, c.name)}
@@ -742,7 +781,7 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
                   const health = appHealth[app.id];
                   const insight = appInsights[app.id];
                   const linkedContainer = app.containerName
-                    ? containerByKey.get(`${app.serverId}:${app.containerName}`)
+                    ? containerByKey.get(containerKey(app.serverId, app.containerName))
                     : undefined;
                   const isStandbyMedia = isKilledMediaStackContainer(linkedContainer, killedMediaServers);
                   const rawStatus = getServiceHealthPresentation(
@@ -889,7 +928,7 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
                                 {attentionBadge.label}
                               </span>
                             )}
-                            <ArrowUpRight className="w-3.5 h-3.5 ink-3 opacity-0 -translate-x-0.5 group-hover:opacity-100 group-hover:translate-x-0 transition shrink-0" />
+                            <ArrowUpRight className="w-3.5 h-3.5 ink-3 opacity-0 -translate-x-0.5 [@media(hover:hover)_and_(pointer:fine)]:group-hover:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-hover:translate-x-0 transition shrink-0" />
                           </div>
 
                           <p className="truncate text-xs ink-2 leading-snug">
@@ -914,7 +953,7 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
                       {/* Side Actions (hover-reveal keeps subtitles readable) */}
                       <div
                         onClick={(e) => e.stopPropagation()}
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5 rounded-xl glass-popover px-1 py-1 shrink-0 opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto transition-opacity duration-150"
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5 rounded-xl glass-popover px-1 py-1 shrink-0 opacity-0 pointer-events-none [@media(hover:hover)_and_(pointer:fine)]:group-hover:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto transition-opacity duration-150"
                       >
                         {onToggleFavorite && (
                           <button
@@ -1067,7 +1106,7 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
         const health = appHealth[app.id];
         const insight = appInsights[app.id];
         const linked = app.containerName
-          ? containerByKey.get(`${app.serverId}:${app.containerName}`)
+          ? containerByKey.get(containerKey(app.serverId, app.containerName))
           : undefined;
         const status = getServiceHealthPresentation(app, health, insight, linked, hosts[app.serverId]?.online);
         const mappedSecretKey = getSecretKeyForInsightType(app.insightConfig?.type);

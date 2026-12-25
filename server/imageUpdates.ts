@@ -307,7 +307,9 @@ async function fetchWudUpdates(wudUrl?: string, force = false): Promise<Map<stri
     );
     const headers = getBasicAuthHeader(user, pass);
 
-    const res = await fetch(`${wudUrl.replace(/\/$/, '')}/api/containers`, {
+    const targetUrl = new URL(`${wudUrl.replace(/\/$/, '')}/api/containers`);
+    if (targetUrl.protocol !== 'http:' && targetUrl.protocol !== 'https:') return map;
+    const res = await fetch(targetUrl, {
       headers,
       signal: AbortSignal.timeout(1200),
     });

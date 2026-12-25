@@ -51,8 +51,10 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
           type="button"
           onClick={() => onNavigate(slot.id)}
           aria-current={active ? 'page' : undefined}
-          className={`relative flex min-h-[46px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-2xl py-1 px-1 text-[11px] leading-tight font-medium transition-transform duration-100 active:scale-95 cursor-pointer ${
-            active ? 'bg-white/[0.09] ink-1 shadow-xs' : 'ink-3 hover:ink-1'
+          className={`relative flex min-h-[46px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-2xl py-1 px-1 text-[11px] leading-tight font-medium motion-safe:transition-transform duration-100 ease-[var(--ease-out)] motion-safe:active:scale-95 cursor-pointer ${
+            active
+              ? 'bg-white/[0.09] ink-1 shadow-xs'
+              : 'ink-3 [@media(hover:hover)_and_(pointer:fine)]:hover:ink-1'
           }`}
         >
           <span className="relative">
@@ -74,10 +76,10 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
       onClick={onOpenMore}
       aria-expanded={moreSheetOpen}
       aria-haspopup="dialog"
-      className={`relative flex min-h-[46px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-2xl py-1 px-1 text-[11px] leading-tight font-medium transition-transform duration-100 active:scale-95 cursor-pointer ${
+      className={`relative flex min-h-[46px] min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-2xl py-1 px-1 text-[11px] leading-tight font-medium motion-safe:transition-transform duration-100 ease-[var(--ease-out)] motion-safe:active:scale-95 cursor-pointer ${
         moreSheetOpen || isDrawerHostedActive
           ? 'bg-white/[0.09] ink-1 shadow-xs'
-          : 'ink-3 hover:ink-1'
+          : 'ink-3 [@media(hover:hover)_and_(pointer:fine)]:hover:ink-1'
       }`}
     >
       <span className="relative">

@@ -102,8 +102,10 @@ const FlowGlassNode: React.FC<NodeProps<Node<FlowNodeData>>> = ({ data, dragging
     <div
       onClick={() => onSelect(nodeCfg)}
       title={statusHint ? `${nodeCfg.label} · ${statusHint}` : nodeCfg.label}
-      className={`flow-glass-node liquid-glass group relative w-[218px] select-none rounded-[20px] px-3.5 py-3 transition-[border-color,box-shadow] duration-150 ${
-        dragging ? 'cursor-grabbing' : 'cursor-grab hover:border-[var(--surface-border-strong)]'
+      className={`flow-glass-node liquid-glass group relative w-[218px] select-none rounded-[20px] px-3.5 py-3 transition-[border-color] duration-150 ease-[var(--ease-out)] ${
+        dragging
+          ? 'cursor-grabbing'
+          : 'cursor-grab [@media(hover:hover)_and_(pointer:fine)]:hover:border-[var(--surface-border-strong)]'
       } ${
         isSelected ? 'is-selected ring-1 ring-[#7c9fe0]/70 border-[var(--surface-border-strong)]' : ''
       }`}
@@ -138,10 +140,13 @@ const FlowGlassNode: React.FC<NodeProps<Node<FlowNodeData>>> = ({ data, dragging
           <div className="flex items-center justify-between gap-1.5">
             <span className="truncate text-[12.5px] font-semibold tracking-tight ink-1">{nodeCfg.label}</span>
             <span className="relative flex h-2.5 w-2.5 shrink-0">
-              {(healthState === 'healthy' || healthState === 'basic') && (
-                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-30" />
-              )}
-              <span className={`relative inline-flex h-2.5 w-2.5 rounded-full ${dotClass} ring-2 ring-black/20`} />
+              <span
+                className={`relative inline-flex h-2.5 w-2.5 rounded-full ${dotClass} ${
+                  healthState === 'healthy' || healthState === 'basic'
+                    ? 'ring-2 ring-emerald-400/25'
+                    : 'ring-2 ring-black/20'
+                }`}
+              />
             </span>
           </div>
           {nodeCfg.sublabel && (
@@ -233,7 +238,7 @@ const DottedFlowEdge: React.FC<EdgeProps<Edge<DottedEdgeData>>> = ({
           strokeDasharray: '2 10',
           strokeLinecap: 'round',
           opacity: dragOpacity,
-          transition: 'opacity 140ms ease',
+          transition: 'opacity 140ms var(--ease-out)',
         }}
       />
       <path
@@ -248,7 +253,7 @@ const DottedFlowEdge: React.FC<EdgeProps<Edge<DottedEdgeData>>> = ({
           strokeDasharray: '4 7',
           strokeLinecap: 'round',
           opacity: dragOpacity,
-          transition: 'opacity 140ms ease, stroke-width 140ms ease',
+          transition: 'opacity 140ms var(--ease-out)',
         }}
       />
       {data?.label && (
@@ -259,7 +264,7 @@ const DottedFlowEdge: React.FC<EdgeProps<Edge<DottedEdgeData>>> = ({
               transform: `translate(-50%, -50%) translate(${finalLabelX}px,${finalLabelY}px)`,
               pointerEvents: 'none',
               opacity: dragOpacity,
-              transition: 'opacity 140ms ease',
+              transition: 'opacity 140ms var(--ease-out)',
             }}
             className="edge-label-pill whitespace-nowrap rounded-full px-2.5 py-0.5 text-[10px] font-medium shadow-sm"
           >
@@ -279,22 +284,26 @@ const edgeTypes = { dottedFlow: DottedFlowEdge };
  * physics animate node transforms at 60–120fps without re-rendering React.
  */
 const SpringPositionBridge: React.FC<{
-  register: (fn: (positions: Record<string, { x: number; y: number }>) => void) => void;
+  register: (fn: ((positions: Record<string, { x: number; y: number }>) => void) | null) => void;
 }> = ({ register }) => {
   const { setNodes } = useReactFlow();
   useEffect(() => {
     register((positions) => {
-      setNodes((cur) =>
-        cur.map((n) => {
+      setNodes((cur) => {
+        let changed = false;
+        const nextNodes = cur.map((n) => {
           const next = positions[n.id];
           if (!next) return n;
           if (Math.abs(n.position.x - next.x) < 0.05 && Math.abs(n.position.y - next.y) < 0.05) {
             return n;
           }
+          changed = true;
           return { ...n, position: next };
-        }),
-      );
+        });
+        return changed ? nextNodes : cur;
+      });
     });
+    return () => register(null);
   }, [register, setNodes]);
   return null;
 };
@@ -384,7 +393,7 @@ export const FlowTopology: React.FC<FlowTopologyProps> = ({
     ((positions: Record<string, { x: number; y: number }>) => void) | null
   >(null);
   const registerSetter = React.useCallback(
-    (fn: (positions: Record<string, { x: number; y: number }>) => void) => {
+    (fn: ((positions: Record<string, { x: number; y: number }>) => void) | null) => {
       imperativeSetterRef.current = fn;
     },
     [],

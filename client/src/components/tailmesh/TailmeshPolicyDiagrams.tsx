@@ -198,10 +198,10 @@ const PolicyBlueprintNode: React.FC<NodeProps<Node<PolicyDiagramNodeData>>> = ({
           matched: data.matchedPeers.length > 0,
         }),
       }}
-      className={`liquid-glass overflow-hidden rounded-2xl p-3 text-left transition cursor-pointer ${
+      className={`liquid-glass overflow-hidden rounded-2xl p-3 text-left transition-[border-color,background-color] duration-150 ease-[var(--ease-out)] cursor-pointer ${
         data.isSelected
           ? 'ring-2 ring-[#4f8ee8]/70 border-[var(--surface-border-strong)] shadow-xl'
-          : 'hover:border-[var(--surface-border-strong)]'
+          : '[@media(hover:hover)_and_(pointer:fine)]:hover:border-[var(--surface-border-strong)]'
       }`}
     >
       <Handle
@@ -350,7 +350,7 @@ const PolicyFlowEdge: React.FC<EdgeProps<Edge<PolicyDiagramEdgeData>>> = ({
             transform: `translate(-50%, -50%) translate(${midX}px, ${midY}px)`,
             pointerEvents: 'all',
           }}
-          className={`nodrag nopan rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold backdrop-blur-md shadow-md cursor-pointer transition hover:scale-105 whitespace-nowrap ${
+          className={`nodrag nopan rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold backdrop-blur-md shadow-md cursor-pointer motion-safe:transition-[transform,border-color,background-color] motion-reduce:transition-[border-color,background-color] duration-150 ease-[var(--ease-out)] [@media(hover:hover)_and_(pointer:fine)]:hover:scale-105 whitespace-nowrap ${
             cfg.pillClass
           } ${data.isSelected ? 'ring-2 ring-white/60' : ''}`}
         >

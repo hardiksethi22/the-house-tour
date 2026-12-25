@@ -17,9 +17,15 @@ export const InfoTip: React.FC<InfoTipProps> = ({
 }) => {
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const popRef = useRef<HTMLDivElement | null>(null);
+  const rafRef = useRef<number | null>(null);
   const [hovered, setHovered] = useState(false);
   const [pinned, setPinned] = useState(false);
-  const [coords, setCoords] = useState<{ top: number; left: number; above: boolean } | null>(null);
+  const [coords, setCoords] = useState<{
+    top: number;
+    left: number;
+    above: boolean;
+    originX: number;
+  } | null>(null);
   const closeTimerRef = useRef<number | null>(null);
 
   const open = hovered || pinned;
@@ -31,17 +37,35 @@ export const InfoTip: React.FC<InfoTipProps> = ({
     const spaceBelow = window.innerHeight - rect.bottom;
     const above = spaceBelow < 190 && rect.top > 190;
     const left = Math.max(12, Math.min(window.innerWidth - 276, rect.left + rect.width / 2 - 128));
-    setCoords({
+    const popW = popRef.current?.offsetWidth || 256;
+    const originX = Math.round(Math.max(0, Math.min(popW, rect.left + rect.width / 2 - left)));
+    const next = {
       top: above ? rect.top - 8 : rect.bottom + 8,
       left,
       above,
-    });
+      originX,
+    };
+    setCoords((prev) =>
+      prev &&
+      prev.top === next.top &&
+      prev.left === next.left &&
+      prev.above === next.above &&
+      prev.originX === next.originX
+        ? prev
+        : next,
+    );
   };
 
   useEffect(() => {
     if (!open) return;
     updatePos();
-    const onScrollOrResize = () => updatePos();
+    const onScrollOrResize = () => {
+      if (rafRef.current !== null) return;
+      rafRef.current = window.requestAnimationFrame(() => {
+        rafRef.current = null;
+        updatePos();
+      });
+    };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setPinned(false);
@@ -60,6 +84,10 @@ export const InfoTip: React.FC<InfoTipProps> = ({
     window.addEventListener('keydown', onKeyDown);
     document.addEventListener('mousedown', onPointerDown);
     return () => {
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
       window.removeEventListener('scroll', onScrollOrResize, true);
       window.removeEventListener('resize', onScrollOrResize);
       window.removeEventListener('keydown', onKeyDown);
@@ -115,9 +143,15 @@ export const InfoTip: React.FC<InfoTipProps> = ({
               transform: coords.above ? 'translateY(-100%)' : undefined,
               zIndex: 120,
             }}
-            className={`${widthClass} liquid-glass animate-modal-in rounded-2xl p-3 text-[11.5px] leading-relaxed ink-1 shadow-2xl`}
           >
-            {content}
+            <div
+              style={{
+                transformOrigin: `${coords.originX}px ${coords.above ? 'bottom' : 'top'}`,
+              }}
+              className={`${widthClass} liquid-glass animate-popover-in rounded-2xl p-3 text-[11.5px] leading-relaxed ink-1 shadow-2xl`}
+            >
+              {content}
+            </div>
           </div>,
           document.body,
         )}

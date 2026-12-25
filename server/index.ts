@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
+import { rateLimit } from 'express-rate-limit';
 import { z } from 'zod';
 import type { HomelabConfig } from '../shared/types.js';
 import {
@@ -66,7 +67,7 @@ const DiagnosticsRunSchema = z
     serverId: NodeIdSchema.optional(),
   });
 
-const PollIntervalSchema = z.object({ intervalMs: z.number().finite() });
+const PollIntervalSchema = z.object({ intervalMs: z.number().int().min(3000).max(60000) });
 
 const StackControlSchema = z.object({
   serverId: NodeIdSchema,
@@ -134,6 +135,19 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
   app.use(express.json({ limit: '100kb' }));
   app.use('/api', compressJsonResponses);
 
+  // Express-level rate limiters (defense-in-depth alongside authRateLimiter's failed-attempt lockout).
+  const rlOpts = { standardHeaders: 'draft-7' as const, legacyHeaders: false, validate: { trustProxy: false, xForwardedForHeader: false } };
+  const apiLimiter = rateLimit({
+    ...rlOpts,
+    windowMs: 60_000,
+    limit: 1200,
+    skip: (req) => req.path === '/health',
+  });
+  const authLimiter = rateLimit({ ...rlOpts, windowMs: 15 * 60_000, limit: 100 });
+  const mutationLimiter = rateLimit({ ...rlOpts, windowMs: 60_000, limit: 120 });
+  const staticLimiter = rateLimit({ ...rlOpts, windowMs: 60_000, limit: 2000 });
+  app.use('/api', apiLimiter);
+
   const isReqDemo = (req: express.Request): boolean =>
     telemetry.isDemoMode() || req.query.demo === '1' || req.query.demo === 'true';
 
@@ -157,7 +171,7 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
     });
   });
 
-  app.post('/api/auth/login', (req, res) => {
+  app.post('/api/auth/login', authLimiter, (req, res) => {
     const storedHash = getAdminPasswordHash();
     if (!storedHash) {
       res.status(400).json({ error: 'Password authentication is not configured' });
@@ -313,7 +327,7 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
     return { allowed: true, valid };
   };
 
-  app.post('/api/pin/verify', (req, res) => {
+  app.post('/api/pin/verify', authLimiter, (req, res) => {
     const { pin } = req.body as { pin?: string };
     const result = checkPinAttempt(req, res, pin, { valid: false });
     if (!result.allowed) return;
@@ -380,7 +394,7 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
     }
   });
 
-  app.post('/api/stacks/control', async (req, res) => {
+  app.post('/api/stacks/control', mutationLimiter, async (req, res) => {
     if (isReadOnlyMode()) {
       res.status(403).json({ error: 'Stack control is disabled in READ_ONLY mode' });
       return;
@@ -413,7 +427,7 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
     }
   });
 
-  app.post('/api/containers/control', async (req, res) => {
+  app.post('/api/containers/control', mutationLimiter, async (req, res) => {
     if (isReadOnlyMode()) {
       res.status(403).json({ error: 'Container control is disabled in READ_ONLY mode' });
       return;
@@ -572,7 +586,7 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
       try {
         const out = await execSshCommand(
           server,
-          `docker logs --tail ${tail} --timestamps ${container} 2>&1`,
+          `docker logs --tail ${tail} --timestamps '${container}' 2>&1`,
           7000,
         );
         res.json({ lines: out.split(/\r?\n/).filter(Boolean), source: 'ssh' });
@@ -597,7 +611,7 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
     return true;
   };
 
-  app.get('/api/files/list', async (req, res) => {
+  app.get('/api/files/list', mutationLimiter, async (req, res) => {
     if (!requireFilePin(req, res)) return;
     const serverId = typeof req.query.serverId === 'string' ? req.query.serverId : '';
     const rawPath = typeof req.query.path === 'string' ? req.query.path : undefined;
@@ -614,7 +628,7 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
     }
   });
 
-  app.get('/api/files/read', async (req, res) => {
+  app.get('/api/files/read', mutationLimiter, async (req, res) => {
     if (!requireFilePin(req, res)) return;
     const serverId = typeof req.query.serverId === 'string' ? req.query.serverId : '';
     const rawPath = typeof req.query.path === 'string' ? req.query.path : '';
@@ -631,7 +645,7 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
     }
   });
 
-  app.get('/api/files/download', async (req, res) => {
+  app.get('/api/files/download', mutationLimiter, async (req, res) => {
     if (!requireFilePin(req, res)) return;
     const serverId = typeof req.query.serverId === 'string' ? req.query.serverId : '';
     const rawPath = typeof req.query.path === 'string' ? req.query.path : '';
@@ -657,6 +671,7 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
 
   app.post(
     '/api/files/upload',
+    mutationLimiter,
     express.raw({ type: () => true, limit: MAX_UPLOAD_BYTES + 1024 }),
     async (req, res) => {
       if (isReadOnlyMode()) {
@@ -719,6 +734,7 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
 
   const clientDist = path.resolve(process.cwd(), 'dist/client');
   if (fs.existsSync(clientDist)) {
+    app.use(staticLimiter);
     app.use(precompressedAssets(clientDist));
     app.use(
       express.static(clientDist, {
@@ -731,7 +747,7 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
         },
       }),
     );
-    app.get('/{*splat}', (req, res, next) => {
+    app.get('/{*splat}', staticLimiter, (req, res, next) => {
       if (req.path.startsWith('/api') || req.path.startsWith('/ws')) {
         next();
         return;

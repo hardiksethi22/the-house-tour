@@ -243,7 +243,7 @@ export const STATIC_DEMO_CONFIG: SanitizedHomelabConfig = {
     peers: [
       { id: 'cloud-node', name: 'edge-proxy-01', tailscaleIp: '100.64.0.10', os: 'linux', role: 'Edge Proxy' },
       { id: 'home-node', name: 'core-server-01', tailscaleIp: '100.64.0.20', os: 'linux', role: 'Compute & Media' },
-      { id: 'edge-node', name: 'backup-nas-01', tailscaleIp: '100.64.0.30', os: 'linux', role: 'Backup Vault' },
+      { id: 'edge-node', name: 'backup-nas-01', tailscaleIp: '100.64.0.30', os: 'termux', role: 'Backup Vault' },
     ],
     routes: [],
   },
@@ -441,8 +441,8 @@ export function buildStaticDemoOverview(cfg: SanitizedHomelabConfig): OverviewPa
             },
           }
         : {}),
-      containersRunning: srv.dockerEnabled ? 2 : 0,
-      containersTotal: srv.dockerEnabled ? 2 : 0,
+      containersRunning: 0,
+      containersTotal: 0,
     };
 
     if (srv.dockerEnabled) {
@@ -487,54 +487,68 @@ export function buildStaticDemoOverview(cfg: SanitizedHomelabConfig): OverviewPa
   });
 
   // Unmapped demo containers to demonstrate automatic discovery
-  if (cfg.servers[0]?.dockerEnabled) {
-    containers.push(
-      {
-        id: `${cfg.servers[0].id}-the-house-tour`,
-        name: 'the-house-tour',
-        serverId: cfg.servers[0].id,
-        image: 'ghcr.io/demo-org/the-house-tour:latest',
-        imageUpdate: {
-          status: 'up-to-date',
-          currentTag: 'latest',
-          source: 'demo',
-          checkedAt: now,
-        },
-        state: 'running',
-        status: 'Up 8 days (healthy)',
-        health: 'healthy',
-        project: 'monitoring',
-        ports: ['3000:3000/tcp'],
-        networks: ['host'],
-        mounts: [],
-        cpuPercent: 0.2,
-        memoryUsedMb: 52,
-        memoryLimitMb: 4096,
+  const homeSrv = cfg.servers[1] || cfg.servers[0];
+  const cloudSrv = cfg.servers[0];
+  const edgeSrv = cfg.servers[2] || cloudSrv;
+
+  if (cloudSrv?.dockerEnabled) {
+    containers.push({
+      id: `${cloudSrv.id}-the-house-tour`,
+      name: 'the-house-tour',
+      serverId: cloudSrv.id,
+      image: 'ghcr.io/demo-org/the-house-tour:latest',
+      imageUpdate: {
+        status: 'up-to-date',
+        currentTag: 'latest',
+        source: 'demo',
+        checkedAt: now,
       },
-      {
-        id: `${cfg.servers[0].id}-adguardhome`,
-        name: 'adguardhome',
-        serverId: cfg.servers[0].id,
-        image: 'adguard/adguardhome:v0.107.55',
-        imageUpdate: {
-          status: 'update-available',
-          currentTag: 'v0.107.55',
-          latestTag: 'v0.107.56',
-          source: 'demo',
-          checkedAt: now,
-        },
-        state: 'running',
-        status: 'Up 8 days (healthy)',
-        health: 'healthy',
-        project: 'network',
-        ports: ['8083:80/tcp', '53/udp'],
-        networks: ['bridge'],
-        mounts: [],
-        cpuPercent: 0.2,
-        memoryUsedMb: 74,
-        memoryLimitMb: 4096,
+      state: 'running',
+      status: 'Up 8 days (healthy)',
+      health: 'healthy',
+      project: 'monitoring',
+      ports: ['3000:3000/tcp'],
+      networks: ['host'],
+      mounts: [],
+      cpuPercent: 0.2,
+      memoryUsedMb: 52,
+      memoryLimitMb: 4096,
+    });
+  }
+
+  if (homeSrv?.dockerEnabled) {
+    containers.push({
+      id: `${homeSrv.id}-adguardhome`,
+      name: 'adguardhome',
+      serverId: homeSrv.id,
+      image: 'adguard/adguardhome:v0.107.55',
+      imageUpdate: {
+        status: 'update-available',
+        currentTag: 'v0.107.55',
+        latestTag: 'v0.107.56',
+        source: 'demo',
+        checkedAt: now,
       },
-    );
+      state: 'running',
+      status: 'Up 8 days (healthy)',
+      health: 'healthy',
+      project: 'network',
+      ports: ['8083:80/tcp', '53/udp'],
+      networks: ['bridge'],
+      mounts: [],
+      cpuPercent: 0.2,
+      memoryUsedMb: 74,
+      memoryLimitMb: 4096,
+    });
+  }
+
+  // Recompute container counts from actual containers array per host
+  for (const srv of cfg.servers) {
+    const srvContainers = containers.filter((c) => c.serverId === srv.id);
+    if (hosts[srv.id]) {
+      hosts[srv.id].containersTotal = srvContainers.length;
+      hosts[srv.id].containersRunning = srvContainers.filter((c) => c.state === 'running').length;
+    }
   }
 
   const discoveredApps = buildAutoDiscoveredApps(cfg.apps, containers, cfg.servers, {
@@ -572,28 +586,59 @@ export function buildStaticDemoOverview(cfg: SanitizedHomelabConfig): OverviewPa
           }),
       checkedAt: now,
     };
+    const insightKind = a.insightConfig?.type || a.id;
+    const pingLabel = `${9 + idx * 5}ms`;
+    let summary: string;
+    let metrics: AppInsight['metrics'];
+
+    if (degraded) {
+      summary = 'Waiting for Beszel API auth';
+      metrics = [];
+    } else if (isAclDockerFallback) {
+      summary =
+        insightKind === 'jellyfin'
+          ? 'Media server running (ACL blocks HTTP API)'
+          : 'Container running (ACL blocks HTTP API)';
+      metrics = [
+        { label: 'Status', value: 'Running' },
+        { label: 'Probe', value: 'Docker' },
+      ];
+    } else if (insightKind === 'immich') {
+      summary = '14,820 photos · 1,142 videos';
+      metrics = [
+        { label: 'Library', value: '184 GB' },
+        { label: 'Ping', value: pingLabel },
+      ];
+    } else if (insightKind === 'uptime-kuma') {
+      summary = '24/24 monitors up · 99.98% 30d';
+      metrics = [
+        { label: 'Up', value: '24/24' },
+        { label: 'Ping', value: pingLabel },
+      ];
+    } else if (insightKind === 'jellyfin') {
+      summary = '412 movies · 68 series · 0 active streams';
+      metrics = [
+        { label: 'Streams', value: '0' },
+        { label: 'Ping', value: pingLabel },
+      ];
+    } else {
+      summary = 'Service healthy · responding normally';
+      metrics = [
+        { label: 'Status', value: 'Online' },
+        { label: 'Ping', value: pingLabel },
+      ];
+    }
+
     appInsights[a.id] = {
       appId: a.id,
       status: degraded ? 'degraded' : 'ok',
-      summary: degraded
-        ? 'Waiting for Beszel API auth'
-        : isAclDockerFallback
-          ? 'Container running (ACL blocks HTTP API)'
-          : '14,820 photos · 1,142 videos',
-      metrics: degraded
-        ? []
-        : [
-            { label: 'Status', value: 'Online' },
-            { label: 'Ping', value: `${9 + idx * 5}ms` },
-          ],
+      summary,
+      metrics,
       updatedAt: now,
     };
   });
 
   const demoTailmesh = buildStaticDemoTailmeshSnapshot(cfg);
-  const homeSrv = cfg.servers[1] || cfg.servers[0];
-  const cloudSrv = cfg.servers[0];
-  const edgeSrv = cfg.servers[2] || cloudSrv;
 
   const adguard: AdGuardStatsSnapshot = {
     appId: `${homeSrv.id}-adguardhome`,
@@ -603,7 +648,7 @@ export function buildStaticDemoOverview(cfg: SanitizedHomelabConfig): OverviewPa
     summary: '148,920 queries · 21.4% blocked · 11.8ms avg',
     protectionEnabled: true,
     running: true,
-    version: 'v0.107.56',
+    version: 'v0.107.55',
     dnsPort: 53,
     ratelimit: 0,
     totalQueries: 148920,
@@ -854,7 +899,7 @@ export function buildStaticDemoTailmeshSnapshot(cfg: SanitizedHomelabConfig): Ta
       hostName: srvEdge?.name || 'backup-nas-01',
       dnsName: `${srvEdge?.hostname || 'nas-vault'}.${tailnetName}`,
       tailscaleIp: srvEdge?.tailscaleIp || '100.64.0.30',
-      os: 'linux',
+      os: 'termux',
       role: srvEdge?.role || 'Encrypted Sync Target',
       connectionType: 'derp',
       relay: 'nyc',
@@ -1373,12 +1418,26 @@ export function buildStaticDemoAuditHistory(cfg: SanitizedHomelabConfig): AuditH
   ];
 }
 
+let nextStaticDemoAuditSeq = 4;
+
 export function runStaticDemoAudit(
   cfg: SanitizedHomelabConfig,
   _req?: AuditRunRequest,
   acks: Record<string, { reason: string; expiresAt?: string }> = {},
 ): AuditRunResult {
-  return buildStaticDemoAuditLatest(cfg, acks);
+  const base = buildStaticDemoAuditLatest(cfg, acks);
+  const seq = nextStaticDemoAuditSeq++;
+  const runId = `audit-demo-${String(seq).padStart(3, '0')}-${Date.now().toString(36)}`;
+  return {
+    ...base,
+    runId,
+    diff: base.diff
+      ? {
+          ...base.diff,
+          previousRunId: 'audit-demo-003',
+        }
+      : undefined,
+  };
 }
 
 export function buildStaticDemoDiagnosticsReport(

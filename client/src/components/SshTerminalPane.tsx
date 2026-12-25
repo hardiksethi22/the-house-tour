@@ -3,6 +3,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import { Terminal as XTerm } from '@xterm/xterm';
 import { Eraser, Expand, Minus, Plus, RotateCw, ShieldAlert, Shrink } from 'lucide-react';
 import { usePrivacy } from '../utils/privacy';
+import { STATIC_DEMO_CONFIG } from '../utils/staticDemo';
 import { buildWsUrl } from '../utils/wsUrl';
 import type { DrawerTab } from './WorkspaceDrawer';
 
@@ -152,10 +153,20 @@ export const SshTerminalPane: React.FC<{
     setStatus('connecting');
 
     if (staticMode) {
+      const demoServer = STATIC_DEMO_CONFIG.servers.find((s) => s.id === tab.serverId);
+      const rawHostLabel = demoServer?.name || demoServer?.hostname || tab.serverName || tab.serverId;
       const hostLabel = privacyRef.current.enabled
-        ? privacyRef.current.redactHostName(tab.serverId, tab.serverId)
-        : tab.serverId;
-      const promptStr = `\x1b[38;5;114mops@${hostLabel}\x1b[0m:\x1b[38;5;75m~\x1b[0m$ `;
+        ? privacyRef.current.redactHostName(tab.serverId, rawHostLabel)
+        : rawHostLabel;
+      const hostIp =
+        demoServer?.tailscaleIp ||
+        demoServer?.lanIp ||
+        tab.sshTarget?.split('@')[1]?.split(':')[0] ||
+        '100.64.0.10';
+      const promptUser = demoServer?.sshUsername || 'ops';
+      const arch = demoServer?.arch || 'x86_64';
+      const isTermux = demoServer?.metricsMode === 'ssh-termux';
+      const promptStr = `\x1b[38;5;114m${promptUser}@${hostLabel}\x1b[0m:\x1b[38;5;75m~\x1b[0m$ `;
       let lineBuf = '';
 
       const writeLine = (txt: string) => {
@@ -184,11 +195,15 @@ export const SshTerminalPane: React.FC<{
           return;
         }
         if (cmd === 'whoami') {
-          writeLine('ops');
+          writeLine(promptUser);
           return;
         }
         if (cmd === 'uname -a') {
-          writeLine(`Linux ${hostLabel} 6.8.0-49-generic #49-Ubuntu SMP PREEMPT_DYNAMIC x86_64 GNU/Linux`);
+          writeLine(
+            isTermux
+              ? `Linux ${hostLabel} 5.15.104-android13-8 #1 SMP PREEMPT ${arch} Android`
+              : `Linux ${hostLabel} 6.8.0-49-generic #49-Ubuntu SMP PREEMPT_DYNAMIC ${arch} GNU/Linux`,
+          );
           return;
         }
         if (cmd === 'uptime') {
@@ -213,9 +228,22 @@ export const SshTerminalPane: React.FC<{
           return;
         }
         if (cmd === 'tailscale status') {
-          writeLine('100.64.0.10  edge-proxy-01  ops@      linux   -');
-          writeLine('100.64.0.20  home-node-01   tagged    linux   active; direct 203.0.113.20:41641, tx 1420980 rx 984210');
-          writeLine('100.64.0.30  backup-nas-01  tagged    linux   active; relay "nyc", tx 44210 rx 89120');
+          STATIC_DEMO_CONFIG.servers.forEach((srv, idx) => {
+            const peerOs =
+              srv.metricsMode === 'ssh-termux' || srv.platform === 'edge-android'
+                ? 'termux'
+                : 'linux';
+            const tagCol = idx === 0 ? 'ops@    ' : 'tagged  ';
+            const statusCol =
+              srv.id === tab.serverId
+                ? '-'
+                : idx === 2
+                  ? 'active; relay "nyc", tx 44210 rx 89120'
+                  : 'active; direct 203.0.113.20:41641, tx 1420980 rx 984210';
+            writeLine(
+              `${srv.tailscaleIp.padEnd(12)} ${srv.name.padEnd(14)} ${tagCol} ${peerOs.padEnd(7)} ${statusCol}`,
+            );
+          });
           return;
         }
         if (cmd === 'exit') {
@@ -230,7 +258,7 @@ export const SshTerminalPane: React.FC<{
         safeFit();
         if (!opened) return;
         setStatus('connected');
-        writeLine(`\x1b[38;5;245m[demo] Connected to simulated PTY on ${hostLabel} (100.64.0.10)\x1b[0m`);
+        writeLine(`\x1b[38;5;245m[demo] Connected to simulated PTY on ${hostLabel} (${hostIp})\x1b[0m`);
         writeLine('\x1b[38;5;245m[demo] Type "help" or "tailscale status", then press Enter.\x1b[0m');
         term.write(promptStr);
         if (typeof window !== 'undefined' && window.matchMedia('(pointer: fine)').matches) {
@@ -359,7 +387,7 @@ export const SshTerminalPane: React.FC<{
       ws?.close();
       disposeTermDeferred();
     };
-  }, [tab.serverId, pin, sessionNonce, staticMode]);
+  }, [tab.serverId, tab.serverName, tab.sshTarget, pin, sessionNonce, staticMode]);
 
   // Update xterm font size dynamically without dropping SSH session
   useEffect(() => {

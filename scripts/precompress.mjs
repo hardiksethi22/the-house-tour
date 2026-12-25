@@ -21,8 +21,15 @@ let br = 0;
 let gz = 0;
 for (const name of fs.readdirSync(assetsDir)) {
   const file = path.join(assetsDir, name);
-  if (!COMPRESSIBLE.has(path.extname(name)) || !fs.statSync(file).isFile()) continue;
-  const input = fs.readFileSync(file);
+  if (!COMPRESSIBLE.has(path.extname(name))) continue;
+  const fd = fs.openSync(file, 'r');
+  let input;
+  try {
+    if (!fs.fstatSync(fd).isFile()) continue;
+    input = fs.readFileSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
   if (input.length < MIN_BYTES) continue;
   const brotli = zlib.brotliCompressSync(input, {
     params: {

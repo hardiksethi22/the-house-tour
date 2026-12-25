@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpCircle,
   BadgeCheck,
@@ -46,6 +46,7 @@ interface ServersAndDisksProps {
   selectedHostFilter: string | null;
   activeTab: 'nodes' | 'containers';
   readOnly?: boolean;
+  staticMode?: boolean;
   hostFsPrefix?: string;
   dozzleUrl?: string;
   wudUrl?: string;
@@ -73,6 +74,7 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
   selectedHostFilter,
   activeTab,
   readOnly = false,
+  staticMode = false,
   hostFsPrefix,
   dozzleUrl,
   wudUrl,
@@ -93,7 +95,17 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
   const [onlyUpgrades, setOnlyUpgrades] = useState(false);
   const [hideAppLinked, setHideAppLinked] = useState(false);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [checkFeedback, setCheckFeedback] = useState<string | null>(null);
+  const checkFeedbackTimerRef = useRef<number | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (checkFeedbackTimerRef.current !== null) {
+        window.clearTimeout(checkFeedbackTimerRef.current);
+      }
+    };
+  }, []);
   const [inspectServerId, setInspectServerId] = useState<string | null>(null);
   const [inspectContainer, setInspectContainer] = useState<ContainerInfo | null>(null);
   const [togglingStackKey, setTogglingStackKey] = useState<string | null>(null);
@@ -184,8 +196,24 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
 
   const handleCheckUpdates = async () => {
     setCheckingUpdates(true);
+    setCheckFeedback(null);
+    if (checkFeedbackTimerRef.current !== null) {
+      window.clearTimeout(checkFeedbackTimerRef.current);
+      checkFeedbackTimerRef.current = null;
+    }
     try {
       await onCheckUpdates();
+      if (staticMode) {
+        setCheckFeedback(
+          upgradeableContainers.length > 0
+            ? `Simulated · ${upgradeableContainers.length} update${upgradeableContainers.length === 1 ? '' : 's'}`
+            : 'Simulated · up to date',
+        );
+        checkFeedbackTimerRef.current = window.setTimeout(() => {
+          setCheckFeedback(null);
+          checkFeedbackTimerRef.current = null;
+        }, 2500);
+      }
     } finally {
       setCheckingUpdates(false);
     }
@@ -295,7 +323,7 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
               <article
                 key={srv.id}
                 onClick={() => onSelectHostFilter(isFiltered ? null : srv.id)}
-                className={`glass-tile brand-wash group relative cursor-pointer rounded-[24px] p-4 sm:p-5 transition-all duration-300 ${
+                className={`glass-tile brand-wash group relative cursor-pointer rounded-[24px] p-4 sm:p-5 motion-safe:transition-[border-color,background-color,transform] motion-safe:duration-200 ${
                   isFiltered ? 'is-filtered ring-1 ring-[#7c9fe0]/70' : 'card-interactive'
                 }`}
                 style={{ ['--brand-tint' as string]: '#6b9bd2' }}
@@ -369,7 +397,7 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                     {consoleHref && (
                       <a
                         {...privacy.linkProps(consoleHref, (e) => e.stopPropagation())}
-                        className="surface-chip inline-flex min-h-[32px] items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-medium ink-1 whitespace-nowrap hover:brightness-110 transition"
+                        className="surface-chip inline-flex min-h-[32px] items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-medium ink-1 whitespace-nowrap [@media(hover:hover)_and_(pointer:fine)]:hover:brightness-110 transition"
                         title={`Open ${srv.externalLinks?.consoleLabel || (srv.externalLinks?.casaosUrl ? 'CasaOS' : 'Console')} on ${hostName}`}
                       >
                         <AppIcon name={srv.externalLinks?.consoleIcon || 'layout-grid'} className="h-3 w-3 shrink-0" />
@@ -660,8 +688,8 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                             </div>
                             <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-white/[0.07]">
                               <div
-                                className={`h-full rounded-full bg-gradient-to-r ${tone.bar} transition-all duration-500`}
-                                style={{ width: `${Math.max(2, Math.min(100, disk.usedPercent))}%` }}
+                                className={`h-full w-full origin-left rounded-full bg-gradient-to-r ${tone.bar} motion-safe:transition-transform motion-safe:duration-200 motion-safe:ease-[var(--ease-out)]`}
+                                style={{ transform: `scaleX(${Math.max(0.02, Math.min(1, disk.usedPercent / 100))})` }}
                               />
                             </div>
                             <p className="mt-1.5 truncate font-mono text-[10.5px] ink-3">
@@ -756,11 +784,21 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                 type="button"
                 onClick={() => void handleCheckUpdates()}
                 disabled={checkingUpdates}
-                title="Check registries / WUD for newer container tags"
-                className="liquid-pill inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium cursor-pointer"
+                title={
+                  staticMode
+                    ? 'Simulated registry check in static demo (no live registry calls)'
+                    : 'Check registries / WUD for newer container tags'
+                }
+                className="liquid-pill inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium cursor-pointer disabled:opacity-60"
               >
-                <RefreshCw className={`w-3 h-3 ink-2 ${checkingUpdates ? 'animate-spin' : ''}`} />
-                Check
+                {checkingUpdates ? (
+                  <RefreshCw className="w-3 h-3 ink-2 animate-spin" />
+                ) : checkFeedback ? (
+                  <Check className="w-3 h-3 text-emerald-400" />
+                ) : (
+                  <RefreshCw className="w-3 h-3 ink-2" />
+                )}
+                {checkFeedback || 'Check'}
               </button>
 
               {wudUrl && (
@@ -1104,8 +1142,8 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                               <div className="flex items-center gap-1.5 flex-1">
                                 <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-white/[0.08]">
                                   <div
-                                    className="h-full rounded-full bg-zinc-300 transition-all duration-500"
-                                    style={{ width: `${Math.min(100, c.cpuPercent ?? 0)}%` }}
+                                    className="h-full w-full origin-left rounded-full bg-zinc-300 motion-safe:transition-transform motion-safe:duration-200 motion-safe:ease-[var(--ease-out)]"
+                                    style={{ transform: `scaleX(${Math.max(0, Math.min(1, (c.cpuPercent ?? 0) / 100))})` }}
                                   />
                                 </div>
                                 <span className="tabular-nums w-10 text-right">{formatPercent(c.cpuPercent)}</span>

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -116,6 +116,12 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
 
   // Static demo persisted acks
   const [staticAcks, setStaticAcks] = useState<Record<string, { reason: string; expiresAt?: string }>>({});
+  const configRef = useRef(config);
+  configRef.current = config;
+  const staticAcksRef = useRef(staticAcks);
+  staticAcksRef.current = staticAcks;
+  const onAuditUpdatedRef = useRef(onAuditUpdated);
+  onAuditUpdatedRef.current = onAuditUpdated;
 
   useEffect(() => {
     if (initialNodeFilter) {
@@ -133,10 +139,10 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
 
   const fetchInitial = useCallback(async () => {
     if (staticMode) {
-      const latest = buildStaticDemoAuditLatest(config, staticAcks);
+      const latest = buildStaticDemoAuditLatest(configRef.current, staticAcksRef.current);
       setAuditResult(latest);
-      setHistory(buildStaticDemoAuditHistory(config));
-      onAuditUpdated?.(latest);
+      setHistory(buildStaticDemoAuditHistory(configRef.current));
+      onAuditUpdatedRef.current?.(latest);
       setLoading(false);
       return;
     }
@@ -152,14 +158,14 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
       const hist = histRes.ok ? ((await histRes.json()) as AuditHistoryEntry[]) : [];
       setAuditResult(latest);
       setHistory(hist);
-      onAuditUpdated?.(latest);
+      onAuditUpdatedRef.current?.(latest);
       setError(null);
     } catch (err) {
       if (demoMode) {
-        const latest = buildStaticDemoAuditLatest(config, staticAcks);
+        const latest = buildStaticDemoAuditLatest(configRef.current, staticAcksRef.current);
         setAuditResult(latest);
-        setHistory(buildStaticDemoAuditHistory(config));
-        onAuditUpdated?.(latest);
+        setHistory(buildStaticDemoAuditHistory(configRef.current));
+        onAuditUpdatedRef.current?.(latest);
         setError(null);
       } else {
         setError(err instanceof Error ? err.message : String(err));
@@ -167,7 +173,7 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [config, demoMode, staticMode, staticAcks, onAuditUpdated]);
+  }, [demoMode, staticMode]);
 
   useEffect(() => {
     void fetchInitial();
@@ -189,7 +195,7 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
         let nextResult: AuditRunResult;
         if (staticMode) {
           await new Promise((r) => setTimeout(r, 450));
-          nextResult = runStaticDemoAudit(config, req, staticAcks);
+          nextResult = runStaticDemoAudit(configRef.current, req, staticAcksRef.current);
           setHistory((prev) => [
             {
               runId: nextResult.runId,
@@ -220,7 +226,7 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
           }
         }
         setAuditResult(nextResult);
-        onAuditUpdated?.(nextResult);
+        onAuditUpdatedRef.current?.(nextResult);
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
       } finally {
@@ -229,7 +235,7 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
         setProgressText(null);
       }
     },
-    [running, staticMode, config, staticAcks, demoMode, onAuditUpdated],
+    [running, staticMode, demoMode],
   );
 
   const acceptRisk = useCallback(
@@ -237,13 +243,23 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
       if (config.readOnly || !reason.trim()) return;
       if (staticMode) {
         const nextAcks = {
-          ...staticAcks,
+          ...staticAcksRef.current,
           [findingId]: { reason: reason.trim(), expiresAt: expiresAt || undefined },
         };
+        staticAcksRef.current = nextAcks;
         setStaticAcks(nextAcks);
-        const updated = buildStaticDemoAuditLatest(config, nextAcks);
+        const recomputed = buildStaticDemoAuditLatest(configRef.current, nextAcks);
+        const updated = auditResult
+          ? {
+              ...recomputed,
+              runId: auditResult.runId,
+              startedAt: auditResult.startedAt,
+              finishedAt: auditResult.finishedAt,
+              durationMs: auditResult.durationMs,
+            }
+          : recomputed;
         setAuditResult(updated);
-        onAuditUpdated?.(updated);
+        onAuditUpdatedRef.current?.(updated);
         setAckFormOpen(false);
         setAckReason('');
         setAckExpiry('');
@@ -263,25 +279,35 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
       const data = (await res.json()) as { result?: AuditRunResult };
       if (data.result) {
         setAuditResult(data.result);
-        onAuditUpdated?.(data.result);
+        onAuditUpdatedRef.current?.(data.result);
       }
       setAckFormOpen(false);
       setAckReason('');
       setAckExpiry('');
     },
-    [config, staticMode, staticAcks, demoMode, onAuditUpdated],
+    [config.readOnly, staticMode, demoMode, auditResult],
   );
 
   const restoreRisk = useCallback(
     async (findingId: string) => {
       if (config.readOnly) return;
       if (staticMode) {
-        const nextAcks = { ...staticAcks };
+        const nextAcks = { ...staticAcksRef.current };
         delete nextAcks[findingId];
+        staticAcksRef.current = nextAcks;
         setStaticAcks(nextAcks);
-        const updated = buildStaticDemoAuditLatest(config, nextAcks);
+        const recomputed = buildStaticDemoAuditLatest(configRef.current, nextAcks);
+        const updated = auditResult
+          ? {
+              ...recomputed,
+              runId: auditResult.runId,
+              startedAt: auditResult.startedAt,
+              finishedAt: auditResult.finishedAt,
+              durationMs: auditResult.durationMs,
+            }
+          : recomputed;
         setAuditResult(updated);
-        onAuditUpdated?.(updated);
+        onAuditUpdatedRef.current?.(updated);
         return;
       }
       const qs = demoMode ? '?demo=1' : '';
@@ -296,10 +322,10 @@ export const SecurityAuditView: React.FC<SecurityAuditViewProps> = ({
       const data = (await res.json()) as { result?: AuditRunResult };
       if (data.result) {
         setAuditResult(data.result);
-        onAuditUpdated?.(data.result);
+        onAuditUpdatedRef.current?.(data.result);
       }
     },
-    [config, staticMode, staticAcks, demoMode, onAuditUpdated],
+    [config.readOnly, staticMode, demoMode, auditResult],
   );
 
   useEffect(() => {

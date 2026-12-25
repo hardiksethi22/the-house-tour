@@ -48,7 +48,7 @@ const {
   recordIsolationProbeResults,
 } = tailmesh;
 
-const API_KEY = 'tskey-api-SECRET-do-not-leak';
+const API_KEY = 'test-tailscale-token-do-not-leak';
 
 const cloud: ServerConfig = makeServerConfig({
   id: 'cloud-arm',

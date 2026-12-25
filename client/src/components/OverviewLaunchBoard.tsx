@@ -119,8 +119,10 @@ export const OverviewLaunchBoard: React.FC<OverviewLaunchBoardProps> = ({
                         ? 'Start media stack & WARP'
                         : 'Kill media stack & WARP'
                   }
-                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium cursor-pointer transition disabled:opacity-50 ${
-                    st.killed ? 'pill-ok hover:brightness-110' : 'pill-err hover:brightness-110'
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium cursor-pointer transition-[background-color,border-color,opacity] duration-150 ease-[var(--ease-out)] disabled:opacity-50 ${
+                    st.killed
+                      ? 'pill-ok [@media(hover:hover)_and_(pointer:fine)]:hover:brightness-110'
+                      : 'pill-err [@media(hover:hover)_and_(pointer:fine)]:hover:brightness-110'
                   }`}
                 >
                   {busy ? <RefreshCw className="w-3 h-3 animate-spin" /> : <Power className="w-3 h-3" />}

@@ -83,6 +83,7 @@ export type { TailscalePeerSourceKind } from './collectors/tailscaleOverview.js'
 const TAILSCALE_LOCAL_WATCH_MS = 2500;
 const APP_PROBE_CACHE_TTL_MS = 20 * 1000;
 const lastContainerIdsByServer = new Map<string, string[]>();
+const lastDiscoveredAppsByKey = new Map<string, AppConfig>();
 const prevTailnetOnline = new Map<string, boolean>();
 
 let appProbeCache: {
@@ -257,8 +258,36 @@ export async function collectLiveOverview(
 
   const discoveredApps = buildAutoDiscoveredApps(config.apps, containers, config.servers, {
     selfPort: Number(process.env.PORT) || 3000,
+    previousApps: Array.from(lastDiscoveredAppsByKey.values()),
   });
-  const discoveredSig = discoveredApps.map((a) => `${a.id}:${a.url}`).join('|');
+  const liveServerIds = new Set(config.servers.map((s) => s.id));
+  const refreshedServerIds = new Set(
+    hostResults
+      .filter((r) => r.host.online || r.containers.length > 0)
+      .map((r) => r.host.serverId),
+  );
+  for (const [key, app] of lastDiscoveredAppsByKey.entries()) {
+    if (!liveServerIds.has(app.serverId) || refreshedServerIds.has(app.serverId)) {
+      lastDiscoveredAppsByKey.delete(key);
+    }
+  }
+  for (const app of discoveredApps) {
+    lastDiscoveredAppsByKey.set(
+      `${app.serverId}:${(app.containerName || app.id).trim().toLowerCase()}`,
+      app,
+    );
+  }
+  const containerByKey = new Map(
+    containers.map((c) => [`${c.serverId}:${c.name.trim().toLowerCase()}`, c]),
+  );
+  const discoveredSig = discoveredApps
+    .map((a) => {
+      const state = a.containerName
+        ? containerByKey.get(`${a.serverId}:${a.containerName.trim().toLowerCase()}`)?.state ?? 'missing'
+        : 'none';
+      return `${a.id}:${a.url}:${state}`;
+    })
+    .join('|');
 
   const now = Date.now();
   let appHealth: Record<string, AppHealthStatus>;
@@ -467,10 +496,11 @@ export class TelemetryService {
       this.timer = null;
     }
     if (!this.pollingEnabled || this.listeners.size === 0) return;
+    const safeDelayMs = Math.min(60000, Math.max(3000, Math.round(Number(this.pollIntervalMs) || 15000)));
     this.timer = setTimeout(() => {
       this.timer = null;
       void this.tickAndNotify();
-    }, this.pollIntervalMs);
+    }, safeDelayMs);
   }
 
   /**

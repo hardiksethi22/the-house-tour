@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AppWindow,
@@ -96,6 +96,7 @@ function navBadgeDescription(
 interface LeftNavRailProps {
   brand: BrandConfig;
   demoMode: boolean;
+  staticDemo?: boolean;
   readOnly?: boolean;
   upgradesCount: number;
   tabsCount: number;
@@ -117,6 +118,7 @@ interface LeftNavRailProps {
 export const LeftNavRail: React.FC<LeftNavRailProps> = ({
   brand,
   demoMode,
+  staticDemo = false,
   readOnly = false,
   upgradesCount,
   tabsCount,
@@ -136,6 +138,42 @@ export const LeftNavRail: React.FC<LeftNavRailProps> = ({
 }) => {
   const privacy = usePrivacy();
   const displayBrand = privacy.redactBrandName(brand.name);
+  const mobileDrawerRef = useRef<HTMLElement | null>(null);
+  const mobileBackdropRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const reduced =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reduced) return;
+    const drawer = mobileDrawerRef.current;
+    const backdrop = mobileBackdropRef.current;
+    const anims: Animation[] = [];
+    if (drawer && typeof drawer.animate === 'function') {
+      anims.push(
+        drawer.animate(
+          [
+            { transform: 'translate3d(-100%, 0, 0)' },
+            { transform: 'translate3d(0, 0, 0)' },
+          ],
+          { duration: 240, easing: 'cubic-bezier(0.32, 0.72, 0, 1)', fill: 'none' },
+        ),
+      );
+    }
+    if (backdrop && typeof backdrop.animate === 'function') {
+      anims.push(
+        backdrop.animate(
+          [{ opacity: 0 }, { opacity: 1 }],
+          { duration: 180, easing: 'cubic-bezier(0.23, 1, 0.32, 1)', fill: 'none' },
+        ),
+      );
+    }
+    return () => {
+      for (const a of anims) a.cancel();
+    };
+  }, [mobileOpen]);
 
   const renderBody = (isMobileDrawer: boolean) => {
     const slim = collapsed && !isMobileDrawer;
@@ -192,27 +230,38 @@ export const LeftNavRail: React.FC<LeftNavRailProps> = ({
 
           {!slim && (
             <div className="mt-2.5 flex items-center justify-between px-0.5">
-              <button
-                type="button"
-                onClick={onToggleDemoMode}
-                data-stream-state={streamState}
-                title={`Switch to ${demoMode ? 'Live telemetry' : 'Demo preview'}`}
-                className="inline-flex items-center gap-1.5 text-xs font-medium ink-2 hover:ink-1 cursor-pointer transition"
-              >
-                <span
-                  aria-hidden="true"
-                  className={`h-2 w-2 rounded-full ${
-                    demoMode
-                      ? 'bg-amber-400'
-                      : streamState === 'live'
-                        ? 'bg-emerald-400 animate-pulse'
-                        : streamState === 'reconnecting'
-                          ? 'bg-rose-400'
-                          : 'bg-slate-400'
-                  }`}
-                />
-                <span role="status">{streamStateLabel(streamState, demoMode)}</span>
-              </button>
+              {staticDemo ? (
+                <div
+                  data-stream-state={streamState}
+                  title="Static browser demo — clone the repo or run Docker for live telemetry"
+                  className="inline-flex items-center gap-1.5 text-xs font-medium ink-2 cursor-default"
+                >
+                  <span aria-hidden="true" className="h-2 w-2 rounded-full bg-amber-400" />
+                  <span role="status">{streamStateLabel(streamState, demoMode)}</span>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onToggleDemoMode}
+                  data-stream-state={streamState}
+                  title={`Switch to ${demoMode ? 'Live telemetry' : 'Demo preview'}`}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium ink-2 hover:ink-1 cursor-pointer transition"
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`h-2 w-2 rounded-full ${
+                      demoMode
+                        ? 'bg-amber-400'
+                        : streamState === 'live'
+                          ? 'bg-emerald-400 animate-pulse'
+                          : streamState === 'reconnecting'
+                            ? 'bg-rose-400'
+                            : 'bg-slate-400'
+                    }`}
+                  />
+                  <span role="status">{streamStateLabel(streamState, demoMode)}</span>
+                </button>
+              )}
               <FreshnessIndicator
                 lastUpdatedAt={lastUpdatedAt}
                 streamState={streamState}
@@ -339,7 +388,7 @@ export const LeftNavRail: React.FC<LeftNavRailProps> = ({
     <>
       {/* Desktop Permanent Docked Rail */}
       <aside
-        className={`glass-rail hidden lg:flex flex-col shrink-0 h-full border-r border-white/[0.08] transition-[width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+        className={`glass-rail hidden lg:flex flex-col shrink-0 h-full border-r border-white/[0.08] motion-safe:transition-[width] motion-safe:duration-200 motion-safe:ease-[var(--ease-out)] ${
           collapsed ? 'w-[70px]' : 'w-[224px]'
         }`}
       >
@@ -351,6 +400,7 @@ export const LeftNavRail: React.FC<LeftNavRailProps> = ({
         typeof document !== 'undefined' &&
         createPortal(
           <div
+            ref={mobileBackdropRef}
             className="fixed inset-0 z-[95] flex lg:hidden bg-black/55 backdrop-blur-sm"
             onClick={onCloseMobile}
             role="dialog"
@@ -358,7 +408,8 @@ export const LeftNavRail: React.FC<LeftNavRailProps> = ({
             aria-label="Workspace navigation"
           >
             <aside
-              className="glass-rail animate-panel-in h-dvh w-[280px] max-w-[85vw] border-r border-white/[0.1] shadow-2xl"
+              ref={mobileDrawerRef}
+              className="glass-rail h-dvh w-[280px] max-w-[85vw] border-r border-white/[0.1] shadow-2xl"
               onClick={(e) => e.stopPropagation()}
             >
               {renderBody(true)}

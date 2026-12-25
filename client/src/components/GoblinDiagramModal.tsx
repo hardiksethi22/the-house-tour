@@ -635,6 +635,10 @@ export const GoblinDiagramModal: React.FC<GoblinDiagramModalProps> = ({
   };
   const [zoom, setZoom] = useState(() => getInitialZoom('goblin'));
   const [pan, setPan] = useState({ x: 16, y: 16 });
+  const canvasRef = useRef<HTMLDivElement | null>(null);
+  const panRef = useRef({ x: 16, y: 16 });
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
   const dragRef = useRef<{
     active: boolean;
     pointerId: number | null;
@@ -663,10 +667,19 @@ export const GoblinDiagramModal: React.FC<GoblinDiagramModalProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [open, onClose]);
 
+  const setView = (nextZoom: number, nextPan: { x: number; y: number }) => {
+    zoomRef.current = nextZoom;
+    panRef.current = nextPan;
+    setZoom(nextZoom);
+    setPan(nextPan);
+    if (canvasRef.current) {
+      canvasRef.current.style.transform = `translate3d(${nextPan.x}px, ${nextPan.y}px, 0) scale(${nextZoom})`;
+    }
+  };
+
   const resetView = useMemo(
     () => () => {
-      setZoom(getInitialZoom(mode));
-      setPan({ x: 16, y: 16 });
+      setView(getInitialZoom(mode), { x: 16, y: 16 });
     },
     [mode],
   );
@@ -703,8 +716,7 @@ export const GoblinDiagramModal: React.FC<GoblinDiagramModalProps> = ({
               type="button"
               onClick={() => {
                 setMode('goblin');
-                setZoom(getInitialZoom('goblin'));
-                setPan({ x: 16, y: 16 });
+                setView(getInitialZoom('goblin'), { x: 16, y: 16 });
               }}
               className={`rounded-lg px-2.5 py-1 font-medium cursor-pointer transition ${
                 mode === 'goblin' ? 'bg-white/12 text-white' : 'text-[#8b949e] hover:text-white'
@@ -716,8 +728,7 @@ export const GoblinDiagramModal: React.FC<GoblinDiagramModalProps> = ({
               type="button"
               onClick={() => {
                 setMode('live');
-                setZoom(getInitialZoom('live'));
-                setPan({ x: 16, y: 16 });
+                setView(getInitialZoom('live'), { x: 16, y: 16 });
               }}
               className={`rounded-lg px-2.5 py-1 font-medium cursor-pointer transition ${
                 mode === 'live' ? 'bg-white/12 text-white' : 'text-[#8b949e] hover:text-white'
@@ -780,26 +791,32 @@ export const GoblinDiagramModal: React.FC<GoblinDiagramModalProps> = ({
             pointerId: e.pointerId,
             startX: e.clientX,
             startY: e.clientY,
-            origX: pan.x,
-            origY: pan.y,
+            origX: panRef.current.x,
+            origY: panRef.current.y,
           };
         }}
         onPointerMove={(e) => {
           if (!dragRef.current.active || dragRef.current.pointerId !== e.pointerId) return;
-          setPan({
-            x: dragRef.current.origX + (e.clientX - dragRef.current.startX),
-            y: dragRef.current.origY + (e.clientY - dragRef.current.startY),
-          });
+          const x = dragRef.current.origX + (e.clientX - dragRef.current.startX);
+          const y = dragRef.current.origY + (e.clientY - dragRef.current.startY);
+          panRef.current = { x, y };
+          if (canvasRef.current) {
+            canvasRef.current.style.transform = `translate3d(${x}px, ${y}px, 0) scale(${zoomRef.current})`;
+          }
         }}
         onPointerUp={(e) => {
           if (dragRef.current.pointerId === e.pointerId) {
             dragRef.current.active = false;
             dragRef.current.pointerId = null;
+            setPan({ ...panRef.current });
           }
         }}
         onPointerCancel={() => {
-          dragRef.current.active = false;
-          dragRef.current.pointerId = null;
+          if (dragRef.current.active) {
+            dragRef.current.active = false;
+            dragRef.current.pointerId = null;
+            setPan({ ...panRef.current });
+          }
         }}
         onWheel={(e) => {
           const delta = e.deltaY > 0 ? -0.06 : 0.06;
@@ -807,8 +824,9 @@ export const GoblinDiagramModal: React.FC<GoblinDiagramModalProps> = ({
         }}
       >
         <div
+          ref={canvasRef}
           style={{
-            transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+            transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
             transformOrigin: '0 0',
           }}
         >
