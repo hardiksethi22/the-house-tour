@@ -409,6 +409,11 @@ export class TelemetryService {
     return this.demoMode;
   }
 
+  /** Returns the latest cached overview snapshot without triggering or awaiting collection. */
+  getLatestOverview(): OverviewPayload | null {
+    return this.latest;
+  }
+
   setDemoMode(enabled: boolean): void {
     this.demoMode = enabled;
     this.latest = null;

@@ -10,6 +10,7 @@ import type {
   SanitizedHomelabConfig,
   SanitizedServerConfig,
 } from '../../shared/types';
+import { LiveAppIconsProvider } from './components/AppIcon';
 import { AppsAndInsights } from './components/AppsAndInsights';
 import { CommandPalette } from './components/CommandPalette';
 import { CozyBackdrop, normalizeBackdropTheme } from './components/CozyBackdrop';
@@ -673,6 +674,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     });
   }, [overview?.discoveredApps, config.apps, containers, config.servers]);
   const combinedApps = useMemo(() => [...config.apps, ...discoveredApps], [config.apps, discoveredApps]);
+  const knownAppIds = useMemo(() => new Set(combinedApps.map((a) => a.id)), [combinedApps]);
   const upgradesCount = containers.filter((c) => c.imageUpdate?.status === 'update-available').length;
 
   const serverGridCols =
@@ -720,6 +722,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   };
 
   return (
+    <LiveAppIconsProvider enabled={!staticDemo && !config.demoMode} knownAppIds={knownAppIds}>
     <div className="h-dvh overflow-hidden ink-1 flex flex-col lg:flex-row">
       <CozyBackdrop theme={appearance.theme} />
 
@@ -1209,6 +1212,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         </React.Suspense>
       )}
     </div>
+    </LiveAppIconsProvider>
   );
 };
 

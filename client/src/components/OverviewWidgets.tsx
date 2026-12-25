@@ -364,7 +364,7 @@ export const OverviewWidgets: React.FC<OverviewWidgetsProps> = ({
                   onClick={() => onOpenLogs(c.serverId, c.name)}
                   className="w-full flex items-center gap-2.5 text-left group cursor-pointer"
                 >
-                  <BrandMark name={linkedApp?.icon || 'container'} appId={linkedApp?.id || c.name} className="h-7 w-7 shrink-0" />
+                  <BrandMark name={linkedApp?.icon || 'container'} appId={linkedApp?.id} className="h-7 w-7 shrink-0" />
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex items-center justify-between gap-2 text-xs">
                       <span className="truncate font-medium ink-1 group-hover:underline">{c.name}</span>
@@ -501,7 +501,7 @@ export const OverviewWidgets: React.FC<OverviewWidgetsProps> = ({
         <div className={`liquid-glass rounded-2xl p-4 sm:p-5 ${spanClass} flex flex-col justify-between gap-3.5`}>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
-              <BrandMark name="shield" appId="adguard-home" className="h-7 w-7 shrink-0" />
+              <BrandMark name="shield" appId={adguard?.appId || 'adguardhome'} className="h-7 w-7 shrink-0" />
               <h3 className="text-sm font-semibold tracking-tight ink-1 truncate">AdGuard DNS</h3>
               {adguard?.protectionEnabled !== undefined && (
                 <span

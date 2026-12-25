@@ -27,7 +27,7 @@ import type {
   SanitizedServerConfig,
   ServiceHealthState,
 } from '../../../shared/types';
-import { ACCENT_STYLES, AppIcon, BrandMark, hasBrandIcon } from './AppIcon';
+import { ACCENT_STYLES, AppIcon, BrandMark } from './AppIcon';
 import { DetailSideCard } from './DetailSideCard';
 import { useSpringGraph } from '../hooks/useSpringGraph';
 import { formatMemoryMb } from '../utils/format';
@@ -124,7 +124,7 @@ const FlowGlassNode: React.FC<NodeProps<Node<FlowNodeData>>> = ({ data, dragging
       <Handle id="bottom" type="target" position={Position.Bottom} className="!h-1.5 !w-1.5 !border-0 !bg-transparent !opacity-0 !pointer-events-none" />
 
       <div className="flex items-center gap-3">
-        {hasBrandIcon(nodeCfg.appId, nodeCfg.icon) ? (
+        {nodeCfg.appId ? (
           <BrandMark
             name={nodeCfg.icon}
             appId={nodeCfg.appId}
@@ -695,7 +695,7 @@ export const FlowTopology: React.FC<FlowTopologyProps> = ({
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-3 min-w-0">
-                        {hasBrandIcon(node.appId, node.icon) ? (
+                        {node.appId ? (
                           <BrandMark name={node.icon} appId={node.appId} featured={selectedNode?.id === node.id} className="h-10 w-10" />
                         ) : (
                           <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-[13px] border ${accent.badge}`}>

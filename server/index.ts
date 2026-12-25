@@ -19,6 +19,7 @@ import {
   validateStartupSecurity,
   verifyPasswordHash,
 } from './auth.js';
+import { fetchAppIcon } from './appIcons.js';
 import { clearBeszelMetricsCache } from './beszelMetrics.js';
 import { compressJsonResponses, openEventStream } from './compression.js';
 import { createDockerClient, invalidateServerCaches, TelemetryService } from './collectors.js';
@@ -383,6 +384,31 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
     } catch (err) {
       res.status(500).json({ error: errorMessage(err) });
     }
+  });
+
+  app.get('/api/apps/:appId/icon', async (req, res) => {
+    if (isReqDemo(req)) {
+      res.status(404).end();
+      return;
+    }
+    const appId = req.params.appId;
+    const allApps = [...config.apps, ...(telemetry.getLatestOverview()?.discoveredApps ?? [])];
+    const target = allApps.find((a) => a.id === appId);
+    if (!target) {
+      res.status(404).end();
+      return;
+    }
+    const icon = await fetchAppIcon(target);
+    if (!icon) {
+      res.setHeader('Cache-Control', 'public, max-age=300');
+      res.status(404).end();
+      return;
+    }
+    res.setHeader('Content-Type', icon.contentType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.send(icon.data);
   });
 
   app.post('/api/updates/check', async (_req, res) => {

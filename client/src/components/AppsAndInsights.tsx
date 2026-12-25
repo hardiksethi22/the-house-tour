@@ -27,7 +27,7 @@ import type {
   HostTelemetry,
   SanitizedServerConfig,
 } from '../../../shared/types';
-import { AppIcon, BrandMark, getBrandTint, hasBrandIcon } from './AppIcon';
+import { BrandMark, getBrandTint } from './AppIcon';
 import { AreaSparkline } from './ChartPrimitives';
 import { DetailSideCard } from './DetailSideCard';
 import {
@@ -816,7 +816,6 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
                       );
 
                   const brandTint = getBrandTint(app.id, app.icon);
-                  const useBrandMark = hasBrandIcon(app.id, app.icon);
                   const cKey = app.containerName ? containerKey(app.serverId, app.containerName) : null;
                   const isSelected = Boolean(cKey && selectedKeys.has(cKey));
                   const isBusy = Boolean(cKey && busyKeys.has(cKey));
@@ -871,7 +870,7 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
                         aria-hidden="true"
                         className="pointer-events-none absolute inset-x-4 top-0 h-px opacity-0 group-hover:opacity-70 transition-opacity duration-300"
                         style={{
-                          background: useBrandMark
+                          background: brandTint
                             ? `linear-gradient(90deg, transparent, ${brandTint}, transparent)`
                             : `linear-gradient(90deg, transparent, var(--accent-tint, #8ab4e8), transparent)`,
                         }}
@@ -888,27 +887,12 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
                         className="flex flex-1 items-center gap-3 min-w-0"
                       >
                         <div className="relative shrink-0">
-                          {useBrandMark ? (
-                            <BrandMark
-                              name={app.icon}
-                              appId={app.id}
-                              className={compact ? 'h-10 w-10' : 'h-12 w-12'}
-                              featured={attentionBadge?.label === 'Update'}
-                            />
-                          ) : (
-                            <div
-                              className={`flex ${
-                                compact ? 'h-10 w-10' : 'h-12 w-12'
-                              } items-center justify-center rounded-xl border bg-white/[0.03] ${
-                                attentionBadge?.label === 'Update'
-                                  ? 'ring-1 ring-amber-400/50'
-                                  : 'border-white/[0.06]'
-                              }`}
-                              style={{ '--accent-tint': brandTint } as React.CSSProperties}
-                            >
-                              <AppIcon name={app.icon} className="w-5 h-5" />
-                            </div>
-                          )}
+                          <BrandMark
+                            name={app.icon}
+                            appId={app.id}
+                            className={compact ? 'h-10 w-10' : 'h-12 w-12'}
+                            featured={attentionBadge?.label === 'Update'}
+                          />
                           <span
                             title={`${status.label}: ${privacy.redactText(status.reason)}`}
                             className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-[var(--bg-canvas,#0a0b0e)] ${status.dotClass}`}
