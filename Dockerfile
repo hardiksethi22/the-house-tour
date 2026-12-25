@@ -1,7 +1,8 @@
 # Multi-stage multi-arch build (linux/amd64 & linux/arm64)
 # The base image is pinned by multi-arch index digest for reproducible builds;
 # Dependabot (docker ecosystem) proposes digest bumps for security patches.
-FROM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS builder
+# Build arch-independent dist/ assets on the native host platform to avoid slow/stalled QEMU emulation.
+FROM --platform=$BUILDPLATFORM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS builder
 WORKDIR /app
 
 COPY package.json package-lock.json ./

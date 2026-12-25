@@ -196,11 +196,11 @@ export const LeftNavRail: React.FC<LeftNavRailProps> = ({
               title={`${displayBrand} · Go to Home`}
               className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer group"
             >
-              <span className="surface-chip flex h-8 w-8 shrink-0 items-center justify-center rounded-xl group-hover:border-white/30 transition">
+              <span className="surface-chip flex h-8 w-8 shrink-0 items-center justify-center rounded-xl group-hover:border-white/30 transition-colors duration-150">
                 <Network className="w-4 h-4 ink-1" />
               </span>
               {!slim && (
-                <span className="truncate text-sm font-semibold tracking-tight ink-1 group-hover:text-white transition">
+                <span className="truncate text-sm font-semibold tracking-tight ink-1 group-hover:text-white transition-colors duration-150">
                   {displayBrand}
                 </span>
               )}
@@ -306,7 +306,7 @@ export const LeftNavRail: React.FC<LeftNavRailProps> = ({
                         aria-current={active ? 'page' : undefined}
                         className={`group relative flex w-full items-center whitespace-nowrap ${
                           slim ? 'justify-center px-2 py-2.5' : 'justify-between gap-2 px-3 py-2'
-                        } rounded-xl text-[13px] font-medium transition cursor-pointer ${
+                        } rounded-xl text-[13px] font-medium transition-colors duration-150 ease-[var(--ease-out)] cursor-pointer ${
                           active
                             ? 'liquid-pill ink-1'
                             : 'ink-2 hover:ink-1 hover:bg-white/[0.045]'
