@@ -9,7 +9,7 @@ import {
   Position,
   ReactFlow,
   useReactFlow,
-  useStore,
+  useViewportStore,
   type Edge,
   type EdgeProps,
   type Node,
@@ -374,8 +374,8 @@ const POLICY_FIT = { padding: 0.06, maxZoom: 1 };
 
 const AutoFitPolicyGraph: React.FC<{ fitKey: string }> = ({ fitKey }) => {
   const { fitView } = useReactFlow();
-  const width = useStore((s) => s.width);
-  const height = useStore((s) => s.height);
+  const width = useViewportStore((s) => s.width);
+  const height = useViewportStore((s) => s.height);
   useEffect(() => {
     const t = window.setTimeout(() => {
       const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;

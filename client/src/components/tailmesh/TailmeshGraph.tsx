@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Background,
@@ -11,7 +11,7 @@ import {
   ReactFlow,
   useNodesState,
   useReactFlow,
-  useStore,
+  useViewportStore,
   type Edge,
   type EdgeMouseHandler,
   type EdgeProps,
@@ -449,13 +449,14 @@ const AutoFitView: React.FC<{
   /** Device to centre when the lit devices don't fit legibly. */
   anchorId: string;
   panToFocus: boolean;
-}> = ({ layoutKey, padding, focusKey, anchorId, panToFocus }) => {
+  containerRef: React.RefObject<HTMLDivElement | null>;
+}> = ({ layoutKey, padding, focusKey, anchorId, panToFocus, containerRef }) => {
   const { fitView, setCenter, getZoom, getNodesBounds } = useReactFlow();
-  const width = useStore((s) => s.width);
-  const height = useStore((s) => s.height);
-  const domNode = useStore((s) => s.domNode);
+  const width = useViewportStore((s) => s.width);
+  const height = useViewportStore((s) => s.height);
   useEffect(() => {
     const timer = window.setTimeout(() => {
+      const domNode = containerRef.current;
       const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
       const duration = reduceMotion ? 0 : 240;
       if (focusKey && panToFocus && domNode && window.matchMedia('(min-width: 640px)').matches) {
@@ -499,7 +500,7 @@ const AutoFitView: React.FC<{
       void fitView({ padding, maxZoom: 1, duration });
     }, 30);
     return () => window.clearTimeout(timer);
-  }, [fitView, setCenter, getZoom, getNodesBounds, layoutKey, padding, width, height, focusKey, anchorId, panToFocus, domNode]);
+  }, [fitView, setCenter, getZoom, getNodesBounds, layoutKey, padding, width, height, focusKey, anchorId, panToFocus, containerRef]);
   return null;
 };
 
@@ -520,6 +521,7 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
   );
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [springEnabled, setSpringEnabled] = useState(true);
+  const flowContainerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -875,6 +877,7 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
 
       {/* Interactive Canvas: sized to the drawing's aspect ratio so it opens readable, without dead space */}
       <div
+        ref={flowContainerRef}
         className={
           isFullscreen
             ? 'relative flex-1 min-h-0'
@@ -943,6 +946,7 @@ export const TailmeshGraph: React.FC<TailmeshGraphProps> = ({
             focusKey={focusKey}
             anchorId={selectedPeerId ?? ''}
             panToFocus={!staticCanvas}
+            containerRef={flowContainerRef}
           />
           <Background color="rgba(255,255,255,0.06)" gap={24} size={1} />
           {!staticCanvas && <Controls showInteractive={false} />}
