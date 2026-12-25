@@ -129,9 +129,12 @@ export function resolveCandidateKeys(server: ServerConfig, sshCfg: ParsedSshConf
       for (const entry of fs.readdirSync('/app/keys')) {
         if (
           entry.endsWith('.pub') ||
+          entry.endsWith('.bak') ||
+          entry.endsWith('.old') ||
+          entry.endsWith('.tmp') ||
           entry === 'config' ||
           entry.startsWith('known_hosts') ||
-          entry === 'authorized_keys'
+          entry.startsWith('authorized_keys')
         ) {
           continue;
         }
