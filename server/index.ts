@@ -702,7 +702,11 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
         return;
       }
 
-      const data = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      const rawBody: unknown = req.body;
+      const data =
+        typeof rawBody === 'object' && rawBody !== null && !Array.isArray(rawBody) && Buffer.isBuffer(rawBody)
+          ? Buffer.from(rawBody)
+          : Buffer.alloc(0);
       if (data.length > MAX_UPLOAD_BYTES) {
         res.status(413).json({
           error: `File exceeds ${Math.round(MAX_UPLOAD_BYTES / (1024 * 1024))} MB upload limit`,

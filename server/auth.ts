@@ -258,15 +258,20 @@ export function verifySessionToken(token?: string): { valid: boolean; user?: str
 
 const FORBIDDEN_COOKIE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
-export function parseCookieHeader(cookieHeader?: string): Record<string, string> {
-  const out: Record<string, string> = Object.create(null);
+export function parseCookieHeader(cookieHeader?: string): Map<string, string> {
+  const out = new Map<string, string>();
   if (!cookieHeader) return out;
   for (const part of cookieHeader.split(';')) {
     const idx = part.indexOf('=');
     if (idx <= 0) continue;
     const key = part.slice(0, idx).trim();
     const val = part.slice(idx + 1).trim();
-    if (key && !FORBIDDEN_COOKIE_KEYS.has(key)) out[key] = decodeURIComponent(val);
+    if (!key || FORBIDDEN_COOKIE_KEYS.has(key)) continue;
+    try {
+      out.set(key, decodeURIComponent(val));
+    } catch {
+      // ignore malformed percent-encoding
+    }
   }
   return out;
 }
@@ -302,7 +307,7 @@ export function evaluateRequestAuth(req: IncomingMessage): AuthEvaluation {
 
   if (passwordHash) {
     const cookies = parseCookieHeader(req.headers.cookie);
-    const session = verifySessionToken(cookies[SESSION_COOKIE_NAME]);
+    const session = verifySessionToken(cookies.get(SESSION_COOKIE_NAME));
     if (session.valid) {
       return { authenticated: true, mode: 'password', user: session.user };
     }

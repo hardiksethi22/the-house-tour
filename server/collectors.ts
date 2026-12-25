@@ -82,6 +82,23 @@ export type { TailscalePeerSourceKind } from './collectors/tailscaleOverview.js'
 
 const TAILSCALE_LOCAL_WATCH_MS = 2500;
 const APP_PROBE_CACHE_TTL_MS = 20 * 1000;
+const POLL_INTERVAL_BUCKETS_MS = [
+  3000, 4000, 5000, 6000, 8000, 10000, 12000, 15000, 20000, 25000, 30000, 45000, 60000,
+] as const;
+
+function snapPollIntervalMs(rawMs: number): (typeof POLL_INTERVAL_BUCKETS_MS)[number] {
+  const target = Number.isFinite(rawMs) ? Math.min(60000, Math.max(3000, rawMs)) : 15000;
+  let best: (typeof POLL_INTERVAL_BUCKETS_MS)[number] = POLL_INTERVAL_BUCKETS_MS[0];
+  let bestDiff = Math.abs(target - best);
+  for (const bucket of POLL_INTERVAL_BUCKETS_MS) {
+    const diff = Math.abs(target - bucket);
+    if (diff < bestDiff) {
+      best = bucket;
+      bestDiff = diff;
+    }
+  }
+  return best;
+}
 const lastContainerIdsByServer = new Map<string, string[]>();
 const lastDiscoveredAppsByKey = new Map<string, AppConfig>();
 const prevTailnetOnline = new Map<string, boolean>();
@@ -403,7 +420,7 @@ export class TelemetryService {
   }
 
   setPollIntervalMs(ms: number): void {
-    this.pollIntervalMs = Math.min(60000, Math.max(3000, ms));
+    this.pollIntervalMs = snapPollIntervalMs(ms);
     if (this.pollingEnabled && this.listeners.size > 0 && !this.inFlight) {
       this.scheduleNext();
     }
@@ -496,7 +513,7 @@ export class TelemetryService {
       this.timer = null;
     }
     if (!this.pollingEnabled || this.listeners.size === 0) return;
-    const safeDelayMs = Math.min(60000, Math.max(3000, Math.round(Number(this.pollIntervalMs) || 15000)));
+    const safeDelayMs = snapPollIntervalMs(this.pollIntervalMs);
     this.timer = setTimeout(() => {
       this.timer = null;
       void this.tickAndNotify();

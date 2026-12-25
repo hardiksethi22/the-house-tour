@@ -385,7 +385,11 @@ function canUseLocalHostFs(server: ServerConfig): boolean {
 
 export async function canonicalizeLocalDiskPath(hostRoot: string, rawVPath: string): Promise<string> {
   const lexicalDiskPath = resolveLocalDiskPath(hostRoot, rawVPath);
-  const rootReal = await withFsTimeout(fs.promises.realpath(hostRoot), FS_OP_TIMEOUT_MS, 'Resolving host root');
+  const absRoot = path.resolve(hostRoot);
+  if (absRoot !== '/' && lexicalDiskPath !== absRoot && !lexicalDiskPath.startsWith(`${absRoot}${path.sep}`)) {
+    throw new Error('Invalid filesystem path');
+  }
+  const rootReal = await withFsTimeout(fs.promises.realpath(absRoot), FS_OP_TIMEOUT_MS, 'Resolving host root');
   const diskReal = await withFsTimeout(fs.promises.realpath(lexicalDiskPath), FS_OP_TIMEOUT_MS, `Resolving ${rawVPath}`);
   const rootPrefix = rootReal === '/' ? '/' : `${rootReal}/`;
   if (diskReal !== rootReal && !diskReal.startsWith(rootPrefix)) {
@@ -617,6 +621,7 @@ export async function uploadLocalFile(
   const vTarget = path.posix.join(vDir, filename);
 
   let resolvedDest = '';
+  let allowedPrefix = '';
   try {
     const dirDiskPath = await canonicalizeLocalDiskPath(hostRoot, vDir);
     const dirStat = await withFsTimeout(fs.promises.stat(dirDiskPath), FS_OP_TIMEOUT_MS, `Stat ${vDir}`);
@@ -626,8 +631,8 @@ export async function uploadLocalFile(
 
     const destDiskPath = path.join(dirDiskPath, filename);
     resolvedDest = path.resolve(destDiskPath);
-    const prefix = dirDiskPath === '/' ? '/' : `${dirDiskPath}/`;
-    if (!resolvedDest.startsWith(prefix)) {
+    allowedPrefix = dirDiskPath === '/' ? '/' : `${dirDiskPath}/`;
+    if (!resolvedDest.startsWith(allowedPrefix)) {
       throw new Error('Invalid upload destination path');
     }
 
@@ -663,7 +668,10 @@ export async function uploadLocalFile(
     }
     if (code === 'EEXIST') {
       // POSIX O_CREAT|O_EXCL|O_NOFOLLOW reports EEXIST even when the existing entry is a symlink or directory.
-      const existingStat = resolvedDest ? await fs.promises.lstat(resolvedDest).catch(() => null) : null;
+      const existingStat =
+        resolvedDest && allowedPrefix && resolvedDest.startsWith(allowedPrefix)
+          ? await fs.promises.lstat(resolvedDest).catch(() => null)
+          : null;
       if (existingStat?.isSymbolicLink()) {
         throw new Error(`Refusing to overwrite symlink (${vTarget})`, { cause: err });
       }
