@@ -1,9 +1,12 @@
-import dns from 'node:dns';
-import http from 'node:http';
-import https from 'node:https';
-import net from 'node:net';
+import type http from 'node:http';
 import type { AppConfig } from '../shared/types.js';
-import { decideTlsFallback } from './httpProbe.js';
+import {
+  decideTlsFallback,
+  fetchBinaryWithPinnedTls,
+  isTlsCertError,
+  resolveHostAddresses,
+  type BinaryHttpResult,
+} from './httpProbe.js';
 
 /** Upper bound on fetched icon payloads and HTML documents scanned for icon links. */
 export const MAX_ICON_BYTES = 256 * 1024;
@@ -15,17 +18,18 @@ const HIT_TTL_MS = 60 * 60 * 1000;
 const MISS_TTL_MS = 5 * 60 * 1000;
 const MAX_CACHE_ENTRIES = 128;
 
-const SELF_SIGNED_CERT_CODES = new Set([
-  'DEPTH_ZERO_SELF_SIGNED_CERT',
-  'SELF_SIGNED_CERT_IN_CHAIN',
-  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
-  'CERT_HAS_EXPIRED',
-  'ERR_TLS_CERT_ALTNAME_INVALID',
-]);
-
 const FALLBACK_ICON_PATHS = ['/favicon.svg', '/apple-touch-icon.png', '/favicon.png', '/favicon.ico'] as const;
 
 const ICON_ACCEPT_HEADER = 'image/svg+xml,image/png,image/webp,image/gif,image/jpeg,image/x-icon,image/*;q=0.8,*/*;q=0.1';
+
+const HTML_ENTITIES = new Map<string, string>([
+  ['amp', '&'],
+  ['quot', '"'],
+  ['#39', "'"],
+  ['apos', "'"],
+  ['lt', '<'],
+  ['gt', '>'],
+]);
 
 export interface AppIconAsset {
   data: Buffer;
@@ -35,13 +39,6 @@ export interface AppIconAsset {
 interface CacheEntry {
   asset: AppIconAsset | null;
   expiresAt: number;
-}
-
-interface BinaryFetchResult {
-  ok: boolean;
-  status: number;
-  headers: Headers | http.IncomingHttpHeaders;
-  data: Buffer;
 }
 
 const iconCache = new Map<string, CacheEntry>();
@@ -152,12 +149,7 @@ export function detectImageMimeType(buf: Buffer): string | null {
 }
 
 function decodeHtmlEntities(input: string): string {
-  return input
-    .replace(/&amp;/gi, '&')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&apos;/gi, "'")
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>');
+  return input.replace(/&(amp|quot|#39|apos|lt|gt);/gi, (match, name: string) => HTML_ENTITIES.get(name.toLowerCase()) ?? match);
 }
 
 function parseAttributes(tag: string): Map<string, string> {
@@ -279,17 +271,6 @@ export function extractIconCandidates(html: string, baseUrl: string): string[] {
   return out;
 }
 
-async function resolveHostAddresses(hostname: string): Promise<Array<{ address: string; family: number }>> {
-  const bare = hostname.replace(/^\[|\]$/g, '');
-  const family = net.isIP(bare);
-  if (family) return [{ address: bare, family }];
-  try {
-    return await dns.promises.lookup(bare, { all: true });
-  } catch {
-    return [];
-  }
-}
-
 async function readStreamBounded(res: Response, maxBytes: number): Promise<Buffer | null> {
   if (!res.body) return Buffer.alloc(0);
   const reader = res.body.getReader();
@@ -312,77 +293,7 @@ async function readStreamBounded(res: Response, maxBytes: number): Promise<Buffe
   return Buffer.concat(chunks);
 }
 
-function fetchBinaryNode(
-  url: URL,
-  accept: string,
-  maxBytes: number,
-  pinnedAddress?: { address: string; family: number },
-): Promise<BinaryFetchResult | null> {
-  return new Promise((resolve) => {
-    const transport = url.protocol === 'https:' ? https : http;
-    let settled = false;
-    const finish = (res: BinaryFetchResult | null) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve(res);
-    };
-
-    const req = transport.request(
-      url,
-      {
-        method: 'GET',
-        headers: { accept },
-        timeout: REQUEST_TIMEOUT_MS,
-        ...(url.protocol === 'https:' ? { rejectUnauthorized: false } : {}),
-        ...(pinnedAddress
-          ? {
-              lookup: ((_host: string, opts: dns.LookupOptions, cb: (...args: unknown[]) => void) => {
-                if (opts?.all) cb(null, [pinnedAddress]);
-                else cb(null, pinnedAddress.address, pinnedAddress.family);
-              }) as unknown as typeof dns.lookup,
-            }
-          : {}),
-      },
-      (res) => {
-        const status = res.statusCode ?? 0;
-        const contentLen = Number(res.headers['content-length']);
-        if (Number.isFinite(contentLen) && contentLen > maxBytes) {
-          res.resume();
-          finish(null);
-          return;
-        }
-        const chunks: Buffer[] = [];
-        let total = 0;
-        res.on('data', (chunk: Buffer) => {
-          total += chunk.length;
-          if (total > maxBytes) {
-            res.destroy();
-            finish(null);
-            return;
-          }
-          chunks.push(chunk);
-        });
-        res.on('end', () => {
-          finish({
-            ok: status >= 200 && status < 300,
-            status,
-            headers: res.headers,
-            data: Buffer.concat(chunks),
-          });
-        });
-        res.on('error', () => finish(null));
-      },
-    );
-
-    const timer = setTimeout(() => req.destroy(new Error('timeout')), REQUEST_TIMEOUT_MS);
-    req.on('timeout', () => req.destroy(new Error('timeout')));
-    req.on('error', () => finish(null));
-    req.end();
-  });
-}
-
-async function fetchHop(url: URL, accept: string, maxBytes: number): Promise<BinaryFetchResult | null> {
+async function fetchHop(url: URL, accept: string, maxBytes: number): Promise<BinaryHttpResult | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
@@ -406,17 +317,10 @@ async function fetchHop(url: URL, accept: string, maxBytes: number): Promise<Bin
     return { ok: res.ok, status: res.status, headers: res.headers, data };
   } catch (err) {
     clearTimeout(timer);
-    if (url.protocol === 'https:') {
-      const code = extractCauseCode(err);
-      const msg = extractCauseMessage(err);
-      const isTlsError =
-        (code && SELF_SIGNED_CERT_CODES.has(code)) ||
-        /self[- ]signed|certificate|altname/i.test(msg);
-      if (isTlsError) {
-        const decision = decideTlsFallback(await resolveHostAddresses(url.hostname), { accept });
-        if (decision.allowed) {
-          return fetchBinaryNode(url, accept, maxBytes, decision.pinnedAddress);
-        }
+    if (url.protocol === 'https:' && isTlsCertError(extractCauseCode(err), extractCauseMessage(err))) {
+      const decision = decideTlsFallback(await resolveHostAddresses(url.hostname), { accept });
+      if (decision.allowed) {
+        return fetchBinaryWithPinnedTls(url, { accept }, REQUEST_TIMEOUT_MS, maxBytes, decision.pinnedAddress);
       }
     }
     return null;
@@ -429,7 +333,7 @@ async function fetchSameHost(
   startUrl: URL,
   accept: string,
   maxBytes: number,
-): Promise<{ finalUrl: URL; res: BinaryFetchResult } | null> {
+): Promise<{ finalUrl: URL; res: BinaryHttpResult } | null> {
   const originHost = startUrl.hostname.toLowerCase();
   let current = startUrl;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
@@ -452,15 +356,15 @@ async function fetchIconFromBaseUrl(baseUrl: string): Promise<AppIconAsset | nul
   const start = parseHttpUrl(baseUrl);
   if (!start) return null;
 
-  let candidates: string[] = [];
-  let htmlFinalUrl = start;
   const page = await fetchSameHost(start, 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.1', MAX_HTML_BYTES);
-  if (page) {
-    htmlFinalUrl = page.finalUrl;
-    const contentType = (getHeaderValue(page.res.headers, 'content-type') ?? '').toLowerCase();
-    if (page.res.ok && page.res.data.length > 0 && (!contentType || contentType.includes('html'))) {
-      candidates = extractIconCandidates(page.res.data.toString('utf8'), page.finalUrl.href);
-    }
+  // Fail fast when the host is unreachable/stopped/ACL-blocked instead of waiting on 4 fallback timeouts.
+  if (!page) return null;
+
+  const htmlFinalUrl = page.finalUrl;
+  let candidates: string[] = [];
+  const contentType = (getHeaderValue(page.res.headers, 'content-type') ?? '').toLowerCase();
+  if (page.res.ok && page.res.data.length > 0 && (!contentType || contentType.includes('html'))) {
+    candidates = extractIconCandidates(page.res.data.toString('utf8'), page.finalUrl.href);
   }
   if (candidates.length === 0) {
     candidates = extractIconCandidates('', htmlFinalUrl.href);

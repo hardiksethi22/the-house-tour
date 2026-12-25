@@ -25,6 +25,13 @@ export interface HttpProbeResult {
   errorMessage?: string;
 }
 
+export interface BinaryHttpResult {
+  ok: boolean;
+  status: number;
+  headers: Headers | http.IncomingHttpHeaders;
+  data: Buffer;
+}
+
 function extractCauseCode(err: unknown): string | undefined {
   if (!err || typeof err !== 'object') return undefined;
   const e = err as { code?: string; cause?: { code?: string } };
@@ -96,7 +103,115 @@ export function decideTlsFallback(
   };
 }
 
-async function resolveHostAddresses(hostname: string): Promise<Array<{ address: string; family: number }>> {
+export function isTlsCertError(code: string | undefined, message: string): boolean {
+  return (
+    Boolean(code && SELF_SIGNED_CERT_CODES.has(code)) ||
+    /self[- ]signed|certificate|altname/i.test(message)
+  );
+}
+
+/**
+ * Fetches a raw binary HTTP(S) resource with the same private/tailnet self-signed
+ * TLS fallback policy as `probeHttpEndpoint`, rejecting bodies above `maxBytes`.
+ */
+export function fetchBinaryWithPinnedTls(
+  url: URL,
+  headers: Record<string, string>,
+  timeoutMs: number,
+  maxBytes: number,
+  pinnedAddress?: { address: string; family: number },
+  options: { readBody?: boolean; truncate?: boolean } = {},
+): Promise<BinaryHttpResult | null> {
+  const readBody = options.readBody ?? true;
+  const truncate = options.truncate ?? false;
+  return new Promise((resolve) => {
+    const transport = url.protocol === 'https:' ? https : http;
+    let settled = false;
+    const finish = (res: BinaryHttpResult | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(res);
+    };
+
+    const req = transport.request(
+      url,
+      {
+        method: 'GET',
+        headers,
+        timeout: timeoutMs,
+        ...(url.protocol === 'https:' ? { rejectUnauthorized: false } : {}),
+        ...(pinnedAddress
+          ? {
+              lookup: ((_host: string, opts: dns.LookupOptions, cb: (...args: unknown[]) => void) => {
+                if (opts?.all) cb(null, [pinnedAddress]);
+                else cb(null, pinnedAddress.address, pinnedAddress.family);
+              }) as unknown as typeof dns.lookup,
+            }
+          : {}),
+      },
+      (res) => {
+        const status = res.statusCode ?? 0;
+        if (!readBody) {
+          res.resume();
+          finish({ ok: status > 0 && status < 400, status, headers: res.headers, data: Buffer.alloc(0) });
+          return;
+        }
+        const contentLen = Number(res.headers['content-length']);
+        if (!truncate && Number.isFinite(contentLen) && contentLen > maxBytes) {
+          res.resume();
+          finish(null);
+          return;
+        }
+        const chunks: Buffer[] = [];
+        let total = 0;
+        res.on('data', (chunk: Buffer) => {
+          if (truncate) {
+            const remaining = maxBytes - total;
+            if (chunk.length >= remaining) {
+              chunks.push(chunk.subarray(0, remaining));
+              total = maxBytes;
+              finish({
+                ok: status >= 200 && status < 300,
+                status,
+                headers: res.headers,
+                data: Buffer.concat(chunks),
+              });
+              res.destroy();
+              return;
+            }
+            chunks.push(chunk);
+            total += chunk.length;
+            return;
+          }
+          total += chunk.length;
+          if (total > maxBytes) {
+            res.destroy();
+            finish(null);
+            return;
+          }
+          chunks.push(chunk);
+        });
+        res.on('end', () => {
+          finish({
+            ok: status >= 200 && status < 300,
+            status,
+            headers: res.headers,
+            data: Buffer.concat(chunks),
+          });
+        });
+        res.on('error', () => finish(null));
+      },
+    );
+
+    const timer = setTimeout(() => req.destroy(new Error('timeout')), timeoutMs);
+    req.on('timeout', () => req.destroy(new Error('timeout')));
+    req.on('error', () => finish(null));
+    req.end();
+  });
+}
+
+export async function resolveHostAddresses(hostname: string): Promise<Array<{ address: string; family: number }>> {
   const bare = hostname.replace(/^\[|\]$/g, '');
   const family = net.isIP(bare);
   if (family) return [{ address: bare, family }];
@@ -132,111 +247,35 @@ async function readResponseBodyBounded(res: Response, maxBytes: number): Promise
   return Buffer.concat(chunks).toString('utf8');
 }
 
-function requestWithNodeHttps(
+async function requestWithNodeHttps(
   urlStr: string,
   headers: Record<string, string>,
   timeoutMs: number,
   readBody: boolean,
   pinnedAddress?: { address: string; family: number },
 ): Promise<HttpProbeResult> {
-  return new Promise((resolve) => {
-    let parsed: URL;
-    try {
-      parsed = new URL(urlStr);
-    } catch {
-      resolve({ ok: false, status: 0, errorMessage: 'Invalid URL' });
-      return;
-    }
-
-    const transport = parsed.protocol === 'https:' ? https : http;
-    let settled = false;
-    const finish = (res: HttpProbeResult) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve(res);
-    };
-
-    const req = transport.request(
-      parsed,
-      {
-        method: 'GET',
-        headers,
-        timeout: timeoutMs,
-        ...(parsed.protocol === 'https:' ? { rejectUnauthorized: false } : {}),
-        ...(pinnedAddress
-          ? {
-              lookup: ((_host: string, opts: dns.LookupOptions, cb: (...args: unknown[]) => void) => {
-                if (opts?.all) cb(null, [pinnedAddress]);
-                else cb(null, pinnedAddress.address, pinnedAddress.family);
-              }) as unknown as typeof dns.lookup,
-            }
-          : {}),
-      },
-      (res) => {
-        const status = res.statusCode ?? 0;
-        if (!readBody) {
-          res.resume();
-          finish({ ok: status > 0 && status < 400, status, selfSigned: parsed.protocol === 'https:' });
-          return;
-        }
-        const chunks: Buffer[] = [];
-        let total = 0;
-        res.on('data', (chunk: Buffer) => {
-          const remaining = MAX_PROBE_BODY_BYTES - total;
-          if (chunk.length >= remaining) {
-            chunks.push(chunk.subarray(0, remaining));
-            total = MAX_PROBE_BODY_BYTES;
-            finish({
-              ok: status >= 200 && status < 300,
-              status,
-              bodyText: Buffer.concat(chunks).toString('utf8'),
-              selfSigned: parsed.protocol === 'https:',
-            });
-            res.destroy();
-            return;
-          }
-          chunks.push(chunk);
-          total += chunk.length;
-        });
-        res.on('end', () => {
-          finish({
-            ok: status >= 200 && status < 300,
-            status,
-            bodyText: Buffer.concat(chunks).toString('utf8'),
-            selfSigned: parsed.protocol === 'https:',
-          });
-        });
-        res.on('error', (err) => {
-          finish({
-            ok: false,
-            status: 0,
-            errorCode: extractCauseCode(err),
-            errorMessage: extractCauseMessage(err),
-          });
-        });
-      },
-    );
-
-    const timer = setTimeout(() => {
-      req.destroy(new Error(`Timeout (${(timeoutMs / 1000).toFixed(1)}s)`));
-    }, timeoutMs);
-
-    req.on('timeout', () => {
-      req.destroy(new Error(`Timeout (${(timeoutMs / 1000).toFixed(1)}s)`));
-    });
-
-    req.on('error', (err) => {
-      finish({
-        ok: false,
-        status: 0,
-        errorCode: extractCauseCode(err),
-        errorMessage: extractCauseMessage(err),
-      });
-    });
-
-    req.end();
+  let parsed: URL;
+  try {
+    parsed = new URL(urlStr);
+  } catch {
+    return { ok: false, status: 0, errorMessage: 'Invalid URL' };
+  }
+  const res = await fetchBinaryWithPinnedTls(parsed, headers, timeoutMs, MAX_PROBE_BODY_BYTES, pinnedAddress, {
+    readBody,
+    truncate: true,
   });
+  if (!res) {
+    return { ok: false, status: 0, errorMessage: `Timeout (${(timeoutMs / 1000).toFixed(1)}s)` };
+  }
+  if (!readBody) {
+    return { ok: res.status > 0 && res.status < 400, status: res.status, selfSigned: parsed.protocol === 'https:' };
+  }
+  return {
+    ok: res.ok,
+    status: res.status,
+    bodyText: res.data.toString('utf8'),
+    selfSigned: parsed.protocol === 'https:',
+  };
 }
 
 export async function probeHttpEndpoint(

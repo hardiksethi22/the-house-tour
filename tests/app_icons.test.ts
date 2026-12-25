@@ -85,7 +85,7 @@ describe('live app icon fetching and endpoint', () => {
   let upstreamPort = 0;
   let appServer: http.Server;
   let appPort = 0;
-  let hits: Record<string, number> = {};
+  let hits = new Map<string, number>();
 
   const makeConfig = (demoMode: boolean): HomelabConfig => ({
     brand: { name: 'Test', subtitle: 'Sub', defaultBackdrop: 'graphite', showMascots: false },
@@ -150,7 +150,7 @@ describe('live app icon fetching and endpoint', () => {
   beforeAll(async () => {
     upstream = http.createServer((req, res) => {
       const reqPath = req.url ?? '/';
-      hits[reqPath] = (hits[reqPath] ?? 0) + 1;
+      hits.set(reqPath, (hits.get(reqPath) ?? 0) + 1);
 
       if (reqPath === '/png-app/') {
         res.writeHead(302, { Location: '/png-app/login' });
@@ -219,7 +219,7 @@ describe('live app icon fetching and endpoint', () => {
 
   beforeEach(() => {
     clearAppIconCache();
-    hits = {};
+    hits = new Map();
   });
 
   afterAll(async () => {
@@ -238,7 +238,7 @@ describe('live app icon fetching and endpoint', () => {
 
     const second = await httpGet(appPort, '/api/apps/png-app/icon');
     expect(second.status).toBe(200);
-    expect(hits['/assets/app.png']).toBe(1);
+    expect(hits.get('/assets/app.png')).toBe(1);
   });
 
   it('sniffs ICO bytes when Content-Type is omitted and supports inline data:image/svg+xml URIs', async () => {
@@ -266,7 +266,7 @@ describe('live app icon fetching and endpoint', () => {
 
     const demo = await httpGet(appPort, '/api/apps/png-app/icon?demo=1');
     expect(demo.status).toBe(404);
-    expect(hits['/png-app/']).toBeUndefined();
+    expect(hits.get('/png-app/')).toBeUndefined();
   });
 
   it('refuses cross-host redirects', async () => {
@@ -282,5 +282,7 @@ describe('live app icon fetching and endpoint', () => {
     };
     const result = await fetchAppIcon(crossApp);
     expect(result).toBeNull();
+    // Cross-host redirect aborts immediately without probing fallback favicon paths.
+    expect(hits.get('/favicon.ico')).toBeUndefined();
   });
 });
