@@ -4,6 +4,7 @@ import type {
   HostTelemetry,
   ServerConfig,
 } from '../shared/types.js';
+import { probeHttpEndpoint } from './httpProbe.js';
 import { getSecretCredentials, getSecretValue } from './secrets.js';
 
 export interface BeszelSystemRecord {
@@ -99,22 +100,21 @@ function resolveBeszelEndpointAndCreds(config: HomelabConfig): {
 }
 
 async function authenticateBeszel(baseUrl: string, email: string, password: string): Promise<string | null> {
-  let authUrl: URL;
-  try {
-    authUrl = new URL(`${baseUrl}/api/collections/users/auth-with-password`);
-  } catch {
-    return null;
-  }
-  if (authUrl.protocol !== 'http:' && authUrl.protocol !== 'https:') return null;
-  const res = await fetch(authUrl, {
+  const res = await probeHttpEndpoint(`${baseUrl}/api/collections/users/auth-with-password`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ identity: email, password }),
-    signal: AbortSignal.timeout(2000),
+    timeoutMs: 2000,
+    readBody: true,
+    allowSelfSignedFallback: true,
   });
   if (!res.ok) return null;
-  const body = (await res.json()) as { token?: string };
-  return body.token || null;
+  try {
+    const body = JSON.parse(res.bodyText || '{}') as { token?: string };
+    return body.token || null;
+  } catch {
+    return null;
+  }
 }
 
 async function fetchBeszelCollections(config: HomelabConfig): Promise<{
@@ -146,13 +146,17 @@ async function fetchBeszelCollections(config: HomelabConfig): Promise<{
 
   const fetchWithAuth = async (authToken: string) => {
     const [sysRes, statsRes] = await Promise.all([
-      fetch(`${creds.baseUrl}/api/collections/systems/records?perPage=30`, {
+      probeHttpEndpoint(`${creds.baseUrl}/api/collections/systems/records?perPage=30`, {
         headers: { Authorization: authToken },
-        signal: AbortSignal.timeout(2000),
+        timeoutMs: 2000,
+        readBody: true,
+        allowSelfSignedFallback: true,
       }),
-      fetch(`${creds.baseUrl}/api/collections/system_stats/records?perPage=30&sort=-created`, {
+      probeHttpEndpoint(`${creds.baseUrl}/api/collections/system_stats/records?perPage=30&sort=-created`, {
         headers: { Authorization: authToken },
-        signal: AbortSignal.timeout(2000),
+        timeoutMs: 2000,
+        readBody: true,
+        allowSelfSignedFallback: true,
       }),
     ]);
     return { sysRes, statsRes };
@@ -168,16 +172,25 @@ async function fetchBeszelCollections(config: HomelabConfig): Promise<{
   }
 
   if (!sysRes.ok) return null;
-  const sysJson = (await sysRes.json()) as { items?: BeszelSystemRecord[] };
+  let sysJson: { items?: BeszelSystemRecord[] };
+  try {
+    sysJson = JSON.parse(sysRes.bodyText || '{}') as { items?: BeszelSystemRecord[] };
+  } catch {
+    return null;
+  }
   const systems = Array.isArray(sysJson.items) ? sysJson.items : [];
 
   const statsBySystemId = new Map<string, BeszelStatsRecord>();
   if (statsRes.ok) {
-    const statsJson = (await statsRes.json()) as { items?: BeszelStatsRecord[] };
-    for (const item of statsJson.items || []) {
-      if (item.system && !statsBySystemId.has(item.system)) {
-        statsBySystemId.set(item.system, item);
+    try {
+      const statsJson = JSON.parse(statsRes.bodyText || '{}') as { items?: BeszelStatsRecord[] };
+      for (const item of statsJson.items || []) {
+        if (item.system && !statsBySystemId.has(item.system)) {
+          statsBySystemId.set(item.system, item);
+        }
       }
+    } catch {
+      // ignore invalid stats JSON
     }
   }
 

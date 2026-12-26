@@ -1668,7 +1668,7 @@ export function buildStaticDemoJobsSnapshot(cfg: SanitizedHomelabConfig): JobsSn
         kind: 'cron',
         scope: 'user',
         schedule: '0 4 * * 0',
-        command: '/usr/bin/python3 ~/bin/docker-autoupdate.py --schedule-utc sun@04:00',
+        command: '/usr/bin/python3 ~/bin/docker-autoupdate.py --schedule-utc sun@04:00 >> ~/.local/state/docker-autoupdate/cron.log 2>&1',
         target: 'docker-autoupdate-home',
         enabled: true,
         status: 'active',

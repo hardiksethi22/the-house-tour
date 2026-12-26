@@ -224,6 +224,28 @@ def inspect_running_and_stopped_containers() -> list[dict[str, Any]]:
         return []
 
 
+def find_unsupported_standalone_features(
+    container: dict[str, Any],
+    old_image: dict[str, Any] | None,
+) -> list[str]:
+    """Identify container settings that cannot be faithfully replayed via docker run/create."""
+    reasons: list[str] = []
+    cfg = container.get("Config") or {}
+    host_cfg = container.get("HostConfig") or {}
+    old_cfg = (old_image or {}).get("Config") or {}
+
+    if host_cfg.get("DeviceRequests"):
+        reasons.append("GPU/device requests")
+    entrypoint = cfg.get("Entrypoint")
+    if entrypoint != old_cfg.get("Entrypoint") and isinstance(entrypoint, list) and len(entrypoint) > 1:
+        reasons.append("multi-arg entrypoint")
+    for m in container.get("Mounts") or []:
+        if m.get("Type") == "volume" and not m.get("Name"):
+            reasons.append("anonymous volume")
+            break
+    return reasons
+
+
 def build_standalone_run_args(
     container: dict[str, Any],
     old_image: dict[str, Any] | None,
@@ -239,6 +261,7 @@ def build_standalone_run_args(
     old_cfg = (old_image or {}).get("Config") or {}
     old_env_set = set(old_cfg.get("Env") or [])
     old_env_keys = {e.split("=", 1)[0]: e for e in old_env_set if "=" in e}
+    old_labels = old_cfg.get("Labels") or {}
 
     args: list[str] = (
         ["docker", "run", "-d", "--name", name] if start else ["docker", "create", "--name", name]
@@ -256,10 +279,75 @@ def build_standalone_run_args(
     if net_mode and net_mode != "default":
         args.extend(["--network", net_mode])
 
+    if cfg.get("Hostname") and len(cfg.get("Hostname", "")) != 12:
+        args.extend(["--hostname", cfg["Hostname"]])
+    if cfg.get("Domainname"):
+        args.extend(["--domainname", cfg["Domainname"]])
+    if cfg.get("StopSignal") and cfg.get("StopSignal") != old_cfg.get("StopSignal"):
+        args.extend(["--stop-signal", str(cfg["StopSignal"])])
+    if cfg.get("StopTimeout") is not None and cfg.get("StopTimeout") != old_cfg.get("StopTimeout"):
+        args.extend(["--stop-timeout", str(cfg["StopTimeout"])])
+
     if host_cfg.get("Privileged"):
         args.append("--privileged")
     if host_cfg.get("ReadonlyRootfs"):
         args.append("--read-only")
+    if host_cfg.get("Runtime"):
+        args.extend(["--runtime", str(host_cfg["Runtime"])])
+    if host_cfg.get("IpcMode") and host_cfg.get("IpcMode") != "private":
+        args.extend(["--ipc", str(host_cfg["IpcMode"])])
+    if host_cfg.get("PidMode"):
+        args.extend(["--pid", str(host_cfg["PidMode"])])
+    if host_cfg.get("UTSMode"):
+        args.extend(["--uts", str(host_cfg["UTSMode"])])
+    if host_cfg.get("ShmSize") and int(host_cfg["ShmSize"]) != 67108864:
+        args.extend(["--shm-size", str(host_cfg["ShmSize"])])
+    if host_cfg.get("Memory"):
+        args.extend(["--memory", str(host_cfg["Memory"])])
+    if host_cfg.get("NanoCpus"):
+        cpus = float(host_cfg["NanoCpus"]) / 1_000_000_000.0
+        args.extend(["--cpus", f"{cpus:g}"])
+    if host_cfg.get("CpusetCpus"):
+        args.extend(["--cpuset-cpus", str(host_cfg["CpusetCpus"])])
+    if host_cfg.get("PidsLimit") and int(host_cfg["PidsLimit"]) > 0:
+        args.extend(["--pids-limit", str(host_cfg["PidsLimit"])])
+
+    for grp in host_cfg.get("GroupAdd") or []:
+        args.extend(["--group-add", str(grp)])
+    for ulim in host_cfg.get("Ulimits") or []:
+        u_name = ulim.get("Name")
+        u_soft = ulim.get("Soft")
+        u_hard = ulim.get("Hard")
+        if u_name and u_soft is not None and u_hard is not None:
+            args.extend(["--ulimit", f"{u_name}={u_soft}:{u_hard}"])
+
+    log_cfg = host_cfg.get("LogConfig") or {}
+    if log_cfg.get("Type"):
+        args.extend(["--log-driver", str(log_cfg["Type"])])
+        for lk, lv in (log_cfg.get("Config") or {}).items():
+            args.extend(["--log-opt", f"{lk}={lv}"])
+
+    for k, v in (cfg.get("Labels") or {}).items():
+        if old_labels.get(k) == v:
+            continue
+        args.extend(["--label", f"{k}={v}"])
+
+    hc = cfg.get("Healthcheck") or {}
+    if hc and hc != (old_cfg.get("Healthcheck") or {}):
+        test = hc.get("Test") or []
+        if test == ["NONE"]:
+            args.append("--no-healthcheck")
+        elif len(test) >= 2 and test[0] in ("CMD-SHELL", "CMD"):
+            cmd_str = test[1] if test[0] == "CMD-SHELL" else " ".join(test[1:])
+            args.extend(["--health-cmd", cmd_str])
+            if hc.get("Interval"):
+                args.extend(["--health-interval", f"{int(hc['Interval']) // 1_000_000_000}s"])
+            if hc.get("Timeout"):
+                args.extend(["--health-timeout", f"{int(hc['Timeout']) // 1_000_000_000}s"])
+            if hc.get("StartPeriod"):
+                args.extend(["--health-start-period", f"{int(hc['StartPeriod']) // 1_000_000_000}s"])
+            if hc.get("Retries"):
+                args.extend(["--health-retries", str(hc["Retries"])])
 
     for cap in host_cfg.get("CapAdd") or []:
         args.extend(["--cap-add", cap])
@@ -650,6 +738,14 @@ def run_autoupdate(args: argparse.Namespace) -> int:
                     old_img_obj = parsed_img[0] if isinstance(parsed_img, list) and parsed_img else None
                 except json.JSONDecodeError:
                     old_img_obj = None
+
+            unsupported = find_unsupported_standalone_features(c, old_img_obj)
+            if unsupported:
+                pinned.append({
+                    "name": cname,
+                    "image": f"{image} (skipped: {', '.join(unsupported)})",
+                })
+                continue
 
             run_args, extra_nets = build_standalone_run_args(c, old_img_obj, image, start=is_running_now)
             rm_res = run_cmd(["docker", "rm", "-f", cname], timeout=30)

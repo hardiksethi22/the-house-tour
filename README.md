@@ -37,6 +37,7 @@ infrastructure. Press `⌘⇧P` / `Ctrl+Shift+P` there to see Privacy Mode.
 | **Tailmesh** | Your tailnet as a live graph: direct and relayed (DERP) connections, subnet routers, offline peers, on-demand `tailscale ping`, and a reachability matrix derived from your ACL policy. |
 | **Security Audit** | Read-only checks across hosts: firewall exposure, effective `sshd` settings, wildcard listeners, Docker socket exposure and your own isolation assertions. Each finding has evidence, history and copyable remediation commands. Findings can be acknowledged with an expiry. |
 | **Servers & Disks** | Per-host hardware, disk and NFS mount health, and SMART status where it is available. |
+| **Jobs** | Scheduled job viewer and manager for systemd timers and user crontabs: trigger, stop, pause, edit, inspect logs, and edit scripts (disabled in `READ_ONLY` mode; PIN-gated when `HOMELAB_TERMINAL_PIN` is set). |
 | **Files** | A file browser for configured hosts with previews, downloads and uploads, guarded against path traversal and symlink escapes. Uploads never silently replace an existing file. Sensitive files (`.env`, private keys and tokens) are refused by default. |
 | **Terminals** | In-browser SSH sessions to configured hosts, with strict host-key verification, idle timeouts and an optional PIN. |
 
@@ -145,7 +146,7 @@ DEMO_MODE=true npm run dev     # http://localhost:5173
 | Area | Supported |
 | --- | --- |
 | Monitored hosts | Linux over SSH, Android via Termux over SSH, and the Linux host running the dashboard (read through `/proc` and `/hostfs` mounts). SSH supports `ProxyJump`. |
-| Docker | Docker Engine API over TCP (ideally through the included read-only [socket proxy](docker-compose.yml)), a Unix socket, or the `docker` CLI over SSH. The dashboard only reads; it never starts, stops or changes containers. |
+| Docker | Docker Engine API over TCP (ideally through the included read-only [socket proxy](docker-compose.yml)), a Unix socket, or the `docker` CLI over SSH. Read-only by default when using the socket proxy or `READ_ONLY=true`; optional start/stop/restart actions require SSH or local shell access, respect `READ_ONLY=true` and `HOMELAB_TERMINAL_PIN`, and block self-control of `the-house-tour`. |
 | Tailscale | `tailscale status --json` on the dashboard host or on a chosen node over SSH. ACL policy from a local HuJSON file or the Tailscale API (`acls` and `grants`). |
 | App insights | Immich, Jellyfin, qBittorrent, Radarr, Sonarr, Prowlarr, Seerr, Uptime Kuma, WUD, Beszel, Nextcloud, Vaultwarden, n8n, Syncthing, AdGuard Home and Dozzle. Any other HTTP service gets basic health checks. |
 | Deployment | Container images for `linux/amd64` and `linux/arm64` on GHCR. Compose uses host networking, which requires Docker on Linux. |

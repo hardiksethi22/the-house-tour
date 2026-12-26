@@ -292,6 +292,7 @@ export interface ContainerInfo {
   health: 'healthy' | 'unhealthy' | 'starting' | 'none';
   project?: string;
   restartPolicy?: string;
+  networkMode?: string;
   ports: string[];
   portBindings?: Array<{ ip?: string; publicPort?: number; privatePort: number; type: string }>;
   privileged?: boolean;

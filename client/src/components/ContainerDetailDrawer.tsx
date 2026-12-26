@@ -22,12 +22,14 @@ function isRestartPolicyLiteral(value?: string): boolean {
 }
 
 /**
- * Resolves the effective Docker network mode from live HostConfig.NetworkMode
- * (stored on `ContainerInfo.restartPolicy` by live collectors) or attached networks.
+ * Resolves the effective Docker network mode from `ContainerInfo.networkMode`,
+ * legacy `restartPolicy` values populated by older snapshots, or attached networks.
  */
 export function resolveContainerNetworkMode(
-  container: Pick<ContainerInfo, 'restartPolicy' | 'networks'>,
+  container: Pick<ContainerInfo, 'networkMode' | 'restartPolicy' | 'networks'>,
 ): string {
+  const explicit = container.networkMode?.trim();
+  if (explicit) return explicit;
   const raw = container.restartPolicy?.trim();
   if (raw && !isRestartPolicyLiteral(raw)) {
     return raw;

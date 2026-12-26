@@ -128,6 +128,7 @@ const FlowGlassNode: React.FC<NodeProps<Node<FlowNodeData>>> = ({ data, dragging
           <BrandMark
             name={nodeCfg.icon}
             appId={nodeCfg.appId}
+            containerName={nodeCfg.kind === 'app' ? nodeCfg.containerName : undefined}
             featured={isSelected}
             className="h-10 w-10"
           />
@@ -696,7 +697,13 @@ export const FlowTopology: React.FC<FlowTopologyProps> = ({
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-3 min-w-0">
                         {node.appId ? (
-                          <BrandMark name={node.icon} appId={node.appId} featured={selectedNode?.id === node.id} className="h-10 w-10" />
+                          <BrandMark
+                            name={node.icon}
+                            appId={node.appId}
+                            containerName={node.kind === 'app' ? node.containerName : undefined}
+                            featured={selectedNode?.id === node.id}
+                            className="h-10 w-10"
+                          />
                         ) : (
                           <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-[13px] border ${accent.badge}`}>
                             <AppIcon name={node.icon} className="h-[18px] w-[18px]" />

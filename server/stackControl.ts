@@ -1,5 +1,6 @@
 // Safe Docker Compose stack start/stop helper for controllable stacks (e.g. media-stack).
 import { execFile } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import type { ServerConfig } from '../shared/types.js';
@@ -117,6 +118,9 @@ export async function controlDockerStack(
 
   if (execArgs) {
     const args = ['compose', '--project-directory', projectDir];
+    if (server.metricsMode === 'local-linux' && process.platform === 'linux' && fs.existsSync(envFile)) {
+      args.push('--env-file', envFile);
+    }
     for (const f of configFiles) args.push('-f', f);
     args.push(...(action === 'stop' ? ['stop'] : ['up', '-d']));
     await execArgs(server, 'docker', args, action === 'stop' ? 30000 : 45000);

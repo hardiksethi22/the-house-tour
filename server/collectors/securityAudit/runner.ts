@@ -512,10 +512,7 @@ export async function runSecurityAudit(
         const fwConfirmedActive =
           fwRes.status === 'fulfilled' &&
           fwRes.value.some(
-            (f) =>
-              f.severity === 'pass' ||
-              f.id.endsWith(':firewall:ipv6-unconfirmed') ||
-              f.id.endsWith(':firewall:public-ipv6-missing'),
+            (f) => f.severity === 'pass' || f.id.endsWith(':firewall:ipv6-disabled'),
           ) &&
           !fwRes.value.some((f) => f.id.endsWith(':firewall:inactive'));
 

@@ -13,6 +13,7 @@ import type {
   SyncthingStatsSnapshot,
 } from '../shared/types.js';
 import { buildAutoDiscoveredApps } from '../shared/autoApps.js';
+import { clearAppIconCache } from './appIcons.js';
 import {
   collectAdGuardSnapshot,
   collectAllAppInsights,
@@ -120,6 +121,7 @@ export function invalidateServerCaches(serverId: string): void {
   sshDockerCache.delete(serverId);
   hostHealthCache.delete(serverId);
   termuxCache.delete(serverId);
+  clearAppIconCache();
   appProbeCache = null;
 }
 
@@ -339,7 +341,7 @@ export async function collectLiveOverview(
     }
 
     const [insightsMap, adguardSnap, syncthingSnap] = await Promise.all([
-      collectAllAppInsights(config.apps, containers, hosts, appHealth),
+      collectAllAppInsights(config.apps, containers, hosts, appHealth, config.servers),
       collectAdGuardSnapshot(config, containers, hosts, discoveredApps),
       collectSyncthingSnapshot(config, containers, hosts, discoveredApps),
     ]);

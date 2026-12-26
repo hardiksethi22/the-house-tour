@@ -37,8 +37,22 @@ interface OverviewLaunchBoardProps {
   onControlStack?: (serverId: string, stack: string, action: 'stop' | 'start') => Promise<void>;
 }
 
+const containerKey = (serverId: string, name: string) =>
+  `${serverId}:${name.trim().toLowerCase()}`;
+
+export function selectDockApps(apps: ReadonlyArray<AppConfig>, favoriteIds: ReadonlyArray<string>, limit = DEFAULT_DOCK_LIMIT): AppConfig[] {
+  if (favoriteIds.length > 0) {
+    const favSet = new Set(favoriteIds);
+    return apps.filter((a) => favSet.has(a.id));
+  }
+  const featured = apps.filter((a) => a.featured);
+  if (featured.length >= limit) return featured.slice(0, limit);
+  const seen = new Set(featured.map((a) => a.id));
+  return [...featured, ...apps.filter((a) => !seen.has(a.id))].slice(0, limit);
+}
+
 /**
- * Focused single-row macOS-style Dock for pinned favorites (or top 6 primary apps).
+ * Focused single-row macOS-style Dock for pinned favorites (or featured / top 6 primary apps).
  * Keeps Overview calm and uncluttered while the full directory lives under Apps.
  */
 export const OverviewLaunchBoard: React.FC<OverviewLaunchBoardProps> = ({
@@ -60,7 +74,7 @@ export const OverviewLaunchBoard: React.FC<OverviewLaunchBoardProps> = ({
 
   const containerByKey = useMemo(() => {
     const map = new Map<string, ContainerInfo>();
-    containers.forEach((c) => map.set(`${c.serverId}:${c.name}`, c));
+    containers.forEach((c) => map.set(containerKey(c.serverId, c.name), c));
     return map;
   }, [containers]);
 
@@ -71,10 +85,7 @@ export const OverviewLaunchBoard: React.FC<OverviewLaunchBoardProps> = ({
   );
 
   const hasPinned = favSet.size > 0;
-  const dockApps = useMemo(() => {
-    if (hasPinned) return apps.filter((a) => favSet.has(a.id));
-    return apps.slice(0, DEFAULT_DOCK_LIMIT);
-  }, [apps, favSet, hasPinned]);
+  const dockApps = useMemo(() => selectDockApps(apps, favoriteIds), [apps, favoriteIds]);
 
   const handleToggleMedia = async (serverId: string, action: 'stop' | 'start') => {
     if (!onControlStack) return;
@@ -151,7 +162,7 @@ export const OverviewLaunchBoard: React.FC<OverviewLaunchBoardProps> = ({
       <div className="grid grid-cols-2 @sm:grid-cols-3 @[46rem]:grid-cols-6 gap-2.5">
         {dockApps.map((app) => {
           const linked = app.containerName
-            ? containerByKey.get(`${app.serverId}:${app.containerName}`)
+            ? containerByKey.get(containerKey(app.serverId, app.containerName))
             : undefined;
           const isStandby = isKilledMediaStackContainer(linked, killedMediaServers);
           const health = appHealth[app.id];
@@ -215,6 +226,8 @@ export const OverviewLaunchBoard: React.FC<OverviewLaunchBoardProps> = ({
                   <BrandMark
                     name={app.icon}
                     appId={app.id}
+                    containerName={app.containerName}
+                    insightType={app.insightConfig?.type}
                     featured={hasUpdate}
                     className="h-12 w-12"
                   />

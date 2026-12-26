@@ -1,4 +1,4 @@
-import type { Express, Request, Response } from 'express';
+import type { Express, Request, RequestHandler, Response } from 'express';
 import { z } from 'zod';
 import type { HomelabConfig } from '../../shared/types.js';
 import { isValidCronSchedule } from '../../shared/jobs.js';
@@ -70,7 +70,10 @@ export function registerJobsRoutes(
   config: HomelabConfig,
   isReqDemo: (req: Request) => boolean,
   requireFilePin: (req: Request, res: Response) => boolean,
+  mutationLimiter?: RequestHandler,
 ): void {
+  const limitMutation: RequestHandler = mutationLimiter ?? ((_req, _res, next) => next());
+
   app.get('/api/jobs', async (req, res) => {
     try {
       if (isReqDemo(req)) {
@@ -85,6 +88,7 @@ export function registerJobsRoutes(
   });
 
   app.get('/api/jobs/logs', async (req, res) => {
+    if (!requireFilePin(req, res)) return;
     const serverId = typeof req.query.serverId === 'string' ? req.query.serverId : '';
     const kind = req.query.kind === 'systemd-timer' || req.query.kind === 'cron' ? req.query.kind : null;
     const target = typeof req.query.target === 'string' ? req.query.target.trim() : '';
@@ -117,6 +121,7 @@ export function registerJobsRoutes(
   });
 
   app.get('/api/jobs/script', async (req, res) => {
+    if (!requireFilePin(req, res)) return;
     const serverId = typeof req.query.serverId === 'string' ? req.query.serverId : '';
     const scriptPath = typeof req.query.path === 'string' ? req.query.path.trim() : '';
     const jobId = typeof req.query.jobId === 'string' ? req.query.jobId : '';
@@ -140,7 +145,7 @@ export function registerJobsRoutes(
     }
   });
 
-  app.put('/api/jobs/script', async (req, res) => {
+  app.put('/api/jobs/script', limitMutation, async (req, res) => {
     if (isReadOnlyMode()) {
       res.status(403).json({ error: 'Script editing is disabled in READ_ONLY mode' });
       return;
@@ -172,7 +177,7 @@ export function registerJobsRoutes(
     }
   });
 
-  app.post('/api/jobs', async (req, res) => {
+  app.post('/api/jobs', limitMutation, async (req, res) => {
     if (isReadOnlyMode()) {
       res.status(403).json({ error: 'Job creation is disabled in READ_ONLY mode' });
       return;
@@ -217,14 +222,15 @@ export function registerJobsRoutes(
     }
   });
 
-  app.patch('/api/jobs/:serverId/:cronId', async (req, res) => {
+  app.patch('/api/jobs/:serverId/:cronId', limitMutation, async (req, res) => {
     if (isReadOnlyMode()) {
       res.status(403).json({ error: 'Job updates are disabled in READ_ONLY mode' });
       return;
     }
     if (!requireFilePin(req, res)) return;
-    const { serverId, cronId } = req.params;
-    if (!isValidCronId(cronId)) {
+    const serverId = typeof req.params.serverId === 'string' ? req.params.serverId : '';
+    const cronId = typeof req.params.cronId === 'string' ? req.params.cronId : '';
+    if (!serverId || !isValidCronId(cronId)) {
       res.status(400).json({ error: 'Invalid cron job identifier' });
       return;
     }
@@ -247,7 +253,7 @@ export function registerJobsRoutes(
     }
   });
 
-  app.post('/api/jobs/action', async (req, res) => {
+  app.post('/api/jobs/action', limitMutation, async (req, res) => {
     if (isReadOnlyMode()) {
       res.status(403).json({ error: 'Job actions are disabled in READ_ONLY mode' });
       return;

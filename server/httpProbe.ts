@@ -20,6 +20,7 @@ export interface HttpProbeResult {
   ok: boolean;
   status: number;
   bodyText?: string;
+  headers?: Headers | http.IncomingHttpHeaders;
   selfSigned?: boolean;
   errorCode?: string;
   errorMessage?: string;
@@ -120,10 +121,12 @@ export function fetchBinaryWithPinnedTls(
   timeoutMs: number,
   maxBytes: number,
   pinnedAddress?: { address: string; family: number },
-  options: { readBody?: boolean; truncate?: boolean } = {},
+  options: { readBody?: boolean; truncate?: boolean; method?: 'GET' | 'POST'; body?: string } = {},
 ): Promise<BinaryHttpResult | null> {
   const readBody = options.readBody ?? true;
   const truncate = options.truncate ?? false;
+  const method = options.method ?? 'GET';
+  const body = options.body;
   return new Promise((resolve) => {
     const transport = url.protocol === 'https:' ? https : http;
     let settled = false;
@@ -137,7 +140,7 @@ export function fetchBinaryWithPinnedTls(
     const req = transport.request(
       url,
       {
-        method: 'GET',
+        method,
         headers,
         timeout: timeoutMs,
         ...(url.protocol === 'https:' ? { rejectUnauthorized: false } : {}),
@@ -207,6 +210,9 @@ export function fetchBinaryWithPinnedTls(
     const timer = setTimeout(() => req.destroy(new Error('timeout')), timeoutMs);
     req.on('timeout', () => req.destroy(new Error('timeout')));
     req.on('error', () => finish(null));
+    if (body !== undefined) {
+      req.write(body);
+    }
     req.end();
   });
 }
@@ -253,6 +259,8 @@ async function requestWithNodeHttps(
   timeoutMs: number,
   readBody: boolean,
   pinnedAddress?: { address: string; family: number },
+  method: 'GET' | 'POST' = 'GET',
+  body?: string,
 ): Promise<HttpProbeResult> {
   let parsed: URL;
   try {
@@ -263,17 +271,25 @@ async function requestWithNodeHttps(
   const res = await fetchBinaryWithPinnedTls(parsed, headers, timeoutMs, MAX_PROBE_BODY_BYTES, pinnedAddress, {
     readBody,
     truncate: true,
+    method,
+    body,
   });
   if (!res) {
     return { ok: false, status: 0, errorMessage: `Timeout (${(timeoutMs / 1000).toFixed(1)}s)` };
   }
   if (!readBody) {
-    return { ok: res.status > 0 && res.status < 400, status: res.status, selfSigned: parsed.protocol === 'https:' };
+    return {
+      ok: res.status > 0 && res.status < 400,
+      status: res.status,
+      headers: res.headers,
+      selfSigned: parsed.protocol === 'https:',
+    };
   }
   return {
     ok: res.ok,
     status: res.status,
     bodyText: res.data.toString('utf8'),
+    headers: res.headers,
     selfSigned: parsed.protocol === 'https:',
   };
 }
@@ -282,13 +298,17 @@ export async function probeHttpEndpoint(
   url: string,
   options: {
     timeoutMs?: number;
+    method?: 'GET' | 'POST';
     headers?: Record<string, string>;
+    body?: string;
     readBody?: boolean;
     allowSelfSignedFallback?: boolean;
   } = {},
 ): Promise<HttpProbeResult> {
   const timeoutMs = options.timeoutMs ?? 2000;
+  const method = options.method ?? 'GET';
   const headers = options.headers ?? {};
+  const body = options.body;
   const readBody = options.readBody ?? false;
   const allowSelfSignedFallback = options.allowSelfSignedFallback ?? true;
 
@@ -308,8 +328,9 @@ export async function probeHttpEndpoint(
 
   try {
     const res = await fetch(url, {
-      method: 'GET',
+      method,
       headers,
+      ...(body !== undefined ? { body } : {}),
       signal: controller.signal,
       redirect: 'manual',
     });
@@ -325,6 +346,7 @@ export async function probeHttpEndpoint(
       ok: res.status > 0 && res.status < 400,
       status: res.status,
       bodyText,
+      headers: res.headers,
       selfSigned: false,
     };
   } catch (err) {
@@ -345,7 +367,7 @@ export async function probeHttpEndpoint(
       if (isTlsError && hostname) {
         const decision = decideTlsFallback(await resolveHostAddresses(hostname), headers);
         if (decision.allowed) {
-          return requestWithNodeHttps(url, headers, timeoutMs, readBody, decision.pinnedAddress);
+          return requestWithNodeHttps(url, headers, timeoutMs, readBody, decision.pinnedAddress, method, body);
         }
         return { ok: false, status: 0, errorCode: code || 'TLS_UNTRUSTED', errorMessage: decision.reason };
       }

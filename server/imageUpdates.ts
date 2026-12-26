@@ -1,4 +1,5 @@
 import type { ContainerImageUpdate, ContainerInfo } from '../shared/types.js';
+import { isPrivateOrTailnetIp, resolveHostAddresses } from './httpProbe.js';
 import { getBasicAuthHeader, getSecretCredentials } from './secrets.js';
 
 export interface ParsedImageRef {
@@ -89,16 +90,55 @@ export function clearWudCache(): void {
   updateCache.clear();
 }
 
-async function fetchRegistryToken(wwwAuth: string): Promise<string | null> {
+function isLinkLocalMetadataIp(address: string): boolean {
+  const ip = address.toLowerCase().replace(/^\[|\]$/g, '').replace(/^::ffff:/, '');
+  if (ip.startsWith('169.254.')) return true;
+  if (ip.startsWith('fe80:')) return true;
+  return ip === '100.100.100.200';
+}
+
+/**
+ * Validates registry WWW-Authenticate token realms against SSRF: enforces HTTPS,
+ * forbids embedded credentials, always blocks cloud metadata / link-local IPs,
+ * and rejects private/tailnet/loopback targets unless they share the registry host.
+ */
+export async function validateRegistryTokenRealm(
+  rawRealm: string,
+  registryHost: string,
+): Promise<URL | null> {
+  let url: URL;
+  try {
+    url = new URL(rawRealm);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'https:' || url.username || url.password) {
+    return null;
+  }
+  const realmHost = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const expectedHost = registryHost.toLowerCase().replace(/:\d+$/, '').replace(/^\[|\]$/g, '');
+  const resolved = await resolveHostAddresses(realmHost);
+  if (resolved.length === 0) return null;
+  for (const addr of resolved) {
+    if (isLinkLocalMetadataIp(addr.address)) return null;
+    if (realmHost !== expectedHost && isPrivateOrTailnetIp(addr.address)) {
+      return null;
+    }
+  }
+  return url;
+}
+
+async function fetchRegistryToken(wwwAuth: string, registryHost: string): Promise<string | null> {
   const realm = wwwAuth.match(/realm="([^"]+)"/)?.[1];
   if (!realm) return null;
   const service = wwwAuth.match(/service="([^"]+)"/)?.[1];
   const scope = wwwAuth.match(/scope="([^"]+)"/)?.[1];
-  const url = new URL(realm);
+  const url = await validateRegistryTokenRealm(realm, registryHost);
+  if (!url) return null;
   if (service) url.searchParams.set('service', service);
   if (scope) url.searchParams.set('scope', scope);
 
-  const res = await fetch(url.toString(), { signal: AbortSignal.timeout(3000) });
+  const res = await fetch(url.toString(), { redirect: 'manual', signal: AbortSignal.timeout(3000) });
   if (!res.ok) return null;
   const data = (await res.json()) as { token?: string; access_token?: string };
   return data.token || data.access_token || null;
@@ -116,7 +156,8 @@ async function registryFetch(
   });
   if (res.status === 401) {
     const www = res.headers.get('www-authenticate') || '';
-    token = await fetchRegistryToken(www);
+    const registryHost = new URL(url).hostname;
+    token = await fetchRegistryToken(www, registryHost);
     if (token) {
       res = await fetch(url, {
         headers: { ...headers, Authorization: `Bearer ${token}` },

@@ -899,6 +899,14 @@ button,
       0 1px 3px rgba(0, 0, 0, 0.38);
   }
 
+  /* Monochrome dark icons invert cleanly in dark themes only. */
+  .brand-img-mono {
+    filter: brightness(0) invert(1);
+  }
+  [data-theme="white"] .brand-img-mono {
+    filter: none;
+  }
+
   @media (hover: hover) and (pointer: fine) {
     .group:hover .brand-tile,
     a:hover > .brand-tile,

@@ -27,9 +27,9 @@ A declarative, single-YAML-configured command center built around Tailscale over
 
 ## Capabilities and Constraints
 
-- **8 primary workspace views**: `Overview`, `Apps`, `Flows`, `Tailmesh`, `Security Audit`, `Servers & Disks`, `Files`, and `Terminals`.
+- **9 primary workspace views**: `Overview`, `Apps`, `Flows`, `Tailmesh`, `Security Audit`, `Servers & Disks`, `Jobs`, `Files`, and `Terminals`.
 - **Privacy Mode (`⌘⇧P`)**: Deterministic client-side redaction of IPv4/IPv6 addresses (RFC 5737 / 6598 / 3849), hostnames, URLs, `<a href>` attributes, DERP region codes, paths, logs, and terminal prompts across every surface.
-- **Security guardrails**: `READ_ONLY=true` disables SSH sessions, secret writes (`POST /api/secrets`), file uploads, and audit risk acknowledgement; security audit checks remain strictly read-only.
+- **Security guardrails**: `READ_ONLY=true` disables SSH sessions, secret writes (`POST /api/secrets`), file uploads, container/stack controls, scheduled job mutations, and audit risk acknowledgement; security audit checks remain strictly read-only.
 - **Visual identity constraint**: Keep and elevate the Apple Liquid Glass aesthetic across its 4 supported themes (`graphite`, `obsidian`, `warm-charcoal`, `white` / Frost White).
 - **API & deployment compatibility**: Preserve all `/api/*` endpoints, `config/config.yaml` schema, `docker-compose.yml`, and GitHub Actions deployment workflows (`pages.yml` -> GitHub Pages, `docker.yml` -> GHCR).
 
@@ -49,4 +49,4 @@ A declarative, single-YAML-configured command center built around Tailscale over
 1. **Operate-first clarity**: Scanability, restrained visual weight, and zero redundant chrome outrank decorative containers.
 2. **Say it once**: Never repeat identical telemetry strips, noisy placeholder errors, or overlapping filter bars across views.
 3. **Safe by default**: Respect `READ_ONLY=true`, `Privacy Mode`, and strict read-only audit semantics everywhere—including newly wired API key configuration.
-4. **Every surface works on mobile**: All 8 views and core workflows remain cleanly accessible on 320px–768px screens as well as wide desktops.
+4. **Every surface works on mobile**: All 9 views and core workflows remain cleanly accessible on 320px–768px screens as well as wide desktops.

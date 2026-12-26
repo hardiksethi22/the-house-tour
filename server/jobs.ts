@@ -12,6 +12,7 @@ import type {
   UpdateJobRequest,
 } from '../shared/types.js';
 import { isSystemTimerUnit, isValidCronSchedule } from '../shared/jobs.js';
+import { isSensitiveFileReadAllowed, isSensitiveFilename } from './files.js';
 import { execSshCommand } from './sshClient.js';
 
 const SYSTEMD_UNIT_RE = /^[A-Za-z0-9@._:-]+\.(timer|service)$/;
@@ -117,6 +118,13 @@ export function slugifyJobName(name: string): string {
 
 function stableCronTarget(line: string): string {
   return `cron-${crypto.createHash('sha1').update(line.trim()).digest('hex').slice(0, 10)}`;
+}
+
+/** Removes only a trailing stdout/stderr log redirect so chained commands (`&&`, `;`) stay intact. */
+export function stripTrailingLogRedirect(command: string): string {
+  return command
+    .replace(/\s*>>?\s*(?:"[^"]+"|'[^']+'|\/[A-Za-z0-9._/$~-]+)(?:\s+2>&1)?\s*$/, '')
+    .trim();
 }
 
 function extractLogRedirect(command: string): string | undefined {
@@ -535,6 +543,9 @@ export async function writeJobScript(
   if (!isSafeScriptPath(scriptPath)) {
     throw new Error('Unsafe script path. Use an absolute or ~/ path ending in .sh, .bash, .py, .mjs, or .js');
   }
+  if (!isSensitiveFileReadAllowed() && isSensitiveFilename(scriptPath)) {
+    throw new Error(`Refusing to modify sensitive script path: ${scriptPath}`);
+  }
   const normalized = validateScriptContent(content);
   const server = requireJobServer(config, serverId);
   const pathExpr = normalizeRemoteScriptExpr(scriptPath);
@@ -572,6 +583,9 @@ export async function readJobScript(
 ): Promise<JobScriptResponse> {
   if (!isSafeScriptPath(scriptPath)) {
     throw new Error('Unsafe script path');
+  }
+  if (!isSensitiveFileReadAllowed() && isSensitiveFilename(scriptPath)) {
+    throw new Error(`Refusing to read sensitive script path: ${scriptPath}`);
   }
   const server = requireJobServer(config, serverId);
   const pathExpr = normalizeRemoteScriptExpr(scriptPath);
@@ -689,7 +703,10 @@ export async function updateCronJob(
   const nextDesc = req.description !== undefined ? req.description.trim() : target.description;
   const nextCommand =
     req.command !== undefined || req.logFile !== undefined
-      ? composeCronCommand(req.command ?? target.command.replace(/\s*>>.*$/, ''), req.logFile ?? target.logFile)
+      ? composeCronCommand(
+          req.command ?? stripTrailingLogRedirect(target.command),
+          req.logFile ?? target.logFile,
+        )
       : target.command;
   const nextEnabled = req.enabled ?? target.enabled;
 

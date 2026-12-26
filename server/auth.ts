@@ -216,11 +216,57 @@ function getSessionSecret(): Buffer {
   return crypto.createHmac('sha256', 'homelab-dashboard-session-v1').update(base).digest();
 }
 
+const MAX_REVOKED_SESSIONS = 10_000;
+const revokedSessionIds = new Map<string, number>();
+
+function pruneRevokedSessions(now = Date.now()): void {
+  for (const [jti, exp] of revokedSessionIds) {
+    if (exp <= now) revokedSessionIds.delete(jti);
+  }
+  while (revokedSessionIds.size > MAX_REVOKED_SESSIONS) {
+    const oldest = revokedSessionIds.keys().next().value;
+    if (oldest === undefined) break;
+    revokedSessionIds.delete(oldest);
+  }
+}
+
 export function createSessionToken(username = 'admin'): string {
-  const payloadObj = { u: username, exp: Date.now() + SESSION_TTL_MS };
+  const payloadObj = {
+    u: username,
+    exp: Date.now() + SESSION_TTL_MS,
+    jti: crypto.randomBytes(12).toString('base64url'),
+  };
   const payloadB64 = Buffer.from(JSON.stringify(payloadObj), 'utf8').toString('base64url');
   const sig = crypto.createHmac('sha256', getSessionSecret()).update(payloadB64).digest('base64url');
   return `${payloadB64}.${sig}`;
+}
+
+export function revokeSessionToken(token?: string): void {
+  if (!token) return;
+  const dot = token.indexOf('.');
+  if (dot <= 0) return;
+  const payloadB64 = token.slice(0, dot);
+  const sig = token.slice(dot + 1);
+  if (!payloadB64 || !sig) return;
+  const expectedSig = crypto
+    .createHmac('sha256', getSessionSecret())
+    .update(payloadB64)
+    .digest('base64url');
+  const a = Buffer.from(sig, 'utf8');
+  const b = Buffer.from(expectedSig, 'utf8');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return;
+  try {
+    const decoded = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as {
+      exp?: number;
+      jti?: string;
+    };
+    if (decoded.jti && decoded.exp && decoded.exp > Date.now()) {
+      revokedSessionIds.set(decoded.jti, decoded.exp);
+      pruneRevokedSessions();
+    }
+  } catch {
+    // ignore malformed token payload
+  }
 }
 
 export function verifySessionToken(token?: string): { valid: boolean; user?: string } {
@@ -246,9 +292,16 @@ export function verifySessionToken(token?: string): { valid: boolean; user?: str
     const decoded = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as {
       u?: string;
       exp?: number;
+      jti?: string;
     };
     if (!decoded.exp || Date.now() > decoded.exp) {
       return { valid: false };
+    }
+    if (decoded.jti) {
+      pruneRevokedSessions();
+      if (revokedSessionIds.has(decoded.jti)) {
+        return { valid: false };
+      }
     }
     return { valid: true, user: decoded.u || 'admin' };
   } catch {

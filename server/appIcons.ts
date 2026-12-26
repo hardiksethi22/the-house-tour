@@ -1,5 +1,10 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
 import type http from 'node:http';
+import path from 'node:path';
 import type { AppConfig } from '../shared/types.js';
+import { writeFileAtomicSync } from './atomicWrite.js';
+import { isReadOnlyMode } from './auth.js';
 import {
   decideTlsFallback,
   fetchBinaryWithPinnedTls,
@@ -11,14 +16,15 @@ import {
 /** Upper bound on fetched icon payloads and HTML documents scanned for icon links. */
 export const MAX_ICON_BYTES = 256 * 1024;
 const MAX_HTML_BYTES = 256 * 1024;
+const MAX_MANIFEST_BYTES = 64 * 1024;
 const MAX_REDIRECTS = 3;
-const MAX_CANDIDATES_PER_BASE = 6;
+const MAX_CANDIDATES_PER_BASE = 8;
 const REQUEST_TIMEOUT_MS = 3000;
 const HIT_TTL_MS = 60 * 60 * 1000;
-const MISS_TTL_MS = 5 * 60 * 1000;
+const MISS_TTL_MS = 30 * 1000;
 const MAX_CACHE_ENTRIES = 128;
 
-const FALLBACK_ICON_PATHS = ['/favicon.svg', '/apple-touch-icon.png', '/favicon.png', '/favicon.ico'] as const;
+const FALLBACK_ICON_PATHS = ['favicon.svg', 'apple-touch-icon.png', 'favicon.png', 'favicon.ico'] as const;
 
 const ICON_ACCEPT_HEADER = 'image/svg+xml,image/png,image/webp,image/gif,image/jpeg,image/x-icon,image/*;q=0.8,*/*;q=0.1';
 
@@ -31,6 +37,15 @@ const HTML_ENTITIES = new Map<string, string>([
   ['gt', '>'],
 ]);
 
+const ALLOWED_CACHED_MIME_TYPES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/gif',
+  'image/webp',
+  'image/x-icon',
+  'image/svg+xml',
+]);
+
 export interface AppIconAsset {
   data: Buffer;
   contentType: string;
@@ -41,12 +56,112 @@ interface CacheEntry {
   expiresAt: number;
 }
 
+interface DiskCacheRecord {
+  contentType: string;
+  dataB64: string;
+  cachedAt: number;
+}
+
 const iconCache = new Map<string, CacheEntry>();
 const inFlight = new Map<string, Promise<AppIconAsset | null>>();
 
-export function clearAppIconCache(): void {
+export function resolveIconCacheDir(cwd = process.cwd()): string {
+  if (process.env.ICON_CACHE_DIR?.trim()) {
+    return path.resolve(process.env.ICON_CACHE_DIR.trim());
+  }
+  if (fs.existsSync('/app/data')) {
+    return '/app/data/icon-cache';
+  }
+  return path.resolve(cwd, 'data/icon-cache');
+}
+
+function diskCacheFileForKey(cacheKey: string): string {
+  const hash = crypto.createHash('sha256').update(cacheKey).digest('hex').slice(0, 32);
+  return path.join(resolveIconCacheDir(), `${hash}.json`);
+}
+
+function readDiskCachedIcon(cacheKey: string): DiskCacheRecord | null {
+  try {
+    const filePath = diskCacheFileForKey(cacheKey);
+    if (!fs.existsSync(filePath)) return null;
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<DiskCacheRecord>;
+    if (
+      typeof parsed.contentType !== 'string' ||
+      !ALLOWED_CACHED_MIME_TYPES.has(parsed.contentType) ||
+      typeof parsed.dataB64 !== 'string' ||
+      typeof parsed.cachedAt !== 'number'
+    ) {
+      return null;
+    }
+    const buf = Buffer.from(parsed.dataB64, 'base64');
+    if (buf.length === 0 || buf.length > MAX_ICON_BYTES) return null;
+    const detected = detectImageMimeType(buf);
+    if (!detected) return null;
+    return { contentType: detected, dataB64: parsed.dataB64, cachedAt: parsed.cachedAt };
+  } catch {
+    return null;
+  }
+}
+
+function pruneDiskCacheDir(dir: string): void {
+  try {
+    const files = fs
+      .readdirSync(dir)
+      .filter((f) => /^[a-f0-9]{32}\.json$/.test(f))
+      .map((name) => {
+        const full = path.join(dir, name);
+        return { full, mtimeMs: fs.statSync(full).mtimeMs };
+      })
+      .sort((a, b) => a.mtimeMs - b.mtimeMs);
+    while (files.length >= MAX_CACHE_ENTRIES) {
+      const oldest = files.shift();
+      if (!oldest) break;
+      try {
+        fs.unlinkSync(oldest.full);
+      } catch {
+        // ignore concurrent deletion
+      }
+    }
+  } catch {
+    // ignore unreadable cache dir
+  }
+}
+
+function writeDiskCachedIcon(cacheKey: string, asset: AppIconAsset): void {
+  if (isReadOnlyMode()) return;
+  try {
+    const filePath = diskCacheFileForKey(cacheKey);
+    const dir = path.dirname(filePath);
+    if (fs.existsSync(dir)) pruneDiskCacheDir(dir);
+    const payload: DiskCacheRecord = {
+      contentType: asset.contentType,
+      dataB64: asset.data.toString('base64'),
+      cachedAt: Date.now(),
+    };
+    writeFileAtomicSync(filePath, JSON.stringify(payload));
+  } catch {
+    // Read-only mounts or unwriteable data dirs degrade cleanly to memory-only caching.
+  }
+}
+
+export function clearAppIconCache(options: { clearDisk?: boolean } = {}): void {
   iconCache.clear();
   inFlight.clear();
+  if (options.clearDisk) {
+    try {
+      const dir = resolveIconCacheDir();
+      if (fs.existsSync(dir)) {
+        for (const entry of fs.readdirSync(dir)) {
+          if (/^[a-f0-9]{32}\.json$/.test(entry)) {
+            fs.unlinkSync(path.join(dir, entry));
+          }
+        }
+      }
+    } catch {
+      // ignore cleanup failures
+    }
+  }
 }
 
 function getHeaderValue(headers: Headers | http.IncomingHttpHeaders, name: string): string | undefined {
@@ -205,9 +320,121 @@ function parseHttpUrl(raw: string, base?: string): URL | null {
   }
 }
 
+function isSameOrigin(target: URL, origin: URL): boolean {
+  return target.origin === origin.origin;
+}
+
+function buildFallbackUrls(base: URL): string[] {
+  const prefixes: string[] = [];
+  const lastSlash = base.pathname.lastIndexOf('/');
+  const dirPath = lastSlash >= 0 ? base.pathname.slice(0, lastSlash + 1) : '/';
+  if (dirPath !== '/') {
+    prefixes.push(dirPath);
+  }
+  prefixes.push('/');
+
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const prefix of prefixes) {
+    for (const file of FALLBACK_ICON_PATHS) {
+      const resolved = parseHttpUrl(`${prefix}${file}`, base.href);
+      if (resolved && isSameOrigin(resolved, base) && !seen.has(resolved.href)) {
+        seen.add(resolved.href);
+        out.push(resolved.href);
+      }
+    }
+  }
+  return out;
+}
+
+function scoreIconCandidate(
+  urlPathLower: string,
+  typeLower: string,
+  size: number,
+  options: { isApple?: boolean; isMaskableOnly?: boolean } = {},
+): number {
+  let score = 40;
+  if (typeLower.includes('svg') || urlPathLower.endsWith('.svg')) {
+    score = 100;
+  } else if (options.isApple) {
+    score = 80 + Math.min(15, Math.floor(size / 32));
+  } else if (
+    typeLower.includes('png') ||
+    typeLower.includes('webp') ||
+    urlPathLower.endsWith('.png') ||
+    urlPathLower.endsWith('.webp')
+  ) {
+    score = 60 + Math.min(20, Math.floor(size / 16));
+  }
+  if (options.isMaskableOnly) {
+    score -= 10;
+  }
+  return score;
+}
+
+/**
+ * Extracts a same-origin `<link rel="manifest">` URL from HTML when present.
+ */
+export function extractManifestUrl(html: string, baseUrl: string): string | null {
+  const base = parseHttpUrl(baseUrl);
+  if (!base) return null;
+
+  const linkRe = /<link\b[^>]*>/gi;
+  for (let m = linkRe.exec(html); m !== null; m = linkRe.exec(html)) {
+    const attrs = parseAttributes(m[0]);
+    const rel = (attrs.get('rel') ?? '').toLowerCase().split(/\s+/).filter(Boolean);
+    if (!rel.includes('manifest')) continue;
+    const href = (attrs.get('href') ?? '').trim();
+    if (!href) continue;
+    const resolved = parseHttpUrl(href, base.href);
+    if (resolved && isSameOrigin(resolved, base)) {
+      return resolved.href;
+    }
+  }
+  return null;
+}
+
+/**
+ * Parses a Web App Manifest JSON body into ranked same-origin icon URLs.
+ */
+export function extractManifestIconCandidates(
+  manifestJson: string,
+  manifestUrl: string,
+): Array<{ url: string; score: number }> {
+  const base = parseHttpUrl(manifestUrl);
+  if (!base) return [];
+
+  let parsed: { icons?: unknown };
+  try {
+    parsed = JSON.parse(manifestJson) as { icons?: unknown };
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(parsed.icons)) return [];
+
+  const ranked: Array<{ url: string; score: number }> = [];
+  for (const rawIcon of parsed.icons) {
+    if (!rawIcon || typeof rawIcon !== 'object') continue;
+    const icon = rawIcon as { src?: unknown; type?: unknown; sizes?: unknown; purpose?: unknown };
+    if (typeof icon.src !== 'string' || !icon.src.trim()) continue;
+    const resolved = parseHttpUrl(icon.src.trim(), base.href);
+    if (!resolved || !isSameOrigin(resolved, base)) continue;
+
+    const type = typeof icon.type === 'string' ? icon.type.toLowerCase() : '';
+    const sizes = typeof icon.sizes === 'string' ? icon.sizes : undefined;
+    const purposeTokens = typeof icon.purpose === 'string' ? icon.purpose.toLowerCase().split(/\s+/).filter(Boolean) : [];
+    const isMaskableOnly = purposeTokens.length > 0 && purposeTokens.includes('maskable') && !purposeTokens.includes('any');
+    const score = scoreIconCandidate(resolved.pathname.toLowerCase(), type, parseMaxIconSize(sizes), {
+      isMaskableOnly,
+    });
+    ranked.push({ url: resolved.href, score });
+  }
+  return ranked;
+}
+
 /**
  * Parses `<link rel="*icon*">` tags from HTML, ranks SVG and high-res touch/PNG icons
- * ahead of legacy favicons, and appends standard fallback paths on the same host.
+ * ahead of legacy favicons, and appends standard fallback paths on the same origin.
  */
 export function extractIconCandidates(html: string, baseUrl: string): string[] {
   const base = parseHttpUrl(baseUrl);
@@ -237,18 +464,12 @@ export function extractIconCandidates(html: string, baseUrl: string): string[] {
     }
 
     const resolved = parseHttpUrl(href, base.href);
-    if (!resolved || resolved.hostname.toLowerCase() !== base.hostname.toLowerCase()) continue;
+    if (!resolved || !isSameOrigin(resolved, base)) continue;
 
-    const pathLower = resolved.pathname.toLowerCase();
-    let score = 40;
-    if (type.includes('svg') || pathLower.endsWith('.svg')) {
-      score = 100;
-    } else if (isApple) {
-      score = 80 + Math.min(15, Math.floor(size / 32));
-    } else if (type.includes('png') || type.includes('webp') || pathLower.endsWith('.png') || pathLower.endsWith('.webp')) {
-      score = 60 + Math.min(20, Math.floor(size / 16));
-    }
-    ranked.push({ url: resolved.href, score });
+    ranked.push({
+      url: resolved.href,
+      score: scoreIconCandidate(resolved.pathname.toLowerCase(), type, size, { isApple }),
+    });
   }
 
   ranked.sort((a, b) => b.score - a.score);
@@ -261,11 +482,10 @@ export function extractIconCandidates(html: string, baseUrl: string): string[] {
       out.push(item.url);
     }
   }
-  for (const fallback of FALLBACK_ICON_PATHS) {
-    const resolved = parseHttpUrl(fallback, base.href);
-    if (resolved && !seen.has(resolved.href)) {
-      seen.add(resolved.href);
-      out.push(resolved.href);
+  for (const fallback of buildFallbackUrls(base)) {
+    if (!seen.has(fallback)) {
+      seen.add(fallback);
+      out.push(fallback);
     }
   }
   return out;
@@ -329,12 +549,11 @@ async function fetchHop(url: URL, accept: string, maxBytes: number): Promise<Bin
   }
 }
 
-async function fetchSameHost(
+async function fetchSameOrigin(
   startUrl: URL,
   accept: string,
   maxBytes: number,
 ): Promise<{ finalUrl: URL; res: BinaryHttpResult } | null> {
-  const originHost = startUrl.hostname.toLowerCase();
   let current = startUrl;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     const res = await fetchHop(current, accept, maxBytes);
@@ -343,7 +562,7 @@ async function fetchSameHost(
       const loc = getHeaderValue(res.headers, 'location');
       if (!loc) return null;
       const next = parseHttpUrl(loc, current.href);
-      if (!next || next.hostname.toLowerCase() !== originHost) return null;
+      if (!next || !isSameOrigin(next, startUrl)) return null;
       current = next;
       continue;
     }
@@ -356,15 +575,47 @@ async function fetchIconFromBaseUrl(baseUrl: string): Promise<AppIconAsset | nul
   const start = parseHttpUrl(baseUrl);
   if (!start) return null;
 
-  const page = await fetchSameHost(start, 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.1', MAX_HTML_BYTES);
-  // Fail fast when the host is unreachable/stopped/ACL-blocked instead of waiting on 4 fallback timeouts.
+  const page = await fetchSameOrigin(start, 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.1', MAX_HTML_BYTES);
+  // Fail fast when the host is unreachable/stopped/ACL-blocked instead of waiting on fallback timeouts.
   if (!page) return null;
 
   const htmlFinalUrl = page.finalUrl;
   let candidates: string[] = [];
-  const contentType = (getHeaderValue(page.res.headers, 'content-type') ?? '').toLowerCase();
-  if (page.res.ok && page.res.data.length > 0 && (!contentType || contentType.includes('html'))) {
-    candidates = extractIconCandidates(page.res.data.toString('utf8'), page.finalUrl.href);
+  const htmlContentType = (getHeaderValue(page.res.headers, 'content-type') ?? '').toLowerCase();
+  const isHtml = page.res.ok && page.res.data.length > 0 && (!htmlContentType || htmlContentType.includes('html'));
+  const html = isHtml ? page.res.data.toString('utf8') : '';
+
+  if (html) {
+    candidates = extractIconCandidates(html, htmlFinalUrl.href);
+    const manifestHref = extractManifestUrl(html, htmlFinalUrl.href);
+    if (manifestHref) {
+      const manifestParsed = parseHttpUrl(manifestHref);
+      if (manifestParsed && isSameOrigin(manifestParsed, htmlFinalUrl)) {
+        const manifestResp = await fetchSameOrigin(
+          manifestParsed,
+          'application/manifest+json,application/json;q=0.9,*/*;q=0.1',
+          MAX_MANIFEST_BYTES,
+        );
+        if (manifestResp?.res.ok && manifestResp.res.data.length > 0) {
+          const manifestIcons = extractManifestIconCandidates(
+            manifestResp.res.data.toString('utf8'),
+            manifestResp.finalUrl.href,
+          ).sort((a, b) => b.score - a.score);
+          const fallbackStartIdx = candidates.findIndex((c) => !c.startsWith('data:') && FALLBACK_ICON_PATHS.some((f) => c.endsWith(`/${f}`)));
+          const head = fallbackStartIdx >= 0 ? candidates.slice(0, fallbackStartIdx) : candidates;
+          const tail = fallbackStartIdx >= 0 ? candidates.slice(fallbackStartIdx) : [];
+          const seen = new Set<string>(head);
+          const mergedManifest: string[] = [];
+          for (const item of manifestIcons) {
+            if (!seen.has(item.url)) {
+              seen.add(item.url);
+              mergedManifest.push(item.url);
+            }
+          }
+          candidates = [...head, ...mergedManifest, ...tail.filter((u) => !seen.has(u))];
+        }
+      }
+    }
   }
   if (candidates.length === 0) {
     candidates = extractIconCandidates('', htmlFinalUrl.href);
@@ -379,10 +630,10 @@ async function fetchIconFromBaseUrl(baseUrl: string): Promise<AppIconAsset | nul
     }
     if (attempts >= MAX_CANDIDATES_PER_BASE) break;
     const parsed = parseHttpUrl(candidate);
-    if (!parsed || parsed.hostname.toLowerCase() !== htmlFinalUrl.hostname.toLowerCase()) continue;
+    if (!parsed || !isSameOrigin(parsed, htmlFinalUrl)) continue;
     attempts += 1;
 
-    const fetched = await fetchSameHost(parsed, ICON_ACCEPT_HEADER, MAX_ICON_BYTES);
+    const fetched = await fetchSameOrigin(parsed, ICON_ACCEPT_HEADER, MAX_ICON_BYTES);
     if (!fetched || !fetched.res.ok || fetched.res.data.length === 0) continue;
     const contentType = detectImageMimeType(fetched.res.data);
     if (contentType) {
@@ -393,7 +644,7 @@ async function fetchIconFromBaseUrl(baseUrl: string): Promise<AppIconAsset | nul
   return null;
 }
 
-function setCached(key: string, asset: AppIconAsset | null): void {
+function setCached(key: string, asset: AppIconAsset | null, persistToDisk = true): void {
   if (iconCache.has(key)) iconCache.delete(key);
   while (iconCache.size >= MAX_CACHE_ENTRIES) {
     const oldest = iconCache.keys().next().value;
@@ -404,6 +655,9 @@ function setCached(key: string, asset: AppIconAsset | null): void {
     asset,
     expiresAt: Date.now() + (asset ? HIT_TTL_MS : MISS_TTL_MS),
   });
+  if (asset && persistToDisk) {
+    writeDiskCachedIcon(key, asset);
+  }
 }
 
 export async function fetchAppIcon(app: AppConfig): Promise<AppIconAsset | null> {
@@ -418,6 +672,16 @@ export async function fetchAppIcon(app: AppConfig): Promise<AppIconAsset | null>
     return cached.asset;
   }
 
+  const diskEntry = readDiskCachedIcon(cacheKey);
+  if (diskEntry && Date.now() - diskEntry.cachedAt < HIT_TTL_MS) {
+    const asset: AppIconAsset = {
+      data: Buffer.from(diskEntry.dataB64, 'base64'),
+      contentType: diskEntry.contentType,
+    };
+    setCached(cacheKey, asset, false);
+    return asset;
+  }
+
   const existing = inFlight.get(cacheKey);
   if (existing) return existing;
 
@@ -429,6 +693,15 @@ export async function fetchAppIcon(app: AppConfig): Promise<AppIconAsset | null>
           setCached(cacheKey, icon);
           return icon;
         }
+      }
+      // If a previously cached icon exists on disk and the app is temporarily down, keep showing it.
+      if (diskEntry) {
+        const fallbackAsset: AppIconAsset = {
+          data: Buffer.from(diskEntry.dataB64, 'base64'),
+          contentType: diskEntry.contentType,
+        };
+        setCached(cacheKey, fallbackAsset, false);
+        return fallbackAsset;
       }
       setCached(cacheKey, null);
       return null;

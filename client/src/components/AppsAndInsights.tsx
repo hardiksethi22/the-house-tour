@@ -92,6 +92,16 @@ const CATEGORY_LABELS: Record<AppCategory, string> = {
   network: 'Network',
 };
 
+const CRITICAL_CONTAINERS = new Set([
+  'the-house-tour',
+  'vaultwarden',
+  'caddy',
+  'adguardhome',
+  'docker-socket-proxy',
+  'socket-proxy',
+  'tailscale',
+]);
+
 const PROBE_SOURCE_LABELS: Record<NonNullable<AppHealthStatus['probeSource']>, string> = {
   http: 'Direct HTTP probe',
   'ssh-http': 'SSH HTTP probe',
@@ -172,6 +182,11 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
   const [busyKeys, setBusyKeys] = useState<Set<string>>(() => new Set());
   const [controlFeedback, setControlFeedback] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    label: string;
+    detail: string;
+    onConfirm: () => Promise<void>;
+  } | null>(null);
 
   const mediaStackStates = useMemo(
     () =>
@@ -243,6 +258,27 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
         return next;
       });
     }
+  };
+
+  const requestContainerAction = (
+    targets: Array<{ serverId: string; containerName: string }>,
+    action: 'stop' | 'start' | 'restart',
+    clearSelectionOnOk = false,
+  ) => {
+    if (action !== 'start') {
+      const criticalHits = targets.filter((t) =>
+        CRITICAL_CONTAINERS.has(t.containerName.trim().toLowerCase()),
+      );
+      if (criticalHits.length > 0) {
+        setPendingConfirm({
+          label: `${action === 'stop' ? 'Stop' : 'Restart'} ${criticalHits.map((t) => t.containerName).join(', ')}?`,
+          detail: 'This is a critical infrastructure service. Confirm before continuing.',
+          onConfirm: () => runContainerAction(targets, action, clearSelectionOnOk),
+        });
+        return;
+      }
+    }
+    void runContainerAction(targets, action, clearSelectionOnOk);
   };
 
   const serverById = useMemo(() => new Map(servers.map((s) => [s.id, s])), [servers]);
@@ -552,6 +588,46 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
         </div>
       </div>
 
+      {pendingConfirm && (
+        <div
+          className="fixed inset-0 z-[110] flex items-center justify-center bg-black/50 backdrop-blur-sm p-4"
+          onClick={() => setPendingConfirm(null)}
+        >
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-label={pendingConfirm.label}
+            onClick={(e) => e.stopPropagation()}
+            className="glass-popover w-full max-w-sm rounded-3xl border border-amber-400/35 p-5 text-xs space-y-4 shadow-2xl"
+          >
+            <div className="space-y-1">
+              <p className="text-sm font-semibold ink-1">{pendingConfirm.label}</p>
+              <p className="ink-2">{pendingConfirm.detail}</p>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPendingConfirm(null)}
+                className="surface-chip rounded-full px-3.5 py-1.5 text-xs font-medium ink-1 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const action = pendingConfirm.onConfirm;
+                  setPendingConfirm(null);
+                  void action();
+                }}
+                className="pill-err rounded-full border px-4 py-1.5 text-xs font-semibold cursor-pointer"
+              >
+                Confirm
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {controlFeedback && (
         <div
           className={`flex items-center justify-between gap-3 rounded-2xl border px-4 py-2 text-xs ${
@@ -633,7 +709,7 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
                         type="button"
                         disabled={isBusy}
                         onClick={() =>
-                          void runContainerAction(
+                          requestContainerAction(
                             [{ serverId: c.serverId, containerName: c.name }],
                             isRunning ? 'stop' : 'start',
                           )
@@ -815,7 +891,7 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
                         hasAuthAttention,
                       );
 
-                  const brandTint = getBrandTint(app.id, app.icon);
+                  const brandTint = getBrandTint(app.id, app.icon, app.containerName, app.insightConfig?.type);
                   const cKey = app.containerName ? containerKey(app.serverId, app.containerName) : null;
                   const isSelected = Boolean(cKey && selectedKeys.has(cKey));
                   const isBusy = Boolean(cKey && busyKeys.has(cKey));
@@ -890,6 +966,8 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
                           <BrandMark
                             name={app.icon}
                             appId={app.id}
+                            containerName={app.containerName}
+                            insightType={app.insightConfig?.type}
                             className={compact ? 'h-10 w-10' : 'h-12 w-12'}
                             featured={attentionBadge?.label === 'Update'}
                           />
@@ -934,7 +1012,21 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
                         </div>
                       </a>
 
-                      {/* Side Actions (hover-reveal keeps subtitles readable) */}
+                      {/* Compact inline Inspect trigger on touch devices so subtitles never overlap */}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setInspectApp(app);
+                        }}
+                        aria-label={`Inspect ${app.name}`}
+                        title={`Inspect ${app.name}`}
+                        className="flex [@media(hover:hover)_and_(pointer:fine)]:hidden h-8 w-8 shrink-0 items-center justify-center rounded-xl surface-chip ink-2 active:bg-white/[0.12] cursor-pointer"
+                      >
+                        <ChevronRight className="w-4 h-4" />
+                      </button>
+
+                      {/* Side Actions (hover-reveal on desktop keeps subtitles readable) */}
                       <div
                         onClick={(e) => e.stopPropagation()}
                         className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5 rounded-xl glass-popover px-1 py-1 shrink-0 opacity-0 pointer-events-none [@media(hover:hover)_and_(pointer:fine)]:group-hover:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto transition-opacity duration-150"
@@ -959,7 +1051,7 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
                             type="button"
                             disabled={isBusy}
                             onClick={() =>
-                              void runContainerAction(
+                              requestContainerAction(
                                 [{ serverId: app.serverId, containerName: app.containerName! }],
                                 isRunning ? 'stop' : 'start',
                               )
@@ -1043,7 +1135,7 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
               <button
                 type="button"
                 disabled={anyBatchBusy || readOnly}
-                onClick={() => void runContainerAction(selectedTargets, 'stop', true)}
+                onClick={() => requestContainerAction(selectedTargets, 'stop', true)}
                 className="pill-err inline-flex items-center gap-1 rounded-full border px-3 py-1 text-[11px] font-semibold cursor-pointer disabled:opacity-50"
               >
                 <Square className="w-3 h-3 fill-current" />
@@ -1061,7 +1153,7 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
               <button
                 type="button"
                 disabled={anyBatchBusy || readOnly}
-                onClick={() => void runContainerAction(selectedTargets, 'restart', true)}
+                onClick={() => requestContainerAction(selectedTargets, 'restart', true)}
                 className="surface-chip inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-semibold ink-1 cursor-pointer disabled:opacity-50"
               >
                 <RotateCw className={`w-3 h-3 ${anyBatchBusy ? 'animate-spin' : ''}`} />
@@ -1122,13 +1214,26 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
                     Open LAN <ExternalLink className="w-3.5 h-3.5" />
                   </a>
                 )}
+                {onToggleFavorite && (
+                  <button
+                    type="button"
+                    onClick={() => onToggleFavorite(app.id)}
+                    aria-label={favSet.has(app.id) ? `Unpin ${app.name}` : `Pin ${app.name}`}
+                    className={`surface-chip inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium cursor-pointer ${
+                      favSet.has(app.id) ? 'text-amber-400' : 'ink-1'
+                    }`}
+                  >
+                    <Star className={`w-3.5 h-3.5 ${favSet.has(app.id) ? 'fill-current' : ''}`} />
+                    {favSet.has(app.id) ? 'Pinned' : 'Pin'}
+                  </button>
+                )}
                 {onControlContainers && app.containerName && linked && !readOnly && (
                   <>
                     <button
                       type="button"
                       disabled={busyKeys.has(containerKey(app.serverId, app.containerName))}
                       onClick={() =>
-                        void runContainerAction(
+                        requestContainerAction(
                           [{ serverId: app.serverId, containerName: app.containerName! }],
                           linked.state === 'running' ? 'stop' : 'start',
                         )
@@ -1148,7 +1253,7 @@ export const AppsAndInsights: React.FC<AppsAndInsightsProps> = ({
                       type="button"
                       disabled={busyKeys.has(containerKey(app.serverId, app.containerName))}
                       onClick={() =>
-                        void runContainerAction(
+                        requestContainerAction(
                           [{ serverId: app.serverId, containerName: app.containerName! }],
                           'restart',
                         )

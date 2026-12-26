@@ -1,11 +1,16 @@
+import fs from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { AppConfig, HomelabConfig } from '../shared/types.js';
 import {
   clearAppIconCache,
   detectImageMimeType,
   extractIconCandidates,
+  extractManifestIconCandidates,
+  extractManifestUrl,
   fetchAppIcon,
   MAX_ICON_BYTES,
 } from '../server/appIcons.js';
@@ -49,12 +54,13 @@ describe('detectImageMimeType', () => {
   });
 });
 
-describe('extractIconCandidates', () => {
-  it('ranks SVG, apple-touch-icon, and larger PNG icons ahead of fallback favicons and ignores cross-host links', () => {
+describe('extractIconCandidates and manifest helpers', () => {
+  it('ranks SVG, apple-touch-icon, and larger PNG icons ahead of fallback favicons and enforces same-origin', () => {
     const html = `
       <link rel="icon" href="/small.ico">
       <link rel="mask-icon" href="/mask.svg" color="#000">
       <link rel="icon" href="https://evil.example/track.png">
+      <link rel="icon" href="http://127.0.0.1:9999/other-port.png">
       <link rel="icon" type="image/png" sizes="32x32" href="/icon-32.png?v=1&amp;a=2">
       <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
       <link rel="apple-touch-icon" href="/apple.png">
@@ -70,13 +76,40 @@ describe('extractIconCandidates', () => {
     ]);
     expect(candidates).not.toContain('http://127.0.0.1:8080/mask.svg');
     expect(candidates.some((c) => c.includes('evil.example'))).toBe(false);
-    expect(candidates).toContain('http://127.0.0.1:8080/favicon.ico');
+    expect(candidates.some((c) => c.includes(':9999/'))).toBe(false);
+    // Subpath fallbacks precede root fallbacks.
+    expect(candidates.indexOf('http://127.0.0.1:8080/app/favicon.ico')).toBeLessThan(
+      candidates.indexOf('http://127.0.0.1:8080/favicon.ico'),
+    );
   });
 
   it('preserves inline data:image/svg+xml URIs ahead of network fallbacks', () => {
     const dataUri = `data:image/svg+xml,${encodeURIComponent(SVG_SAMPLE.toString('utf8'))}`;
     const candidates = extractIconCandidates(`<link rel="icon" href="${dataUri}">`, 'http://127.0.0.1:9000/');
     expect(candidates[0]).toBe(dataUri);
+  });
+
+  it('extracts same-origin manifest URLs and ranks manifest icon candidates', () => {
+    expect(extractManifestUrl('<link rel="manifest" href="/app/site.webmanifest">', 'http://127.0.0.1:8080/app/')).toBe(
+      'http://127.0.0.1:8080/app/site.webmanifest',
+    );
+    expect(extractManifestUrl('<link rel="manifest" href="http://127.0.0.1:9090/site.webmanifest">', 'http://127.0.0.1:8080/app/')).toBeNull();
+
+    const parsed = extractManifestIconCandidates(
+      JSON.stringify({
+        icons: [
+          { src: '/icons/mask.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+          { src: '/icons/logo.svg', sizes: 'any', type: 'image/svg+xml' },
+          { src: 'http://127.0.0.1:9090/evil.png', sizes: '512x512', type: 'image/png' },
+        ],
+      }),
+      'http://127.0.0.1:8080/app/site.webmanifest',
+    );
+    expect(parsed.map((p) => p.url)).toEqual([
+      'http://127.0.0.1:8080/icons/mask.png',
+      'http://127.0.0.1:8080/icons/logo.svg',
+    ]);
+    expect(parsed[1].score).toBeGreaterThan(parsed[0].score);
   });
 });
 
@@ -86,6 +119,8 @@ describe('live app icon fetching and endpoint', () => {
   let appServer: http.Server;
   let appPort = 0;
   let hits = new Map<string, number>();
+  let cacheDir = '';
+  let serveCacheTestUp = true;
 
   const makeConfig = (demoMode: boolean): HomelabConfig => ({
     brand: { name: 'Test', subtitle: 'Sub', defaultBackdrop: 'graphite', showMascots: false },
@@ -123,6 +158,16 @@ describe('live app icon fetching and endpoint', () => {
         accent: 'mint',
       },
       {
+        id: 'manifest-app',
+        name: 'Manifest App',
+        description: 'Exposes SVG icon only in manifest.json',
+        category: 'productivity',
+        serverId: 'node-1',
+        url: `http://127.0.0.1:${upstreamPort}/manifest-app/`,
+        icon: 'box',
+        accent: 'sky',
+      },
+      {
         id: 'plain-text-icon',
         name: 'Text Icon App',
         description: 'Returns text/plain on /favicon.ico',
@@ -142,12 +187,25 @@ describe('live app icon fetching and endpoint', () => {
         icon: 'film',
         accent: 'lavender',
       },
+      {
+        id: 'disk-cached-app',
+        name: 'Disk Cached App',
+        description: 'Persists fetched icon on disk for stopped fallback',
+        category: 'productivity',
+        serverId: 'node-1',
+        url: `http://127.0.0.1:${upstreamPort}/disk-app/`,
+        icon: 'box',
+        accent: 'mint',
+      },
     ],
     flows: [],
     integrations: {},
   });
 
   beforeAll(async () => {
+    cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tht-icon-cache-'));
+    process.env.ICON_CACHE_DIR = cacheDir;
+
     upstream = http.createServer((req, res) => {
       const reqPath = req.url ?? '/';
       hits.set(reqPath, (hits.get(reqPath) ?? 0) + 1);
@@ -184,6 +242,35 @@ describe('live app icon fetching and endpoint', () => {
         res.end(`<html><head><link rel="icon" type="image/svg+xml" href="${uri}"></head></html>`);
         return;
       }
+      if (reqPath === '/manifest-app/') {
+        res.writeHead(200, { 'Content-Type': 'text/html' });
+        res.end('<html><head><link rel="manifest" href="/manifest-app/manifest.json"></head></html>');
+        return;
+      }
+      if (reqPath === '/manifest-app/manifest.json') {
+        res.writeHead(200, { 'Content-Type': 'application/manifest+json' });
+        res.end(JSON.stringify({ icons: [{ src: '/manifest-app/logo.svg', type: 'image/svg+xml', sizes: 'any' }] }));
+        return;
+      }
+      if (reqPath === '/manifest-app/logo.svg') {
+        res.writeHead(200, { 'Content-Type': 'image/svg+xml' });
+        res.end(SVG_SAMPLE);
+        return;
+      }
+      if (reqPath === '/disk-app/') {
+        if (!serveCacheTestUp) {
+          res.socket?.destroy();
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'text/html' });
+        res.end('<html><head><link rel="icon" type="image/png" href="/disk-app/icon.png"></head></html>');
+        return;
+      }
+      if (reqPath === '/disk-app/icon.png') {
+        res.writeHead(200, { 'Content-Type': 'image/png' });
+        res.end(PNG_1X1);
+        return;
+      }
       if (reqPath === '/big-app/') {
         res.writeHead(200, { 'Content-Type': 'text/html' });
         res.end('<html><head><link rel="icon" href="/big.png"></head></html>');
@@ -196,6 +283,11 @@ describe('live app icon fetching and endpoint', () => {
       }
       if (reqPath === '/cross-redirect/') {
         res.writeHead(302, { Location: 'http://example.invalid/icon.png' });
+        res.end();
+        return;
+      }
+      if (reqPath === '/cross-port-redirect/') {
+        res.writeHead(302, { Location: `http://127.0.0.1:${appPort}/api/health` });
         res.end();
         return;
       }
@@ -218,22 +310,26 @@ describe('live app icon fetching and endpoint', () => {
   });
 
   beforeEach(() => {
-    clearAppIconCache();
+    clearAppIconCache({ clearDisk: true });
     hits = new Map();
+    serveCacheTestUp = true;
   });
 
   afterAll(async () => {
+    clearAppIconCache({ clearDisk: true });
+    delete process.env.ICON_CACHE_DIR;
+    fs.rmSync(cacheDir, { recursive: true, force: true });
     await new Promise<void>((resolve) => appServer.close(() => resolve()));
     await new Promise<void>((resolve) => upstream.close(() => resolve()));
   });
 
-  it('serves live icons with canonical headers and caches repeated requests', async () => {
+  it('serves live icons with canonical private headers and caches repeated requests', async () => {
     const first = await httpGet(appPort, '/api/apps/png-app/icon');
     expect(first.status).toBe(200);
     expect(first.headers['content-type']).toBe('image/png');
     expect(first.headers['x-content-type-options']).toBe('nosniff');
     expect(first.headers['content-security-policy']).toBe("default-src 'none'; sandbox");
-    expect(first.headers['cache-control']).toBe('public, max-age=3600');
+    expect(first.headers['cache-control']).toBe('private, max-age=3600');
     expect(first.body.equals(PNG_1X1)).toBe(true);
 
     const second = await httpGet(appPort, '/api/apps/png-app/icon');
@@ -241,7 +337,7 @@ describe('live app icon fetching and endpoint', () => {
     expect(hits.get('/assets/app.png')).toBe(1);
   });
 
-  it('sniffs ICO bytes when Content-Type is omitted and supports inline data:image/svg+xml URIs', async () => {
+  it('sniffs ICO bytes when Content-Type is omitted, supports inline SVG URIs, and reads Web App Manifests', async () => {
     const ico = await httpGet(appPort, '/api/apps/ico-no-ctype/icon');
     expect(ico.status).toBe(200);
     expect(ico.headers['content-type']).toBe('image/x-icon');
@@ -251,26 +347,48 @@ describe('live app icon fetching and endpoint', () => {
     expect(svg.status).toBe(200);
     expect(svg.headers['content-type']).toBe('image/svg+xml');
     expect(svg.body.toString('utf8')).toContain('<svg');
+
+    const manifestIcon = await httpGet(appPort, '/api/apps/manifest-app/icon');
+    expect(manifestIcon.status).toBe(200);
+    expect(manifestIcon.headers['content-type']).toBe('image/svg+xml');
+    expect(manifestIcon.body.toString('utf8')).toContain('<svg');
   });
 
-  it('rejects plain-text favicons, oversized icons, unknown appIds, and demo mode requests', async () => {
+  it('persists live icons to disk so they keep serving after memory clear and app outage', async () => {
+    const first = await httpGet(appPort, '/api/apps/disk-cached-app/icon');
+    expect(first.status).toBe(200);
+    expect(first.body.equals(PNG_1X1)).toBe(true);
+
+    clearAppIconCache();
+    serveCacheTestUp = false;
+
+    const afterRestart = await httpGet(appPort, '/api/apps/disk-cached-app/icon');
+    expect(afterRestart.status).toBe(200);
+    expect(afterRestart.body.equals(PNG_1X1)).toBe(true);
+    // Served from disk cache without needing to re-hit the stopped upstream.
+    expect(hits.get('/disk-app/')).toBe(1);
+  });
+
+  it('rejects plain-text favicons, oversized icons, unknown appIds, and demo mode requests with no-store on 404', async () => {
     const plain = await httpGet(appPort, '/api/apps/plain-text-icon/icon');
     expect(plain.status).toBe(404);
-    expect(plain.headers['cache-control']).toBe('public, max-age=300');
+    expect(plain.headers['cache-control']).toBe('no-store');
 
     const big = await httpGet(appPort, '/api/apps/oversized-icon/icon');
     expect(big.status).toBe(404);
+    expect(big.headers['cache-control']).toBe('no-store');
 
     const unknown = await httpGet(appPort, '/api/apps/does-not-exist/icon');
     expect(unknown.status).toBe(404);
+    expect(unknown.headers['cache-control']).toBe('no-store');
 
     const demo = await httpGet(appPort, '/api/apps/png-app/icon?demo=1');
     expect(demo.status).toBe(404);
     expect(hits.get('/png-app/')).toBeUndefined();
   });
 
-  it('refuses cross-host redirects', async () => {
-    const crossApp: AppConfig = {
+  it('refuses cross-host and cross-port redirects', async () => {
+    const crossHostApp: AppConfig = {
       id: 'cross',
       name: 'Cross',
       description: 'Cross-host redirect test',
@@ -280,9 +398,19 @@ describe('live app icon fetching and endpoint', () => {
       icon: 'globe',
       accent: 'sky',
     };
-    const result = await fetchAppIcon(crossApp);
-    expect(result).toBeNull();
-    // Cross-host redirect aborts immediately without probing fallback favicon paths.
+    expect(await fetchAppIcon(crossHostApp)).toBeNull();
     expect(hits.get('/favicon.ico')).toBeUndefined();
+
+    const crossPortApp: AppConfig = {
+      id: 'cross-port',
+      name: 'Cross Port',
+      description: 'Cross-port redirect test',
+      category: 'network',
+      serverId: 'node-1',
+      url: `http://127.0.0.1:${upstreamPort}/cross-port-redirect/`,
+      icon: 'globe',
+      accent: 'sky',
+    };
+    expect(await fetchAppIcon(crossPortApp)).toBeNull();
   });
 });

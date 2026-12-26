@@ -36,6 +36,7 @@ import type {
 import { DonutRing } from '../ChartPrimitives';
 import { DetailSideCard } from '../DetailSideCard';
 import { GlassSelect } from '../GlassSelect';
+import { buildPinHeaders, clearStoredPin } from '../PinPromptModal';
 import { copyToClipboard } from '../../utils/clipboard';
 import { formatRelativeTimestamp } from '../../utils/health';
 import { usePrivacy } from '../../utils/privacy';
@@ -48,6 +49,8 @@ interface JobsViewProps {
   demoMode: boolean;
   staticMode: boolean;
   readOnly?: boolean;
+  pinRequired?: boolean;
+  onRequestPin?: (reason?: string) => Promise<string | null>;
 }
 
 const HOST_COLORS = ['#6ba8f5', '#7ac4a5', '#dda171', '#b49df0', '#e88da3'];
@@ -111,8 +114,33 @@ export const JobsView: React.FC<JobsViewProps> = ({
   demoMode,
   staticMode,
   readOnly = false,
+  pinRequired: _pinRequired = false,
+  onRequestPin,
 }) => {
   const privacy = usePrivacy();
+  const fetchWithPin = useCallback(
+    async (input: string, init: RequestInit = {}, reason = 'Enter Terminal PIN for Jobs access.'): Promise<Response> => {
+      const send = (pinOverride?: string) =>
+        fetch(input, {
+          ...init,
+          headers: {
+            ...(init.headers || {}),
+            ...buildPinHeaders(pinOverride),
+          },
+        });
+      let res = await send();
+      if (res.status === 401 && onRequestPin) {
+        const errBody = (await res.clone().json().catch(() => ({}))) as { error?: string };
+        if (errBody.error?.toLowerCase().includes('pin')) {
+          clearStoredPin();
+          const nextPin = await onRequestPin(reason);
+          if (nextPin) res = await send(nextPin);
+        }
+      }
+      return res;
+    },
+    [onRequestPin],
+  );
   const linuxServers = useMemo(
     () =>
       servers.filter(
@@ -220,7 +248,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
           tail: '200',
         });
         if (demoMode) params.set('demo', '1');
-        const res = await fetch(`/api/jobs/logs?${params.toString()}`);
+        const res = await fetchWithPin(`/api/jobs/logs?${params.toString()}`, {}, `Enter PIN to read logs for ${job.name}.`);
         if (!res.ok) {
           const body = (await res.json().catch(() => ({}))) as { error?: string };
           throw new Error(body.error || `Failed to load logs (${res.status})`);
@@ -236,7 +264,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
         setLogLoading(false);
       }
     },
-    [demoMode, staticMode],
+    [demoMode, staticMode, fetchWithPin],
   );
 
   const openLogs = (job: ManagedJob) => {
@@ -264,7 +292,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
         path: job.scriptPath,
         jobId: job.id,
       });
-      const res = await fetch(`/api/jobs/script?${params.toString()}`);
+      const res = await fetchWithPin(`/api/jobs/script?${params.toString()}`, {}, `Enter PIN to inspect script for ${job.name}.`);
       const body = (await res.json().catch(() => ({}))) as JobScriptResponse & { error?: string };
       if (!res.ok) throw new Error(body.error || `Failed to load script (${res.status})`);
       setScriptMeta(body);
@@ -294,16 +322,20 @@ export const JobsView: React.FC<JobsViewProps> = ({
         showToast('ok', `Saved ${scriptMeta.path}`);
         return;
       }
-      const res = await fetch('/api/jobs/script', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          serverId: scriptJob.serverId,
-          path: scriptMeta.path,
-          content: scriptDraft,
-          language: scriptMeta.language,
-        }),
-      });
+      const res = await fetchWithPin(
+        '/api/jobs/script',
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            serverId: scriptJob.serverId,
+            path: scriptMeta.path,
+            content: scriptDraft,
+            language: scriptMeta.language,
+          }),
+        },
+        `Enter PIN to save ${scriptMeta.path}.`,
+      );
       const body = (await res.json().catch(() => ({}))) as { error?: string; path?: string };
       if (!res.ok) throw new Error(body.error || `Save failed (${res.status})`);
       setScriptMeta({ ...scriptMeta, content: scriptDraft, exists: true });
@@ -343,16 +375,20 @@ export const JobsView: React.FC<JobsViewProps> = ({
         return;
       }
 
-      const res = await fetch('/api/jobs/action', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          serverId: job.serverId,
-          kind: job.kind,
-          target: job.target,
-          action,
-        }),
-      });
+      const res = await fetchWithPin(
+        '/api/jobs/action',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            serverId: job.serverId,
+            kind: job.kind,
+            target: job.target,
+            action,
+          }),
+        },
+        `Enter PIN to ${action} ${job.name}.`,
+      );
       const body = (await res.json().catch(() => ({}))) as {
         error?: string;
         message?: string;
@@ -399,7 +435,9 @@ export const JobsView: React.FC<JobsViewProps> = ({
       name: job.name,
       schedule: job.schedule,
       execMode: 'command',
-      command: job.command.replace(/\s*>>.*$/, '').trim(),
+      command: job.command
+        .replace(/\s*>>?\s*(?:"[^"]+"|'[^']+'|\/[A-Za-z0-9._/$~-]+)(?:\s+2>&1)?\s*$/, '')
+        .trim(),
       scriptLanguage: 'bash',
       scriptContent: SCRIPT_TEMPLATES.bash,
       description: job.description || '',
@@ -487,11 +525,15 @@ export const JobsView: React.FC<JobsViewProps> = ({
           logFile: form.logFile.trim() || undefined,
           enabled: form.enabled,
         };
-        const res = await fetch('/api/jobs', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        });
+        const res = await fetchWithPin(
+          '/api/jobs',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          },
+          `Enter PIN to create job ${payload.name}.`,
+        );
         const body = (await res.json().catch(() => ({}))) as { error?: string; snapshot?: JobsSnapshot };
         if (!res.ok) throw new Error(body.error || `Create failed (${res.status})`);
         if (body.snapshot) setSnapshot(body.snapshot);
@@ -506,11 +548,15 @@ export const JobsView: React.FC<JobsViewProps> = ({
           logFile: form.logFile.trim(),
           enabled: form.enabled,
         };
-        const res = await fetch(`/api/jobs/${encodeURIComponent(form.serverId)}/${encodeURIComponent(form.cronId)}`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        });
+        const res = await fetchWithPin(
+          `/api/jobs/${encodeURIComponent(form.serverId)}/${encodeURIComponent(form.cronId)}`,
+          {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          },
+          `Enter PIN to update job ${form.name.trim()}.`,
+        );
         const body = (await res.json().catch(() => ({}))) as { error?: string; snapshot?: JobsSnapshot };
         if (!res.ok) throw new Error(body.error || `Update failed (${res.status})`);
         if (body.snapshot) setSnapshot(body.snapshot);

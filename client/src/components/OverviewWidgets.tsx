@@ -364,7 +364,13 @@ export const OverviewWidgets: React.FC<OverviewWidgetsProps> = ({
                   onClick={() => onOpenLogs(c.serverId, c.name)}
                   className="w-full flex items-center gap-2.5 text-left group cursor-pointer"
                 >
-                  <BrandMark name={linkedApp?.icon || 'container'} appId={linkedApp?.id} className="h-7 w-7 shrink-0" />
+                  <BrandMark
+                    name={linkedApp?.icon || 'container'}
+                    appId={linkedApp?.id}
+                    containerName={c.name}
+                    insightType={linkedApp?.insightConfig?.type}
+                    className="h-7 w-7 shrink-0"
+                  />
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex items-center justify-between gap-2 text-xs">
                       <span className="truncate font-medium ink-1 group-hover:underline">{c.name}</span>
@@ -636,7 +642,13 @@ export const OverviewWidgets: React.FC<OverviewWidgetsProps> = ({
         >
           <div className="flex items-center justify-between gap-2.5">
             <div className="flex items-center gap-2.5 min-w-0">
-              <BrandMark name={app.icon} appId={app.id} className="h-9 w-9 shrink-0" />
+              <BrandMark
+                name={app.icon}
+                appId={app.id}
+                containerName={app.containerName}
+                insightType={app.insightConfig?.type}
+                className="h-9 w-9 shrink-0"
+              />
               <div className="min-w-0">
                 <h3 className="truncate text-sm font-semibold tracking-tight ink-1">
                   {privacy.redactText(app.name)}

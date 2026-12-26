@@ -11,6 +11,7 @@ import type {
   SanitizedServerConfig,
 } from '../../shared/types';
 import { LiveAppIconsProvider } from './components/AppIcon';
+import { buildPinHeaders, clearStoredPin, usePinPrompt } from './components/PinPromptModal';
 import { AppsAndInsights } from './components/AppsAndInsights';
 import { CommandPalette } from './components/CommandPalette';
 import { CozyBackdrop, normalizeBackdropTheme } from './components/CozyBackdrop';
@@ -271,6 +272,7 @@ interface WorkspaceShellProps {
   ) => Promise<void>;
   onSaveSecrets: (updates: Record<string, string>) => Promise<SaveSecretsResult>;
   onLogout?: () => Promise<void>;
+  onRequestPin?: (reason?: string) => Promise<string | null>;
 }
 
 const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
@@ -292,6 +294,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   onControlContainers,
   onSaveSecrets,
   onLogout,
+  onRequestPin,
 }) => {
   const privacy = usePrivacy();
 
@@ -675,6 +678,19 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   }, [overview?.discoveredApps, config.apps, containers, config.servers]);
   const combinedApps = useMemo(() => [...config.apps, ...discoveredApps], [config.apps, discoveredApps]);
   const knownAppIds = useMemo(() => new Set(combinedApps.map((a) => a.id)), [combinedApps]);
+  const iconVersions = useMemo(() => {
+    const byKey = new Map<string, string>();
+    for (const c of containers) {
+      byKey.set(`${c.serverId}:${c.name.trim().toLowerCase()}`, c.state);
+    }
+    const versions: Record<string, string> = {};
+    for (const app of combinedApps) {
+      if (!app.containerName) continue;
+      const st = byKey.get(`${app.serverId}:${app.containerName.trim().toLowerCase()}`);
+      if (st) versions[app.id] = st;
+    }
+    return versions;
+  }, [combinedApps, containers]);
   const upgradesCount = containers.filter((c) => c.imageUpdate?.status === 'update-available').length;
 
   const serverGridCols =
@@ -722,7 +738,11 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   };
 
   return (
-    <LiveAppIconsProvider enabled={!staticDemo && !config.demoMode} knownAppIds={knownAppIds}>
+    <LiveAppIconsProvider
+      enabled={!staticDemo && !config.demoMode}
+      knownAppIds={knownAppIds}
+      iconVersions={iconVersions}
+    >
     <div className="h-dvh overflow-hidden ink-1 flex flex-col lg:flex-row">
       <CozyBackdrop theme={appearance.theme} />
 
@@ -1005,6 +1025,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                     demoMode={config.demoMode}
                     staticMode={staticDemo}
                     readOnly={config.readOnly}
+                    pinRequired={config.terminalPinRequired}
+                    onRequestPin={onRequestPin}
                   />
                 )}
 
@@ -1217,6 +1239,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 };
 
 export const App: React.FC = () => {
+  const { requestPin, pinModal } = usePinPrompt();
   const demoContainerStatesRef = useRef<DemoContainerOverrideMap | null>(null);
   if (demoContainerStatesRef.current === null) {
     demoContainerStatesRef.current = loadDemoContainerOverrides();
@@ -1611,11 +1634,31 @@ export const App: React.FC = () => {
       return;
     }
 
-    const res = await fetch(`/api/stacks/control${demoSuffix}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ serverId, stack, action }),
-    });
+    const postWithPin = async (url: string, payload: unknown, reason: string) => {
+      const doReq = (pinOverride?: string) =>
+        fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...buildPinHeaders(pinOverride) },
+          body: JSON.stringify(payload),
+        });
+      let res = await doReq();
+      if (res.status === 401) {
+        const body = (await res.clone().json().catch(() => ({}))) as { error?: string };
+        if (body.error?.toLowerCase().includes('pin')) {
+          clearStoredPin();
+          const nextPin = await requestPin(reason);
+          if (!nextPin) return res;
+          res = await doReq(nextPin);
+        }
+      }
+      return res;
+    };
+
+    const res = await postWithPin(
+      `/api/stacks/control${demoSuffix}`,
+      { serverId, stack, action },
+      `Enter PIN to ${action} stack ${stack}.`,
+    );
     const body = (await res.json().catch(() => ({}))) as {
       error?: string;
       overview?: OverviewPayload;
@@ -1656,11 +1699,21 @@ export const App: React.FC = () => {
       return;
     }
 
-    const res = await fetch(`/api/containers/control${demoSuffix}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ targets, action }),
-    });
+    const doContainerReq = (pinOverride?: string) =>
+      fetch(`/api/containers/control${demoSuffix}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...buildPinHeaders(pinOverride) },
+        body: JSON.stringify({ targets, action }),
+      });
+    let res = await doContainerReq();
+    if (res.status === 401) {
+      const errBody = (await res.clone().json().catch(() => ({}))) as { error?: string };
+      if (errBody.error?.toLowerCase().includes('pin')) {
+        clearStoredPin();
+        const nextPin = await requestPin(`Enter PIN to ${action} ${targets.length === 1 ? targets[0].containerName : `${targets.length} containers`}.`);
+        if (nextPin) res = await doContainerReq(nextPin);
+      }
+    }
     const body = (await res.json().catch(() => ({}))) as {
       ok?: boolean;
       error?: string;
@@ -1812,7 +1865,9 @@ export const App: React.FC = () => {
         onControlContainers={controlContainers}
         onSaveSecrets={handleSaveSecrets}
         onLogout={handleLogout}
+        onRequestPin={requestPin}
       />
+      {pinModal}
       <ClipboardToastHost />
     </PrivacyProvider>
   );

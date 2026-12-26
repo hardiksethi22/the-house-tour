@@ -15,11 +15,14 @@ import {
   isAllowedHost,
   isAllowedOrigin,
   isReadOnlyMode,
+  parseCookieHeader,
+  revokeSessionToken,
   SESSION_COOKIE_NAME,
   validateStartupSecurity,
   verifyPasswordHash,
 } from './auth.js';
 import { fetchAppIcon } from './appIcons.js';
+import { clearAppIconCache } from './appIcons.js';
 import { clearBeszelMetricsCache } from './beszelMetrics.js';
 import { compressJsonResponses, openEventStream } from './compression.js';
 import { createDockerClient, invalidateServerCaches, TelemetryService } from './collectors.js';
@@ -69,6 +72,20 @@ const DiagnosticsRunSchema = z
   });
 
 const PollIntervalSchema = z.object({ intervalMs: z.number().int().min(3000).max(60000) });
+
+const LoginSchema = z.object({ password: z.string().min(1).max(1024) });
+const ModeSchema = z.object({ demoMode: z.boolean() });
+const PinVerifySchema = z.object({ pin: z.string().max(256).optional() });
+
+const SELF_PROTECTED_CONTAINERS = new Set(['the-house-tour']);
+
+function isSelfControlBlocked(names: string[]): string | null {
+  if (process.env.ALLOW_SELF_CONTROL === 'true' || process.env.ALLOW_SELF_CONTROL === '1') {
+    return null;
+  }
+  const hit = names.find((n) => SELF_PROTECTED_CONTAINERS.has(n.trim().toLowerCase()));
+  return hit ?? null;
+}
 
 const StackControlSchema = z.object({
   serverId: NodeIdSchema,
@@ -188,8 +205,8 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
       });
       return;
     }
-    const { password } = req.body as { password?: string };
-    if (!password || !verifyPasswordHash(password, storedHash)) {
+    const parsedLogin = LoginSchema.safeParse(req.body ?? {});
+    if (!parsedLogin.success || !verifyPasswordHash(parsedLogin.data.password, storedHash)) {
       rateLimiter.recordFailure('login', clientIp);
       res.status(401).json({ error: 'Invalid password' });
       return;
@@ -204,7 +221,9 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
     res.json({ ok: true, user: 'admin' });
   });
 
-  app.post('/api/auth/logout', (_req, res) => {
+  app.post('/api/auth/logout', (req, res) => {
+    const cookies = parseCookieHeader(req.headers.cookie);
+    revokeSessionToken(cookies.get(SESSION_COOKIE_NAME));
     res.setHeader(
       'Set-Cookie',
       `${SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`,
@@ -244,11 +263,12 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
       res.status(403).json({ error: 'Mode switching is disabled in READ_ONLY mode' });
       return;
     }
-    const { demoMode } = req.body as { demoMode?: boolean };
-    if (typeof demoMode !== 'boolean') {
+    const parsedMode = ModeSchema.safeParse(req.body ?? {});
+    if (!parsedMode.success) {
       res.status(400).json({ error: 'demoMode boolean required' });
       return;
     }
+    const { demoMode } = parsedMode.data;
     if (!demoMode) {
       const check = canSwitchLiveMode();
       if (!check.allowed) {
@@ -329,13 +349,17 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
   };
 
   app.post('/api/pin/verify', authLimiter, (req, res) => {
-    const { pin } = req.body as { pin?: string };
-    const result = checkPinAttempt(req, res, pin, { valid: false });
+    const parsedPin = PinVerifySchema.safeParse(req.body ?? {});
+    if (!parsedPin.success) {
+      res.status(400).json({ valid: false, error: 'Invalid PIN payload' });
+      return;
+    }
+    const result = checkPinAttempt(req, res, parsedPin.data.pin, { valid: false });
     if (!result.allowed) return;
     res.json({ valid: result.valid });
   });
 
-  app.post('/api/secrets', async (req, res) => {
+  app.post('/api/secrets', mutationLimiter, async (req, res) => {
     if (isReadOnlyMode()) {
       res.status(403).json({ error: 'Mutations disabled in READ_ONLY mode' });
       return;
@@ -395,19 +419,20 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
     const allApps = [...config.apps, ...(telemetry.getLatestOverview()?.discoveredApps ?? [])];
     const target = allApps.find((a) => a.id === appId);
     if (!target) {
+      res.setHeader('Cache-Control', 'no-store');
       res.status(404).end();
       return;
     }
     const icon = await fetchAppIcon(target);
     if (!icon) {
-      res.setHeader('Cache-Control', 'public, max-age=300');
+      res.setHeader('Cache-Control', 'no-store');
       res.status(404).end();
       return;
     }
     res.setHeader('Content-Type', icon.contentType);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
-    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.setHeader('Cache-Control', 'private, max-age=3600');
     res.send(icon.data);
   });
 
@@ -432,6 +457,12 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
       return;
     }
     const { serverId, stack, action } = parsed.data;
+    if (action === 'stop' && isSelfControlBlocked([stack])) {
+      res.status(400).json({
+        error: `Stopping stack '${stack}' from inside the dashboard is blocked (set ALLOW_SELF_CONTROL=true to override).`,
+      });
+      return;
+    }
     const server = config.servers.find((s) => s.id === serverId);
     if (!server || server.docker.mode === 'none') {
       res.status(404).json({ error: 'Docker-enabled server not found' });
@@ -443,6 +474,7 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
     }
     try {
       const result = await controlDockerStack(server, stack, action);
+      clearAppIconCache();
       invalidateServerCaches(server.id);
       const overview = await telemetry.getOverview(true, { fresh: true });
       res.json({ ok: true, ...result, overview });
@@ -465,6 +497,15 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
       return;
     }
     const { targets, action } = parsed.data;
+    if (action === 'stop' || action === 'restart') {
+      const blocked = isSelfControlBlocked(targets.map((t) => t.containerName));
+      if (blocked) {
+        res.status(400).json({
+          error: `Controlling dashboard container '${blocked}' (${action}) from inside itself is blocked (set ALLOW_SELF_CONTROL=true to override).`,
+        });
+        return;
+      }
+    }
     const grouped = new Map<string, string[]>();
     for (const t of targets) {
       const list = grouped.get(t.serverId) ?? [];
@@ -495,6 +536,7 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
         }
         try {
           await controlDockerContainers(server, containerNames, action);
+          clearAppIconCache();
           invalidateServerCaches(server.id);
           return { serverId, containerNames, ok: true };
         } catch (err) {
@@ -759,7 +801,7 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
   );
 
   registerTailmeshRoutes(app, config, isReqDemo, telemetry);
-  registerJobsRoutes(app, config, isReqDemo, requireFilePin);
+  registerJobsRoutes(app, config, isReqDemo, requireFilePin, mutationLimiter);
   registerAuditRoutes(app, config, telemetry, isReqDemo);
 
   const clientDist = path.resolve(process.cwd(), 'dist/client');

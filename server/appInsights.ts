@@ -583,6 +583,7 @@ export async function collectSingleAppInsight(
   containers: ContainerInfo[],
   hosts: Record<string, HostTelemetry> = {},
   appHealth: Record<string, AppHealthStatus> = {},
+  server?: ServerConfig,
 ): Promise<AppInsight> {
   const now = new Date().toISOString();
   const baseUrl = app.url.replace(/\/$/, '');
@@ -968,30 +969,29 @@ export async function collectSingleAppInsight(
       let beszelAuthError: string | undefined;
       const { username: email, password } = resolveAppCredentials(app, 'BESZEL_EMAIL', 'BESZEL_PASSWORD');
       if (email && password) {
-        try {
-          const authUrl = new URL(`${baseUrl}/api/collections/users/auth-with-password`);
-          if (authUrl.protocol !== 'http:' && authUrl.protocol !== 'https:') {
-            beszelAuthError = 'Unsupported Beszel URL scheme';
-          } else {
-            const authRes = await fetch(authUrl, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ identity: email, password }),
-              signal: AbortSignal.timeout(1800),
-            });
-            if (authRes.ok) {
-              const authData = (await authRes.json()) as { token?: string };
-              if (authData.token) {
-                tokenHeader = { Authorization: authData.token };
-              } else {
-                beszelAuthError = 'Beszel auth token missing';
-              }
+        const authRes = await probeHttpEndpoint(`${baseUrl}/api/collections/users/auth-with-password`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ identity: email, password }),
+          timeoutMs: 1800,
+          readBody: true,
+          allowSelfSignedFallback: true,
+        });
+        if (authRes.status === 0) {
+          beszelAuthError = authRes.errorMessage || 'Beszel auth request failed';
+        } else if (authRes.ok) {
+          try {
+            const authData = JSON.parse(authRes.bodyText || '{}') as { token?: string };
+            if (authData.token) {
+              tokenHeader = { Authorization: authData.token };
             } else {
-              beszelAuthError = `HTTP ${authRes.status} on Beszel auth`;
+              beszelAuthError = 'Beszel auth token missing';
             }
+          } catch {
+            beszelAuthError = 'Beszel auth invalid JSON';
           }
-        } catch {
-          beszelAuthError = 'Beszel auth request failed';
+        } else {
+          beszelAuthError = `HTTP ${authRes.status} on Beszel auth`;
         }
       }
       if (!beszelAuthError) {
@@ -1066,6 +1066,7 @@ export async function collectSingleAppInsight(
         baseUrl,
         app.altUrl,
         authHeaders,
+        server,
       );
       if (statusRes.ok || statsRes.ok) {
         const queries = statsRes.data?.num_dns_queries ?? 0;
@@ -1104,35 +1105,64 @@ export async function collectSingleAppInsight(
 
     if (kind === 'syncthing') {
       const stKey = apiKey || getSecretValue('SYNCTHING_API_KEY');
-      const health = await fetchJsonWithTimeout<{ status?: string }>(`${baseUrl}/rest/noauth/health`);
+      const fetchStApp = async <T>(apiPath: string, headers: Record<string, string> = {}) => {
+        const primary = await fetchJsonWithTimeout<T>(`${baseUrl}${apiPath}`, headers, 2000);
+        if (primary.status !== 0) return primary;
+        if (app.altUrl && app.altUrl.replace(/\/$/, '') !== baseUrl) {
+          const alt = await fetchJsonWithTimeout<T>(`${app.altUrl.replace(/\/$/, '')}${apiPath}`, headers, 2000);
+          if (alt.status !== 0) return alt;
+        }
+        if (server?.ssh?.enabled) {
+          try {
+            const parsed = new URL(baseUrl);
+            const port = Number(parsed.port) || 8384;
+            return await fetchJsonViaLoopbackSsh<T>(server, port, apiPath, headers);
+          } catch {
+            // ignore invalid baseUrl
+          }
+        }
+        return primary;
+      };
+      const health = await fetchStApp<{ status?: string }>('/rest/noauth/health');
       if (stKey) {
         const stHeaders = { 'X-API-Key': stKey };
-        const [comp, conn, folders] = await Promise.all([
-          fetchJsonWithTimeout<{ completion?: number; needItems?: number }>(
-            `${baseUrl}/rest/db/completion`,
+        const [conn, folders] = await Promise.all([
+          fetchStApp<{ connections?: Record<string, { connected?: boolean }> }>(
+            '/rest/system/connections',
             stHeaders,
           ),
-          fetchJsonWithTimeout<{ connections?: Record<string, { connected?: boolean }> }>(
-            `${baseUrl}/rest/system/connections`,
-            stHeaders,
-          ),
-          fetchJsonWithTimeout<Array<{ id: string }>>(`${baseUrl}/rest/config/folders`, stHeaders),
+          fetchStApp<Array<{ id: string }>>('/rest/config/folders', stHeaders),
         ]);
-        if (comp.ok || conn.ok || health.ok) {
+        const folderList = Array.isArray(folders.data) ? folders.data : [];
+        let completionPct: number | undefined;
+        let needTotal = 0;
+        if (folderList.length > 0) {
+          const comps = await Promise.all(
+            folderList.slice(0, 10).map((f) =>
+              fetchStApp<{ completion?: number; needItems?: number }>(
+                `/rest/db/completion?folder=${encodeURIComponent(f.id)}`,
+                stHeaders,
+              ),
+            ),
+          );
+          const valid = comps.filter((c) => typeof c.data?.completion === 'number');
+          if (valid.length > 0) {
+            completionPct =
+              Math.round(
+                (valid.reduce((sum, c) => sum + (c.data!.completion ?? 0), 0) / valid.length) * 10,
+              ) / 10;
+          }
+          needTotal = comps.reduce((sum, c) => sum + (c.data?.needItems ?? 0), 0);
+        }
+        if (conn.ok || folders.ok || health.ok) {
           const peers = Object.values(conn.data?.connections || {});
           const connected = peers.filter((p) => p.connected).length;
           const total = peers.length;
-          const pct =
-            typeof comp.data?.completion === 'number'
-              ? `${Math.round(comp.data.completion * 10) / 10}%`
-              : '100%';
+          const pct = completionPct !== undefined ? `${completionPct}%` : '100%';
           const folderCount = Array.isArray(folders.data) ? folders.data.length : undefined;
           return {
             appId: app.id,
-            status:
-              typeof comp.data?.needItems === 'number' && comp.data.needItems > 0
-                ? 'degraded'
-                : 'ok',
+            status: needTotal > 0 ? 'degraded' : 'ok',
             summary: `${connected}/${total} peers · ${pct} synced`,
             metrics: [
               { label: 'Peers', value: `${connected}/${total}` },
@@ -1160,24 +1190,28 @@ export async function collectSingleAppInsight(
       let loginError: string | undefined;
       const { username: user, password: pass } = resolveAppCredentials(app, 'QBIT_USERNAME', 'QBIT_PASSWORD');
       if (user && pass) {
-        try {
-          const loginRes = await fetch(`${baseUrl}/api/v2/auth/login`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-            body: new URLSearchParams({ username: user, password: pass }),
-            signal: AbortSignal.timeout(1800),
-          });
-          const loginBody = (await loginRes.text().catch(() => '')).trim();
-          const cookie = loginRes.headers.get('set-cookie');
-          if (!loginRes.ok || loginBody === 'Fails.') {
-            loginError = loginRes.ok
-              ? 'qBittorrent auth error (invalid credentials)'
-              : `qBittorrent auth error (HTTP ${loginRes.status})`;
-          } else if (cookie) {
-            cookieHeader = { Cookie: cookie.split(';')[0] };
-          }
-        } catch {
-          loginError = 'qBittorrent auth request failed';
+        const loginRes = await probeHttpEndpoint(`${baseUrl}/api/v2/auth/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ username: user, password: pass }).toString(),
+          timeoutMs: 1800,
+          readBody: true,
+          allowSelfSignedFallback: true,
+        });
+        const loginBody = (loginRes.bodyText || '').trim();
+        const rawCookie = loginRes.headers
+          ? loginRes.headers instanceof Headers
+            ? loginRes.headers.get('set-cookie')
+            : loginRes.headers['set-cookie']?.[0]
+          : undefined;
+        if (loginRes.status === 0) {
+          loginError = loginRes.errorMessage || 'qBittorrent auth request failed';
+        } else if (!loginRes.ok || loginBody === 'Fails.') {
+          loginError = loginRes.ok
+            ? 'qBittorrent auth error (invalid credentials)'
+            : `qBittorrent auth error (HTTP ${loginRes.status})`;
+        } else if (rawCookie) {
+          cookieHeader = { Cookie: rawCookie.split(';')[0] };
         }
       }
       if (!loginError) {
@@ -1264,9 +1298,11 @@ export async function collectAllAppInsights(
   containers: ContainerInfo[],
   hosts: Record<string, HostTelemetry> = {},
   appHealth: Record<string, AppHealthStatus> = {},
+  servers: ReadonlyArray<ServerConfig> = [],
 ): Promise<Record<string, AppInsight>> {
+  const serverById = new Map(servers.map((s) => [s.id, s]));
   const entries = await Promise.all(
-    apps.map((app) => collectSingleAppInsight(app, containers, hosts, appHealth)),
+    apps.map((app) => collectSingleAppInsight(app, containers, hosts, appHealth, serverById.get(app.serverId))),
   );
   const out: Record<string, AppInsight> = {};
   for (const item of entries) {

@@ -103,7 +103,7 @@ flowchart LR
 | Browser → server | Untrusted until authenticated | `isAllowedHost`, `isAllowedOrigin` ([server/auth.ts](../server/auth.ts)); `/api` auth middleware and WebSocket upgrade checks ([server/index.ts](../server/index.ts), [server/wsHandlers.ts](../server/wsHandlers.ts)) |
 | Proxy → server | Trusted only from `TRUSTED_PROXY_IPS` | `evaluateRequestAuth` in [server/auth.ts](../server/auth.ts) |
 | Server → SSH host | Host authenticated by key; output untrusted | `hostVerifier` in [server/sshClient.ts](../server/sshClient.ts); output size limits; parsers |
-| Server → Docker | Privilege set by the endpoint you configure | Socket proxy (deployment); the dashboard issues no mutating Docker calls |
+| Server → Docker | Privilege set by the endpoint you configure | Socket proxy (`POST=0` read-only by default); optional stack/container control routes use SSH/local `docker` argv execution, refuse `READ_ONLY=true`, require `HOMELAB_TERMINAL_PIN` when set, and block stopping `the-house-tour` itself |
 | Server → external APIs | Responses untrusted | Timeouts, schema validation, size limits |
 | Operator → config/data/keys | Fully trusted (A4) | File permissions on the host |
 
@@ -117,7 +117,10 @@ Every operation that can change a monitored system, or reveal more than telemetr
 | Container logs | `WS /ws/logs`, `GET /api/logs/:serverId/:container` | Auth, allowed Origin; container name validated | Simulated in demo mode |
 | List, read and download files | `GET /api/files/*` | Auth, PIN if set (rate-limited); sensitive-file denylist | Simulated in demo mode |
 | Upload a file | `POST /api/files/upload` | Auth, allowed Origin, PIN if set; 25 MB limit; an existing file is replaced only with `overwrite=1` (symlinks and directories never) | `READ_ONLY=true`, demo mode |
-| Store integration credentials | `POST /api/secrets` | Auth, allowed Origin; key allowlist | `READ_ONLY=true` |
+| Control Docker stacks & containers | `POST /api/stacks/control`, `POST /api/containers/control` | Auth, allowed Origin, PIN if set (rate-limited); strict name allowlist; blocks controlling `the-house-tour` unless `ALLOW_SELF_CONTROL=true` | `READ_ONLY=true`; simulated in demo mode |
+| Read scheduled jobs, logs & scripts | `GET /api/jobs`, `GET /api/jobs/logs`, `GET /api/jobs/script` | Auth; logs and scripts require PIN if set; script path and unit/cron ID allowlists; sensitive filenames refused | Simulated in demo mode |
+| Manage scheduled jobs & scripts | `POST /api/jobs`, `PATCH /api/jobs/:serverId/:cronId`, `PUT /api/jobs/script`, `POST /api/jobs/action` | Auth, allowed Origin, PIN if set (rate-limited); cron/unit/script allowlists; atomic backup writes; `sudo -n systemctl` for timers | `READ_ONLY=true`; simulated in demo mode |
+| Store integration credentials | `POST /api/secrets` | Auth, allowed Origin, mutation rate limit; key allowlist | `READ_ONLY=true` |
 | Switch demo ⇄ live | `POST /api/mode` | Auth, allowed Origin; live requires auth or loopback | `READ_ONLY=true` |
 | Change poll interval | `POST /api/poll-interval` | Auth, allowed Origin; clamped to 3–60 s | `READ_ONLY=true` |
 | Run Security Audit, isolation probes | `POST /api/audit/run` | Auth, allowed Origin | Simulated in demo mode |
@@ -126,7 +129,9 @@ Every operation that can change a monitored system, or reveal more than telemetr
 
 The Security Audit runs a fixed set of read-only commands over SSH. Some of them use `sudo -n`
 (`ufw status`, `sshd -T`, `nft list ruleset`, `ss -tulnp`, `smartctl -H`); without passwordless
-sudo they report reduced evidence. The dashboard never starts, stops or removes containers.
+sudo they report reduced evidence. Container/stack control and scheduled-job mutations are
+gated behind `READ_ONLY=true` and `HOMELAB_TERMINAL_PIN` (when configured), and stopping
+`the-house-tour` from inside itself is refused unless `ALLOW_SELF_CONTROL=true`.
 
 ## Threats and controls
 

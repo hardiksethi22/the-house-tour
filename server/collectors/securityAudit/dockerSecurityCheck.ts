@@ -188,7 +188,8 @@ export function evaluateDockerSecurity(input: {
 
   // 4. network_mode: host + exposed admin ports
   const hostAdminContainers = running.filter((c) => {
-    const isHostNet = c.restartPolicy === 'host' || c.networks.includes('host');
+    const isHostNet =
+      c.networkMode === 'host' || c.restartPolicy === 'host' || c.networks.includes('host');
     if (!isHostNet) return false;
     const ports = (c.portBindings || []).flatMap((b) => [b.publicPort, b.privatePort]).filter(Boolean) as number[];
     const parsedFromStrings = c.ports
