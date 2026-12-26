@@ -30,6 +30,8 @@ test.describe('desktop journeys', () => {
   });
 
   test('every workspace page is reachable from the primary navigation', async ({ page }) => {
+    // WebKit on CI needs >30s to click and settle across all 9 workspace views in sequence.
+    test.setTimeout(60_000);
     await page.goto('/');
     const nav = page.getByRole('navigation', { name: 'Primary navigation' });
     for (const { label, hash } of DESKTOP_PAGES) {
