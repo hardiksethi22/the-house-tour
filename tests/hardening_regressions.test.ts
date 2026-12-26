@@ -413,6 +413,7 @@ describe('Outbound HTTP probes (SEC-2)', () => {
     const publicAddr = [{ address: '203.0.113.10', family: 4 }];
     expect(decideTlsFallback(publicAddr, { 'X-API-Key': 'k' }).allowed).toBe(false);
     expect(decideTlsFallback(publicAddr, { Authorization: 'Basic x' }).allowed).toBe(false);
+    expect(decideTlsFallback(publicAddr, { 'Content-Type': 'application/json' }, { hasBody: true }).allowed).toBe(false);
     expect(decideTlsFallback(publicAddr, {}).allowed).toBe(true);
     expect(decideTlsFallback(publicAddr, { Accept: 'application/json' }).allowed).toBe(true);
     // Split-horizon answers with any public address are treated as public.

@@ -91,11 +91,12 @@ export type TlsFallbackDecision =
 export function decideTlsFallback(
   resolved: Array<{ address: string; family: number }>,
   headers: Record<string, string>,
+  options: { hasBody?: boolean } = {},
 ): TlsFallbackDecision {
   if (resolved.length > 0 && resolved.every((r) => isPrivateOrTailnetIp(r.address))) {
     return { allowed: true, pinnedAddress: resolved[0] };
   }
-  if (!sendsCredentialHeaders(headers)) {
+  if (!options.hasBody && !sendsCredentialHeaders(headers)) {
     return { allowed: true };
   }
   return {
@@ -365,7 +366,9 @@ export async function probeHttpEndpoint(
         (code && SELF_SIGNED_CERT_CODES.has(code)) ||
         /self[- ]signed|certificate|altname/i.test(msg);
       if (isTlsError && hostname) {
-        const decision = decideTlsFallback(await resolveHostAddresses(hostname), headers);
+        const decision = decideTlsFallback(await resolveHostAddresses(hostname), headers, {
+          hasBody: body !== undefined && body.length > 0,
+        });
         if (decision.allowed) {
           return requestWithNodeHttps(url, headers, timeoutMs, readBody, decision.pinnedAddress, method, body);
         }
