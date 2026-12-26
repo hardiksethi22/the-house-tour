@@ -106,7 +106,18 @@ export const ServerCard: React.FC<ServerCardProps> = ({
   }
   if (telemetry?.batteryPercent !== undefined) {
     const statusShort = telemetry.batteryStatus ? ` ${telemetry.batteryStatus}` : '';
-    metaItems.push({ text: `${telemetry.batteryPercent}%${statusShort}` });
+    const healthShort =
+      telemetry.batteryHealthPercent !== undefined
+        ? ` · ${telemetry.batteryHealthPercent}% health`
+        : telemetry.batteryHealthLabel || telemetry.android?.batteryHealth
+          ? ` · ${telemetry.batteryHealthLabel || telemetry.android?.batteryHealth}`
+          : '';
+    const lowHealth = telemetry.batteryHealthPercent !== undefined && telemetry.batteryHealthPercent < 70;
+    const critHealth = telemetry.batteryHealthPercent !== undefined && telemetry.batteryHealthPercent < 50;
+    metaItems.push({
+      text: `${telemetry.batteryPercent}%${statusShort}${healthShort}`,
+      toneClass: critHealth ? 'text-rose-400 font-medium' : lowHealth ? 'text-amber-400 font-medium' : undefined,
+    });
   }
   if (telemetry?.android?.syncthingRunning !== undefined) {
     metaItems.push({

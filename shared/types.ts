@@ -142,6 +142,10 @@ export interface DiskMountHealth {
   totalGb: number;
   usedPercent: number;
   smartStatus?: 'PASSED' | 'FAILED' | 'UNKNOWN';
+  smartTempC?: number;
+  smartPowerOnHours?: number;
+  smartReallocatedSectors?: number;
+  smartPendingSectors?: number;
   health: 'healthy' | 'warning' | 'critical';
   isNetworkMount?: boolean;
 }
@@ -511,6 +515,10 @@ export interface HostTelemetry {
   disks?: DiskMountHealth[];
   batteryPercent?: number;
   batteryStatus?: string;
+  batteryHealthPercent?: number;
+  batteryHealthLabel?: string;
+  batteryCycles?: number;
+  batteryVoltageMv?: number;
   temperatureC?: number;
   android?: EdgeAndroidTelemetry;
   healthChecks?: HostServiceCheck[];

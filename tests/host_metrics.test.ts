@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { HostTelemetry } from '../shared/types.js';
+import type { HostTelemetry, ServerConfig } from '../shared/types.js';
+import { parseProbeOutput } from '../server/collectors/hostProbe.js';
 import {
   formatPercent,
   hasLiveHostMetrics,
@@ -140,5 +141,102 @@ describe('formatGb / formatGbUsage', () => {
     expect(formatGbUsage(3.87, 12)).toBe('3.9/12G');
     expect(formatGbUsage(412.4, 931.5, ' GB')).toBe('412/932 GB');
     expect(formatGbUsage(undefined, 16)).toBe('—/16G');
+  });
+});
+
+describe('parseProbeOutput battery and SMART health', () => {
+  const linuxServer: ServerConfig = {
+    id: 'home-ts',
+    name: 'home-ts',
+    hostname: 'sethihomeserver',
+    role: 'media',
+    mascot: 'home-kun',
+    accent: 'peach',
+    os: 'Ubuntu',
+    arch: 'x86_64',
+    tailscaleIp: '100.68.44.107',
+    specs: { cores: 4, cpuModel: 'i5-4200U', memoryGb: 8 },
+    docker: { mode: 'ssh' },
+    metricsMode: 'ssh-linux',
+  };
+
+  const androidServer: ServerConfig = {
+    id: 'nord',
+    name: 'nord',
+    hostname: 'oneplus-nord',
+    role: 'edge',
+    mascot: 'pocket-bot',
+    accent: 'mint',
+    platform: 'edge-android',
+    os: 'Android',
+    arch: 'arm64',
+    tailscaleIp: '100.101.120.80',
+    specs: { cores: 8, cpuModel: 'SD765G', memoryGb: 8 },
+    docker: { mode: 'none' },
+    metricsMode: 'ssh-termux',
+  };
+
+  it('parses Linux battery health % and ATA SMART warning details', () => {
+    const raw = [
+      '__UPTIME__',
+      '12345.0 23456.0',
+      '__LOAD__',
+      '0.50 0.40 0.30 1/200 123',
+      '__MEM__',
+      'MemTotal:        7300000 kB',
+      'MemAvailable:    4900000 kB',
+      '__TEMP__',
+      '47000',
+      '__BATT__',
+      '{"percentage":100,"status":"Not charging","full":"3977000","design":"6000000","cycles":"0","voltageUv":"12791000","health":""}',
+      '__DISK__',
+      'Filesystem Type 1024-blocks Used Available Capacity Mounted on',
+      '/dev/sda2 ext4 958000000 70000000 840000000 8% /',
+      '__SMART__',
+      'SMART overall-health self-assessment test result: PASSED',
+      '  5 Reallocated_Sector_Ct   0x0033   100   100   010    Pre-fail  Always       -       2',
+      '  9 Power_On_Hours          0x0032   090   090   000    Old_age   Always       -       12345',
+      '194 Temperature_Celsius     0x0022   063   055   000    Old_age   Always       -       37 (Min/Max 20/45)',
+      '197 Current_Pending_Sector  0x0012   100   100   000    Old_age   Always       -       0',
+    ].join('\n');
+
+    const parsed = parseProbeOutput(linuxServer, raw, []);
+    expect(parsed.batteryPercent).toBe(100);
+    expect(parsed.batteryHealthPercent).toBe(66);
+    expect(parsed.batteryCycles).toBe(0);
+    expect(parsed.batteryVoltageMv).toBe(12791);
+    expect(parsed.android).toBeUndefined();
+    expect(parsed.disks?.[0]).toMatchObject({
+      smartStatus: 'PASSED',
+      smartTempC: 37,
+      smartPowerOnHours: 12345,
+      smartReallocatedSectors: 2,
+      smartPendingSectors: 0,
+      health: 'warning',
+    });
+  });
+
+  it('parses Android battery health label, cycles, and voltage without bogus placeholder %', () => {
+    const raw = [
+      '__UPTIME__',
+      '86400.0 0.0',
+      '__MEM__',
+      'MemTotal:        8000000 kB',
+      'MemAvailable:    4000000 kB',
+      '__BATT__',
+      '__SYSFS__68|Not charging|291|3890000|0|Good|50',
+      '__DISK__',
+      'Filesystem 1K-blocks Used Available Use% Mounted on',
+      '/dev/block/dm-45 105000000 22000000 83000000 21% /data/user/0',
+    ].join('\n');
+
+    const parsed = parseProbeOutput(androidServer, raw, []);
+    expect(parsed.batteryPercent).toBe(68);
+    expect(parsed.batteryStatus).toBe('Not charging');
+    expect(parsed.batteryHealthLabel).toBe('Good');
+    expect(parsed.batteryCycles).toBe(50);
+    expect(parsed.batteryVoltageMv).toBe(3890);
+    expect(parsed.batteryHealthPercent).toBeUndefined();
+    expect(parsed.android?.batteryHealth).toBe('Good');
   });
 });

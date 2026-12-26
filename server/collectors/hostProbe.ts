@@ -25,7 +25,7 @@ const LINUX_FAST_PROBE_SCRIPT = [
   'echo "__STAT__"; head -n 1 $P/stat 2>/dev/null || true',
   'echo "__MEM__"; cat $P/meminfo 2>/dev/null || true',
   'echo "__TEMP__"; cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null || cat /sys/class/thermal/thermal_zone1/temp 2>/dev/null || true',
-  'echo "__BATT__"; for b in /sys/class/power_supply/BAT*; do if [ -r "$b/capacity" ]; then c=$(cat "$b/capacity" 2>/dev/null); s=$(cat "$b/status" 2>/dev/null); if [ -n "$c" ]; then printf "{\\"percentage\\":%s,\\"status\\":\\"%s\\"}\\n" "$c" "${s:-UNKNOWN}"; break; fi; fi; done; true',
+  'echo "__BATT__"; for b in /sys/class/power_supply/BAT*; do if [ -r "$b/capacity" ]; then c=$(cat "$b/capacity" 2>/dev/null); s=$(cat "$b/status" 2>/dev/null); f=$(cat "$b/charge_full" 2>/dev/null || cat "$b/energy_full" 2>/dev/null || true); d=$(cat "$b/charge_full_design" 2>/dev/null || cat "$b/energy_full_design" 2>/dev/null || true); cy=$(cat "$b/cycle_count" 2>/dev/null || true); v=$(cat "$b/voltage_now" 2>/dev/null || true); h=$(cat "$b/health" 2>/dev/null || true); if [ -n "$c" ]; then printf "{\\"percentage\\":%s,\\"status\\":\\"%s\\",\\"full\\":\\"%s\\",\\"design\\":\\"%s\\",\\"cycles\\":\\"%s\\",\\"voltageUv\\":\\"%s\\",\\"health\\":\\"%s\\"}\\n" "$c" "${s:-UNKNOWN}" "$f" "$d" "$cy" "$v" "$h"; break; fi; fi; done; true',
 ].join('; ');
 
 const TERMUX_FAST_PROBE_SCRIPT = [
@@ -34,7 +34,7 @@ const TERMUX_FAST_PROBE_SCRIPT = [
   'echo "__STAT__"; head -n 1 /proc/stat 2>/dev/null || (if command -v su >/dev/null; then if command -v timeout >/dev/null; then timeout 2 su -c "head -n 1 /proc/stat" </dev/null 2>/dev/null; else su -c "head -n 1 /proc/stat" </dev/null 2>/dev/null; fi; else false; fi) || (top -n 1 -b 2>/dev/null | grep -m1 "%cpu") || true',
   'echo "__MEM__"; cat /proc/meminfo 2>/dev/null || true',
   'echo "__TEMP__"; cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null || cat /sys/class/thermal/thermal_zone1/temp 2>/dev/null || true',
-  'echo "__BATT__"; B=$( (command -v timeout >/dev/null && timeout 2 termux-battery-status 2>/dev/null) || termux-battery-status 2>/dev/null || true); if [ -n "$B" ]; then printf "%s\\n" "$B"; elif [ -r /sys/class/power_supply/battery/capacity ]; then P=/sys/class/power_supply/battery; c=$(cat $P/capacity 2>/dev/null); s=$(cat $P/status 2>/dev/null); t=$(cat $P/temp 2>/dev/null); v=$(cat $P/voltage_now 2>/dev/null); i=$(cat $P/current_now 2>/dev/null); h=$(cat $P/health 2>/dev/null); echo "__SYSFS__$c|$s|$t|$v|$i|$h"; elif command -v su >/dev/null; then RUN_SU=\'P=/sys/class/power_supply/battery; [ -r "$P/capacity" ] && echo "__SYSFS__$(cat $P/capacity 2>/dev/null)|$(cat $P/status 2>/dev/null)|$(cat $P/temp 2>/dev/null)|$(cat $P/voltage_now 2>/dev/null)|$(cat $P/current_now 2>/dev/null)|$(cat $P/health 2>/dev/null)"; dumpsys battery 2>/dev/null || true\'; if command -v timeout >/dev/null; then timeout 2 su -c "$RUN_SU" </dev/null 2>/dev/null || true; else su -c "$RUN_SU" </dev/null 2>/dev/null || true; fi; else dumpsys battery 2>/dev/null || true; fi',
+  'echo "__BATT__"; B=$( (command -v timeout >/dev/null && timeout 2 termux-battery-status 2>/dev/null) || termux-battery-status 2>/dev/null || true); if [ -n "$B" ]; then printf "%s\\n" "$B"; elif [ -r /sys/class/power_supply/battery/capacity ]; then P=/sys/class/power_supply/battery; c=$(cat $P/capacity 2>/dev/null); s=$(cat $P/status 2>/dev/null); t=$(cat $P/temp 2>/dev/null); v=$(cat $P/voltage_now 2>/dev/null); i=$(cat $P/current_now 2>/dev/null); h=$(cat $P/health 2>/dev/null); cy=$(cat $P/cycle_count 2>/dev/null); echo "__SYSFS__$c|$s|$t|$v|$i|$h|$cy"; elif command -v su >/dev/null; then RUN_SU=\'P=/sys/class/power_supply/battery; [ -r "$P/capacity" ] && echo "__SYSFS__$(cat $P/capacity 2>/dev/null)|$(cat $P/status 2>/dev/null)|$(cat $P/temp 2>/dev/null)|$(cat $P/voltage_now 2>/dev/null)|$(cat $P/current_now 2>/dev/null)|$(cat $P/health 2>/dev/null)|$(cat $P/cycle_count 2>/dev/null)"; dumpsys battery 2>/dev/null || true\'; if command -v timeout >/dev/null; then timeout 2 su -c "$RUN_SU" </dev/null 2>/dev/null || true; else su -c "$RUN_SU" </dev/null 2>/dev/null || true; fi; else dumpsys battery 2>/dev/null || true; fi',
 ].join('; ');
 
 export function isAndroidServer(server: Pick<ServerConfig, 'platform' | 'metricsMode'>): boolean {
@@ -77,7 +77,7 @@ export const LINUX_HOST_HEALTH_PROBE_SCRIPT = [
 ].join('; ');
 
 export const SMART_PROBE_SCRIPT =
-  'for d in /dev/sd? /dev/nvme?n?; do [ -e "$d" ] && (sudo -n smartctl -H "$d" 2>/dev/null || smartctl -H "$d" 2>/dev/null || true); done; true';
+  'for d in /dev/sd? /dev/nvme?n?; do [ -e "$d" ] && (sudo -n smartctl -H -A "$d" 2>/dev/null || smartctl -H -A "$d" 2>/dev/null || sudo -n smartctl -H "$d" 2>/dev/null || smartctl -H "$d" 2>/dev/null || true); done; true';
 
 export function parseCpuPercent(
   serverId: string,
@@ -130,13 +130,68 @@ function formatDurationSeconds(sec: number): string {
   return `up ${parts.join(' ')}`;
 }
 
-function parseDiskHealth(diskRaw: string, smartRaw: string, server?: ServerConfig): DiskMountHealth[] {
+function parseSmartDetails(smartRaw: string): {
+  smartStatus: DiskMountHealth['smartStatus'];
+  smartTempC?: number;
+  smartPowerOnHours?: number;
+  smartReallocatedSectors?: number;
+  smartPendingSectors?: number;
+} {
   let smartStatus: DiskMountHealth['smartStatus'] = 'UNKNOWN';
   if (/SMART overall-health self-assessment test result:\s*PASSED|SMART Health Status:\s*OK/i.test(smartRaw)) {
     smartStatus = 'PASSED';
   } else if (/SMART overall-health self-assessment test result:\s*FAILED|SMART Health Status:\s*(?:FAILED|CRITICAL)/i.test(smartRaw)) {
     smartStatus = 'FAILED';
   }
+
+  let smartTempC: number | undefined;
+  const ataTemp = smartRaw.match(/\b(?:Temperature_Celsius|Airflow_Temperature_Cel)\b[^\n]*\s(\d+)(?:\s*\([^)]*\))?\s*$/m);
+  const nvmeTemp = smartRaw.match(/^Temperature:\s*(\d+)\s*Celsius/im);
+  if (ataTemp) {
+    const val = Number(ataTemp[1]);
+    if (Number.isFinite(val) && val > 0 && val < 120) smartTempC = val;
+  } else if (nvmeTemp) {
+    const val = Number(nvmeTemp[1]);
+    if (Number.isFinite(val) && val > 0 && val < 120) smartTempC = val;
+  }
+
+  let smartPowerOnHours: number | undefined;
+  const pohAta = smartRaw.match(/\bPower_On_Hours\b[^\n]*\s(\d+)(?:h\S*)?\s*$/m);
+  const pohNvme = smartRaw.match(/^Power On Hours:\s*([\d,]+)/im);
+  if (pohAta) {
+    const val = Number(pohAta[1]);
+    if (Number.isFinite(val) && val >= 0) smartPowerOnHours = val;
+  } else if (pohNvme) {
+    const val = Number(pohNvme[1].replace(/,/g, ''));
+    if (Number.isFinite(val) && val >= 0) smartPowerOnHours = val;
+  }
+
+  let smartReallocatedSectors: number | undefined;
+  const realloc = smartRaw.match(/\bReallocated_Sector_Ct\b[^\n]*\s(\d+)\s*$/m);
+  if (realloc) {
+    const val = Number(realloc[1]);
+    if (Number.isFinite(val) && val >= 0) smartReallocatedSectors = val;
+  }
+
+  let smartPendingSectors: number | undefined;
+  const pending = smartRaw.match(/\bCurrent_Pending_Sector\b[^\n]*\s(\d+)\s*$/m);
+  if (pending) {
+    const val = Number(pending[1]);
+    if (Number.isFinite(val) && val >= 0) smartPendingSectors = val;
+  }
+
+  return {
+    smartStatus,
+    ...(smartTempC !== undefined ? { smartTempC } : {}),
+    ...(smartPowerOnHours !== undefined ? { smartPowerOnHours } : {}),
+    ...(smartReallocatedSectors !== undefined ? { smartReallocatedSectors } : {}),
+    ...(smartPendingSectors !== undefined ? { smartPendingSectors } : {}),
+  };
+}
+
+function parseDiskHealth(diskRaw: string, smartRaw: string, server?: ServerConfig): DiskMountHealth[] {
+  const smart = parseSmartDetails(smartRaw);
+  const smartStatus = smart.smartStatus;
 
   const mounts: DiskMountHealth[] = [];
   const seen = new Set<string>();
@@ -209,10 +264,14 @@ function parseDiskHealth(diskRaw: string, smartRaw: string, server?: ServerConfi
     const usedGb = Number((usedKb / 1024 / 1024).toFixed(1));
     const usedPercent = Math.round((usedKb / totalKb) * 100);
     const isNetworkMount = fsType?.startsWith('nfs') || fsName.includes(':/');
+    const hasBadSectors =
+      !isNetworkMount &&
+      !isTermux &&
+      ((smart.smartReallocatedSectors ?? 0) > 0 || (smart.smartPendingSectors ?? 0) > 0);
     const health: DiskMountHealth['health'] =
       smartStatus === 'FAILED' || usedPercent >= 90
         ? 'critical'
-        : usedPercent >= 78
+        : usedPercent >= 78 || hasBadSectors
           ? 'warning'
           : 'healthy';
 
@@ -224,6 +283,18 @@ function parseDiskHealth(diskRaw: string, smartRaw: string, server?: ServerConfi
       totalGb,
       usedPercent,
       smartStatus: isNetworkMount || isTermux ? undefined : smartStatus,
+      ...(isNetworkMount || isTermux
+        ? {}
+        : {
+            ...(smart.smartTempC !== undefined ? { smartTempC: smart.smartTempC } : {}),
+            ...(smart.smartPowerOnHours !== undefined ? { smartPowerOnHours: smart.smartPowerOnHours } : {}),
+            ...(smart.smartReallocatedSectors !== undefined
+              ? { smartReallocatedSectors: smart.smartReallocatedSectors }
+              : {}),
+            ...(smart.smartPendingSectors !== undefined
+              ? { smartPendingSectors: smart.smartPendingSectors }
+              : {}),
+          }),
       health,
       isNetworkMount,
     });
@@ -300,6 +371,8 @@ export function parseProbeOutput(
 
   let batteryPercent: number | undefined;
   let batteryStatus: string | undefined;
+  let batteryHealthPercent: number | undefined;
+  let batteryCycles: number | undefined;
   let batteryVoltageMv: number | undefined;
   let batteryCurrentMa: number | undefined;
   let batteryHealth: string | undefined;
@@ -309,7 +382,7 @@ export function parseProbeOutput(
     .split(/\r?\n/)
     .find((line) => line.startsWith('__SYSFS__'));
   if (sysfsLine) {
-    const [capRaw, statusRaw, tempRaw, voltRaw, currRaw, healthRaw] = sysfsLine
+    const [capRaw, statusRaw, tempRaw, voltRaw, currRaw, healthRaw, cyclesRaw] = sysfsLine
       .slice('__SYSFS__'.length)
       .split('|');
     const capNum = Number(capRaw);
@@ -329,6 +402,10 @@ export function parseProbeOutput(
       batteryCurrentMa = Math.round(Math.abs(rawUa) > 10000 ? rawUa / 1000 : rawUa);
     }
     if (healthRaw && healthRaw.trim()) batteryHealth = healthRaw.trim();
+    const rawCycles = Number(cyclesRaw);
+    if (cyclesRaw && cyclesRaw.trim() !== '' && Number.isFinite(rawCycles) && rawCycles >= 0) {
+      batteryCycles = Math.round(rawCycles);
+    }
   }
 
   if (battRaw.startsWith('{')) {
@@ -339,8 +416,12 @@ export function parseProbeOutput(
         temperature?: number;
         temp?: number;
         voltageMv?: number;
+        voltageUv?: number | string;
         currentMa?: number;
         health?: string;
+        full?: number | string;
+        design?: number | string;
+        cycles?: number | string;
       };
       if (typeof batt.percentage === 'number') batteryPercent = batt.percentage;
       if (batt.status) batteryStatus = batt.status;
@@ -350,9 +431,32 @@ export function parseProbeOutput(
         batteryTempC = Number((batt.temp > 100 ? batt.temp / 10 : batt.temp).toFixed(1));
         if (!temperatureC) temperatureC = batteryTempC;
       }
-      if (typeof batt.voltageMv === 'number' && batt.voltageMv > 0) batteryVoltageMv = batt.voltageMv;
+      if (typeof batt.voltageMv === 'number' && batt.voltageMv > 0) {
+        batteryVoltageMv = batt.voltageMv;
+      } else if (batt.voltageUv !== undefined && String(batt.voltageUv).trim() !== '') {
+        const uv = Number(batt.voltageUv);
+        if (Number.isFinite(uv) && uv > 0) {
+          batteryVoltageMv = Math.round(uv > 20000 ? uv / 1000 : uv);
+        }
+      }
       if (typeof batt.currentMa === 'number') batteryCurrentMa = batt.currentMa;
-      if (batt.health) batteryHealth = batt.health;
+      if (batt.health && batt.health.trim()) batteryHealth = batt.health.trim();
+      const fullNum = batt.full !== undefined && String(batt.full).trim() !== '' ? Number(batt.full) : Number.NaN;
+      const designNum = batt.design !== undefined && String(batt.design).trim() !== '' ? Number(batt.design) : Number.NaN;
+      // Guard against vendor placeholders (e.g. Android drivers returning 50).
+      if (
+        Number.isFinite(fullNum) &&
+        Number.isFinite(designNum) &&
+        fullNum > 1000 &&
+        designNum > 1000 &&
+        fullNum <= designNum * 1.15
+      ) {
+        batteryHealthPercent = Math.min(100, Math.round((fullNum / designNum) * 100));
+      }
+      if (batt.cycles !== undefined && String(batt.cycles).trim() !== '') {
+        const cy = Number(batt.cycles);
+        if (Number.isFinite(cy) && cy >= 0) batteryCycles = Math.round(cy);
+      }
     } catch {
       // Ignore partial Termux battery JSON
     }
@@ -387,10 +491,11 @@ export function parseProbeOutput(
   );
 
   const hasAndroidBatteryExtra =
-    batteryVoltageMv !== undefined ||
-    batteryCurrentMa !== undefined ||
-    batteryTempC !== undefined ||
-    batteryHealth !== undefined;
+    isAndroidServer(server) &&
+    (batteryVoltageMv !== undefined ||
+      batteryCurrentMa !== undefined ||
+      batteryTempC !== undefined ||
+      batteryHealth !== undefined);
 
   return {
     serverId: server.id,
@@ -411,6 +516,10 @@ export function parseProbeOutput(
     disks,
     batteryPercent,
     batteryStatus,
+    ...(batteryHealthPercent !== undefined ? { batteryHealthPercent } : {}),
+    ...(batteryHealth ? { batteryHealthLabel: batteryHealth } : {}),
+    ...(batteryCycles !== undefined ? { batteryCycles } : {}),
+    ...(batteryVoltageMv !== undefined ? { batteryVoltageMv } : {}),
     temperatureC,
     ...(hasAndroidBatteryExtra
       ? {

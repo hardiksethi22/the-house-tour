@@ -194,9 +194,39 @@ export const HostDetailDrawer: React.FC<HostDetailDrawerProps> = ({
               : server.metricsMode === 'ssh-termux'
                 ? ' · Battery n/a'
                 : ' · AC'}
-            {edge?.batteryVoltageMv ? ` · ${edge.batteryVoltageMv}mV` : ''}
+            {(telemetry?.batteryVoltageMv ?? edge?.batteryVoltageMv)
+              ? ` · ${((telemetry?.batteryVoltageMv ?? edge?.batteryVoltageMv ?? 0) / 1000).toFixed(2)}V`
+              : ''}
           </span>
         </div>
+        {(telemetry?.batteryHealthPercent !== undefined ||
+          telemetry?.batteryHealthLabel ||
+          edge?.batteryHealth ||
+          (telemetry?.batteryCycles !== undefined && telemetry.batteryCycles > 0)) && (
+          <div className="flex items-center justify-between gap-2 px-4 py-2.5">
+            <span className="ink-3">Battery Health</span>
+            <span
+              className={`font-mono font-medium text-right tabular-nums ${
+                (telemetry?.batteryHealthPercent !== undefined && telemetry.batteryHealthPercent < 50) ||
+                /dead|failure|overheat/i.test(telemetry?.batteryHealthLabel || edge?.batteryHealth || '')
+                  ? 'text-rose-400'
+                  : telemetry?.batteryHealthPercent !== undefined && telemetry.batteryHealthPercent < 70
+                    ? 'text-amber-400'
+                    : 'ink-1'
+              }`}
+            >
+              {[
+                telemetry?.batteryHealthPercent !== undefined ? `${telemetry.batteryHealthPercent}%` : null,
+                telemetry?.batteryHealthLabel || edge?.batteryHealth || null,
+                telemetry?.batteryCycles !== undefined && telemetry.batteryCycles > 0
+                  ? `${telemetry.batteryCycles} cycles`
+                  : null,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            </span>
+          </div>
+        )}
         {routeBadge && (
           <div className="flex items-center justify-between gap-2 px-4 py-2.5">
             <span className="ink-3">Transport & Seen</span>
@@ -453,7 +483,7 @@ export const HostDetailDrawer: React.FC<HostDetailDrawerProps> = ({
                   <div className="flex items-center justify-between gap-2 ink-3">
                     <span className="truncate font-mono">{privacy.redactText(d.filesystem)}</span>
                     <span
-                      className={`shrink-0 ${
+                      className={`shrink-0 font-mono ${
                         d.health === 'critical'
                           ? 'text-rose-400 font-medium'
                           : d.health === 'warning'
@@ -461,7 +491,19 @@ export const HostDetailDrawer: React.FC<HostDetailDrawerProps> = ({
                             : ''
                       }`}
                     >
-                      {d.smartStatus || (d.isNetworkMount ? 'NFS' : d.health)}
+                      {[
+                        d.smartStatus || (d.isNetworkMount ? 'NFS' : d.health),
+                        d.smartTempC !== undefined ? `${d.smartTempC}°C` : null,
+                        d.smartPowerOnHours !== undefined ? `${d.smartPowerOnHours.toLocaleString()}h` : null,
+                        d.smartReallocatedSectors !== undefined && d.smartReallocatedSectors > 0
+                          ? `${d.smartReallocatedSectors} realloc`
+                          : null,
+                        d.smartPendingSectors !== undefined && d.smartPendingSectors > 0
+                          ? `${d.smartPendingSectors} pending`
+                          : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
                     </span>
                   </div>
                 </div>

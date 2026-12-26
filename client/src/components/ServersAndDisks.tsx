@@ -285,7 +285,9 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
               totalLocalCap > 0 ? Math.round((totalLocalUsed / totalLocalCap) * 100) : telemetry?.diskPercent;
             const smartSummary =
               localDisks.find((d) => d.smartStatus === 'FAILED')?.smartStatus ||
-              localDisks.find((d) => d.smartStatus === 'PASSED')?.smartStatus;
+              (localDisks.some((d) => d.smartStatus === 'PASSED' && d.health === 'warning')
+                ? 'WARN'
+                : localDisks.find((d) => d.smartStatus === 'PASSED')?.smartStatus);
             const tailnetUp = Boolean(telemetry?.tailnetOnline);
             const probeUnavailable = isHostProbeFailure(telemetry);
             const hasLiveHostMetrics = hasLiveHostMetricsFor(telemetry);
@@ -506,13 +508,15 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                     <div className="min-w-0">
                       <p className="data-label">Storage</p>
                       <p className="data-value text-[13px] ink-1">
-                        {smartSummary === 'PASSED'
-                          ? 'SMART OK'
-                          : smartSummary === 'FAILED'
-                            ? 'SMART FAIL'
-                            : totalLocalCap > 0
-                              ? formatGbUsage(totalLocalUsed, totalLocalCap, ' GB')
-                              : `${disks.length} mounts`}
+                        {smartSummary === 'FAILED'
+                          ? 'SMART FAIL'
+                          : smartSummary === 'WARN'
+                            ? 'SMART WARN'
+                            : smartSummary === 'PASSED'
+                              ? 'SMART OK'
+                              : totalLocalCap > 0
+                                ? formatGbUsage(totalLocalUsed, totalLocalCap, ' GB')
+                                : `${disks.length} mounts`}
                       </p>
                       <p className="mt-0.5 truncate font-mono text-[11px] ink-3">
                         {disks.length} {disks.length === 1 ? 'mount' : 'mounts'}
@@ -668,14 +672,24 @@ export const ServersAndDisks: React.FC<ServersAndDisksProps> = ({
                                 <span className="truncate">{displayMount}</span>
                               </button>
                               <span
-                                title={`Disk health: ${disk.smartStatus || disk.health}`}
+                                title={`Disk health: ${[
+                                  disk.smartStatus || disk.health,
+                                  disk.smartTempC !== undefined ? `${disk.smartTempC}°C` : null,
+                                  disk.smartPowerOnHours !== undefined ? `${disk.smartPowerOnHours}h` : null,
+                                  disk.smartReallocatedSectors !== undefined ? `${disk.smartReallocatedSectors} reallocated` : null,
+                                  disk.smartPendingSectors !== undefined ? `${disk.smartPendingSectors} pending` : null,
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')}`}
                                 className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-medium ${tone.pill}`}
                               >
                                 <BadgeCheck className="h-3 w-3" aria-hidden="true" />
-                                {disk.smartStatus === 'PASSED'
-                                  ? 'OK'
-                                  : disk.smartStatus === 'FAILED'
-                                    ? 'FAIL'
+                                {disk.smartStatus === 'FAILED'
+                                  ? 'FAIL'
+                                  : disk.smartStatus === 'PASSED'
+                                    ? disk.health === 'warning'
+                                      ? 'WARN'
+                                      : 'OK'
                                     : disk.isNetworkMount
                                       ? 'NFS4'
                                       : disk.health}
