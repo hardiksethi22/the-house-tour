@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import type http from 'node:http';
 import path from 'node:path';
-import type { AppConfig } from '../shared/types.js';
+import type { AppConfig, ServerConfig } from '../shared/types.js';
 import { writeFileAtomicSync } from './atomicWrite.js';
 import { isReadOnlyMode } from './auth.js';
 import {
@@ -12,6 +12,7 @@ import {
   resolveHostAddresses,
   type BinaryHttpResult,
 } from './httpProbe.js';
+import { execSshRaw } from './sshClient.js';
 
 /** Upper bound on fetched icon payloads and HTML documents scanned for icon links. */
 export const MAX_ICON_BYTES = 256 * 1024;
@@ -237,7 +238,7 @@ export function detectImageMimeType(buf: Buffer): string | null {
     return 'image/x-icon';
   }
 
-  // SVG: skip optional UTF-8 BOM, whitespace, XML prolog, and leading comments
+  // SVG: skip optional UTF-8 BOM, whitespace, XML prolog, comments, and simple <!DOCTYPE svg ...>
   let text = buf.subarray(0, Math.min(buf.length, 4096)).toString('utf8').replace(/^\uFEFF/, '');
   for (let i = 0; i < 6; i++) {
     const trimmed = text.trimStart();
@@ -251,6 +252,13 @@ export function detectImageMimeType(buf: Buffer): string | null {
       const end = trimmed.indexOf('-->');
       if (end < 0) return null;
       text = trimmed.slice(end + 3);
+      continue;
+    }
+    if (/^<!doctype\s+svg(?=[\s>])/i.test(trimmed)) {
+      const end = trimmed.indexOf('>');
+      const openBracket = trimmed.indexOf('[');
+      if (end < 0 || (openBracket >= 0 && openBracket < end)) return null;
+      text = trimmed.slice(end + 1);
       continue;
     }
     text = trimmed;
@@ -549,14 +557,127 @@ async function fetchHop(url: URL, accept: string, maxBytes: number): Promise<Bin
   }
 }
 
+type HopFetcher = (url: URL, accept: string, maxBytes: number) => Promise<BinaryHttpResult | null>;
+
+const SSH_HEADER_HEADROOM_BYTES = 16 * 1024;
+
+function normalizeHostname(raw?: string): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  return trimmed || null;
+}
+
+function isTargetOnServer(url: URL, server?: ServerConfig): boolean {
+  if (!server) return false;
+  const targetHost = normalizeHostname(url.hostname);
+  if (!targetHost) return false;
+  if (targetHost === '127.0.0.1' || targetHost === 'localhost' || targetHost === '::1') {
+    return true;
+  }
+  const serverHosts = new Set(
+    [server.tailscaleIp, server.lanIp, server.hostname, server.ssh?.host]
+      .map(normalizeHostname)
+      .filter((h): h is string => Boolean(h)),
+  );
+  return serverHosts.has(targetHost);
+}
+
+/**
+ * Parses a raw `curl --include` response buffer (headers + binary body),
+ * skipping interim 1xx status blocks and rejecting bodies larger than `maxBytes`.
+ */
+export function parseCurlHttpResponse(raw: Buffer, maxBytes: number): BinaryHttpResult | null {
+  let offset = 0;
+  for (let i = 0; i < 4; i++) {
+    const crlfIdx = raw.indexOf('\r\n\r\n', offset);
+    const lfIdx = raw.indexOf('\n\n', offset);
+    let sepIdx = -1;
+    let sepLen = 0;
+    if (crlfIdx >= 0 && (lfIdx < 0 || crlfIdx < lfIdx)) {
+      sepIdx = crlfIdx;
+      sepLen = 4;
+    } else if (lfIdx >= 0) {
+      sepIdx = lfIdx;
+      sepLen = 2;
+    }
+    if (sepIdx < 0) return null;
+
+    const headerText = raw.subarray(offset, sepIdx).toString('latin1');
+    const lines = headerText.split(/\r?\n/);
+    const statusMatch = (lines[0] ?? '').match(/^HTTP\/\d(?:\.\d)?\s+(\d{3})\b/);
+    if (!statusMatch) return null;
+    const status = Number(statusMatch[1]);
+    offset = sepIdx + sepLen;
+    if (status >= 100 && status < 200) continue;
+
+    const headers = new Headers();
+    for (const line of lines.slice(1)) {
+      const colon = line.indexOf(':');
+      if (colon <= 0) continue;
+      const name = line.slice(0, colon).trim();
+      const val = line.slice(colon + 1).trim();
+      if (!name) continue;
+      try {
+        headers.append(name, val);
+      } catch {
+        // Ignore malformed header lines from non-standard servers.
+      }
+    }
+    const body = raw.subarray(offset);
+    if (body.length > maxBytes) return null;
+    return { ok: status >= 200 && status < 300, status, headers, data: body };
+  }
+  return null;
+}
+
+async function fetchHopViaSshLoopback(
+  server: ServerConfig,
+  baseOrigin: string,
+  url: URL,
+  accept: string,
+  maxBytes: number,
+): Promise<BinaryHttpResult | null> {
+  if (!server.ssh?.enabled || url.origin !== baseOrigin) return null;
+  const port = url.port ? Number(url.port) : url.protocol === 'https:' ? 443 : 80;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+
+  const loopbackUrl = `${url.protocol}//127.0.0.1:${port}${url.pathname}${url.search}`;
+  if (/[\0\r\n"\\]/.test(loopbackUrl)) return null;
+  const cleanAccept = accept.replace(/[\0\r\n"\\]/g, '');
+
+  const configLines = [
+    `url = "${loopbackUrl}"`,
+    'silent',
+    'no-progress-meter',
+    'include',
+    'max-time = 3',
+    `max-filesize = ${maxBytes}`,
+    ...(url.protocol === 'https:' ? ['insecure'] : []),
+    `header = "Accept: ${cleanAccept}"`,
+  ];
+  const capBytes = maxBytes + SSH_HEADER_HEADROOM_BYTES;
+  try {
+    const res = await execSshRaw(server, `curl -K - 2>/dev/null | head -c ${capBytes}`, {
+      timeoutMs: 4500,
+      stdinData: `${configLines.join('\n')}\n`,
+      allowNonZero: true,
+    });
+    if (res.stdout.length === 0 || res.stdout.length >= capBytes) return null;
+    return parseCurlHttpResponse(res.stdout, maxBytes);
+  } catch {
+    return null;
+  }
+}
+
 async function fetchSameOrigin(
   startUrl: URL,
   accept: string,
   maxBytes: number,
+  hopFetcher: HopFetcher = fetchHop,
 ): Promise<{ finalUrl: URL; res: BinaryHttpResult } | null> {
   let current = startUrl;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    const res = await fetchHop(current, accept, maxBytes);
+    const res = await hopFetcher(current, accept, maxBytes);
     if (!res) return null;
     if (res.status >= 300 && res.status < 400 && hop < MAX_REDIRECTS) {
       const loc = getHeaderValue(res.headers, 'location');
@@ -571,11 +692,11 @@ async function fetchSameOrigin(
   return null;
 }
 
-async function fetchIconFromBaseUrl(baseUrl: string): Promise<AppIconAsset | null> {
+async function fetchIconFromBaseUrl(baseUrl: string, hopFetcher: HopFetcher = fetchHop): Promise<AppIconAsset | null> {
   const start = parseHttpUrl(baseUrl);
   if (!start) return null;
 
-  const page = await fetchSameOrigin(start, 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.1', MAX_HTML_BYTES);
+  const page = await fetchSameOrigin(start, 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.1', MAX_HTML_BYTES, hopFetcher);
   // Fail fast when the host is unreachable/stopped/ACL-blocked instead of waiting on fallback timeouts.
   if (!page) return null;
 
@@ -595,6 +716,7 @@ async function fetchIconFromBaseUrl(baseUrl: string): Promise<AppIconAsset | nul
           manifestParsed,
           'application/manifest+json,application/json;q=0.9,*/*;q=0.1',
           MAX_MANIFEST_BYTES,
+          hopFetcher,
         );
         if (manifestResp?.res.ok && manifestResp.res.data.length > 0) {
           const manifestIcons = extractManifestIconCandidates(
@@ -633,7 +755,7 @@ async function fetchIconFromBaseUrl(baseUrl: string): Promise<AppIconAsset | nul
     if (!parsed || !isSameOrigin(parsed, htmlFinalUrl)) continue;
     attempts += 1;
 
-    const fetched = await fetchSameOrigin(parsed, ICON_ACCEPT_HEADER, MAX_ICON_BYTES);
+    const fetched = await fetchSameOrigin(parsed, ICON_ACCEPT_HEADER, MAX_ICON_BYTES, hopFetcher);
     if (!fetched || !fetched.res.ok || fetched.res.data.length === 0) continue;
     const contentType = detectImageMimeType(fetched.res.data);
     if (contentType) {
@@ -660,7 +782,7 @@ function setCached(key: string, asset: AppIconAsset | null, persistToDisk = true
   }
 }
 
-export async function fetchAppIcon(app: AppConfig): Promise<AppIconAsset | null> {
+export async function fetchAppIcon(app: AppConfig, server?: ServerConfig): Promise<AppIconAsset | null> {
   const baseUrls = Array.from(
     new Set([app.url, app.altUrl].filter((u): u is string => typeof u === 'string' && u.length > 0)),
   );
@@ -692,6 +814,20 @@ export async function fetchAppIcon(app: AppConfig): Promise<AppIconAsset | null>
         if (icon) {
           setCached(cacheKey, icon);
           return icon;
+        }
+      }
+      // Fall back to SSH loopback curl when direct HTTP is blocked by tailnet ACLs/firewalls.
+      if (server?.ssh?.enabled) {
+        for (const baseUrl of baseUrls) {
+          const parsed = parseHttpUrl(baseUrl);
+          if (!parsed || !isTargetOnServer(parsed, server)) continue;
+          const icon = await fetchIconFromBaseUrl(baseUrl, (url, accept, maxBytes) =>
+            fetchHopViaSshLoopback(server, parsed.origin, url, accept, maxBytes),
+          );
+          if (icon) {
+            setCached(cacheKey, icon);
+            return icon;
+          }
         }
       }
       // If a previously cached icon exists on disk and the app is temporarily down, keep showing it.

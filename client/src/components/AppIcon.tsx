@@ -168,6 +168,11 @@ const SLUG_TO_BRAND: Record<string, string> = {
   'scroll-text': 'dozzle',
 };
 
+/** Live-fetched icons whose upstream artwork is monochrome black on transparent. */
+const LIVE_ICON_META: Record<string, { tint: string; invertOnTile?: boolean }> = {
+  frigate: { tint: '#3b82f7', invertOnTile: true },
+};
+
 /** Subtle brand ambient tints for squircle rims and fallback Lucide glyphs. */
 const GENERIC_APP_TINTS: Record<string, string> = {
   filedrop: '#ec8c52',
@@ -230,20 +235,36 @@ function normalizeLookupKey(raw: string): string {
   return raw.trim().toLowerCase();
 }
 
-function matchBrandKey(raw?: string): string | undefined {
+function lookupMappedKey<T>(raw: string | undefined, map: Record<string, T>): T | undefined {
   if (!raw) return undefined;
   const key = normalizeLookupKey(raw);
-  if (APP_KEY_TO_BRAND[key]) return APP_KEY_TO_BRAND[key];
+  if (map[key] !== undefined) return map[key];
   if (key.startsWith('auto-')) {
     const parts = key.split('-');
     // Auto-discovered IDs look like `auto-<serverId>-<containerName>`; try trailing suffixes
     // from longest to shortest (skipping `auto`) so `auto-home-ts-uptime-kuma` matches `uptime-kuma`.
     for (let i = 2; i < parts.length; i++) {
       const tail = parts.slice(i).join('-');
-      if (APP_KEY_TO_BRAND[tail]) return APP_KEY_TO_BRAND[tail];
+      if (map[tail] !== undefined) return map[tail];
     }
   }
   return undefined;
+}
+
+function matchBrandKey(raw?: string): string | undefined {
+  return lookupMappedKey(raw, APP_KEY_TO_BRAND);
+}
+
+function liveIconMetaFor(
+  appId?: string,
+  name?: string,
+  containerName?: string,
+): { tint: string; invertOnTile?: boolean } | undefined {
+  return (
+    lookupMappedKey(appId, LIVE_ICON_META) ||
+    lookupMappedKey(containerName, LIVE_ICON_META) ||
+    lookupMappedKey(name, LIVE_ICON_META)
+  );
 }
 
 const brandKeyFor = (
@@ -273,6 +294,8 @@ export const getBrandTint = (
 ): string | null => {
   const brandKey = brandKeyFor(appId, name, containerName, insightType);
   if (brandKey && BRAND_ICONS[brandKey]) return BRAND_ICONS[brandKey].tint;
+  const liveMeta = liveIconMetaFor(appId, name, containerName);
+  if (liveMeta) return liveMeta.tint;
   if (appId) {
     const key = normalizeLookupKey(appId);
     if (GENERIC_APP_TINTS[key]) return GENERIC_APP_TINTS[key];
@@ -320,6 +343,7 @@ export const AppIcon: React.FC<AppIconProps> = ({
     );
   }
   if (liveSrc && failedSrc !== liveSrc) {
+    const liveMeta = liveIconMetaFor(appId, name, containerName);
     return (
       <img
         src={liveSrc}
@@ -327,7 +351,7 @@ export const AppIcon: React.FC<AppIconProps> = ({
         draggable={false}
         decoding="async"
         onError={() => setFailedSrc(liveSrc)}
-        className={`object-contain select-none rounded-[16%] ${className}`}
+        className={`object-contain select-none rounded-[16%] ${liveMeta?.invertOnTile ? 'brand-img-mono' : ''} ${className}`}
       />
     );
   }
@@ -361,7 +385,8 @@ export const BrandMark: React.FC<BrandMarkProps> = ({
   const bundled = brandKey ? BRAND_ICONS[brandKey] : undefined;
   const liveSrc = useLiveIconSrc(appId, Boolean(bundled));
   const [failedSrc, setFailedSrc] = React.useState<string | null>(null);
-  const tint = bundled?.tint ?? getBrandTint(appId, name, containerName, insightType);
+  const liveMeta = !bundled ? liveIconMetaFor(appId, name, containerName) : undefined;
+  const tint = bundled?.tint ?? liveMeta?.tint ?? getBrandTint(appId, name, containerName, insightType);
   const showLive = Boolean(!bundled && liveSrc && failedSrc !== liveSrc);
   const Icon = ICON_MAP[name] || Box;
 
@@ -394,7 +419,11 @@ export const BrandMark: React.FC<BrandMarkProps> = ({
           draggable={false}
           decoding="async"
           onError={() => setFailedSrc(liveSrc)}
-          className="h-[70%] w-[70%] rounded-[20%] object-contain select-none drop-shadow-[0_2px_6px_rgba(0,0,0,0.28)]"
+          className={`h-[70%] w-[70%] rounded-[20%] object-contain select-none ${
+            liveMeta?.invertOnTile
+              ? 'brand-img-mono drop-shadow-[0_1px_2px_rgba(0,0,0,0.3)]'
+              : 'drop-shadow-[0_2px_6px_rgba(0,0,0,0.28)]'
+          }`}
         />
       ) : (
         <Icon className="h-[46%] w-[46%] ink-1" aria-hidden="true" />

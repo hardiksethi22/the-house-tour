@@ -3,8 +3,8 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import type { AppConfig, HomelabConfig } from '../shared/types.js';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AppConfig, HomelabConfig, ServerConfig } from '../shared/types.js';
 import {
   clearAppIconCache,
   detectImageMimeType,
@@ -13,8 +13,10 @@ import {
   extractManifestUrl,
   fetchAppIcon,
   MAX_ICON_BYTES,
+  parseCurlHttpResponse,
 } from '../server/appIcons.js';
 import { createAppRuntime } from '../server/index.js';
+import * as sshClient from '../server/sshClient.js';
 
 const PNG_1X1 = Buffer.from(
   '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
@@ -44,12 +46,20 @@ describe('detectImageMimeType', () => {
     expect(detectImageMimeType(ICO_VALID)).toBe('image/x-icon');
     expect(detectImageMimeType(SVG_SAMPLE)).toBe('image/svg+xml');
     expect(detectImageMimeType(Buffer.from('\uFEFF<?xml version="1.0"?><!-- icon --><svg viewBox="0 0 1 1"></svg>'))).toBe('image/svg+xml');
+    expect(
+      detectImageMimeType(
+        Buffer.from(
+          '<?xml version="1.0" standalone="no"?>\n<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 20010904//EN" "http://www.w3.org/TR/2001/REC-SVG-20010904/DTD/svg10.dtd">\n<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"></svg>',
+        ),
+      ),
+    ).toBe('image/svg+xml');
   });
 
-  it('rejects empty, plain-text, HTML, and malformed ICO payloads', () => {
+  it('rejects empty, plain-text, HTML, DTD-entity SVG, and malformed ICO payloads', () => {
     expect(detectImageMimeType(Buffer.alloc(0))).toBeNull();
     expect(detectImageMimeType(Buffer.from('favicon disabled'))).toBeNull();
     expect(detectImageMimeType(Buffer.from('<!doctype html><html><svg></svg></html>'))).toBeNull();
+    expect(detectImageMimeType(Buffer.from('<!DOCTYPE svg [<!ENTITY xxe "bad">]><svg></svg>'))).toBeNull();
     expect(detectImageMimeType(Buffer.from([0x00, 0x00, 0x01, 0x00, 0x00, 0x00]))).toBeNull();
   });
 });
@@ -412,5 +422,108 @@ describe('live app icon fetching and endpoint', () => {
       accent: 'sky',
     };
     expect(await fetchAppIcon(crossPortApp)).toBeNull();
+  });
+});
+
+describe('parseCurlHttpResponse and SSH loopback fallback', () => {
+  let cacheDir = '';
+
+  beforeAll(() => {
+    cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tht-icon-ssh-test-'));
+    process.env.ICON_CACHE_DIR = cacheDir;
+  });
+
+  beforeEach(() => {
+    clearAppIconCache({ clearDisk: true });
+    vi.restoreAllMocks();
+  });
+
+  afterAll(() => {
+    clearAppIconCache({ clearDisk: true });
+    delete process.env.ICON_CACHE_DIR;
+    fs.rmSync(cacheDir, { recursive: true, force: true });
+  });
+
+  it('skips 1xx headers, preserves binary payloads, and enforces maxBytes', () => {
+    const raw = Buffer.concat([
+      Buffer.from('HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Type: image/png\r\n\r\n', 'latin1'),
+      PNG_1X1,
+    ]);
+    const parsed = parseCurlHttpResponse(raw, 1024);
+    expect(parsed?.ok).toBe(true);
+    expect(parsed?.status).toBe(200);
+    expect(parsed?.headers instanceof Headers ? parsed.headers.get('content-type') : undefined).toBe('image/png');
+    expect(parsed?.data.equals(PNG_1X1)).toBe(true);
+
+    expect(parseCurlHttpResponse(raw, PNG_1X1.length - 1)).toBeNull();
+  });
+
+  it('falls back to SSH loopback curl for matching server hosts and skips unrelated hosts', async () => {
+    const server: ServerConfig = {
+      id: 'home-ts',
+      name: 'home-ts',
+      hostname: 'sethihomeserver',
+      role: 'media',
+      mascot: 'home-kun',
+      accent: 'peach',
+      os: 'Ubuntu',
+      arch: 'x86_64',
+      tailscaleIp: '100.68.44.107',
+      specs: { cores: 4, cpuModel: 'x86', memoryGb: 8 },
+      docker: { mode: 'ssh' },
+      metricsMode: 'ssh-linux',
+      ssh: { enabled: true, host: '100.68.44.107', port: 22, username: 'ubuntu' },
+    };
+    const frigateSvg =
+      '<?xml version="1.0" standalone="no"?>\n<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 20010904//EN" "http://www.w3.org/TR/2001/REC-SVG-20010904/DTD/svg10.dtd">\n<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"></svg>';
+    const spy = vi.spyOn(sshClient, 'execSshRaw').mockImplementation(async (_srv, _cmd, opts) => {
+      const stdin = String(opts?.stdinData ?? '');
+      if (stdin.includes('url = "http://127.0.0.1:5000/"')) {
+        return {
+          stdout: Buffer.from(
+            'HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">',
+            'utf8',
+          ),
+          stderr: '',
+          exitCode: 0,
+        };
+      }
+      if (stdin.includes('url = "http://127.0.0.1:5000/assets/favicon.svg"')) {
+        return {
+          stdout: Buffer.from(`HTTP/1.1 200 OK\r\nContent-Type: image/svg+xml\r\n\r\n${frigateSvg}`, 'utf8'),
+          stderr: '',
+          exitCode: 0,
+        };
+      }
+      return { stdout: Buffer.alloc(0), stderr: '', exitCode: 7 };
+    });
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('connect timeout'));
+    const frigateApp: AppConfig = {
+      id: 'auto-home-ts-frigate',
+      name: 'frigate',
+      description: 'NVR',
+      category: 'observability',
+      serverId: 'home-ts',
+      url: 'http://100.68.44.107:5000/',
+      containerName: 'frigate',
+      icon: 'camera',
+      accent: 'sky',
+    };
+
+    const asset = await fetchAppIcon(frigateApp, server);
+    expect(asset?.contentType).toBe('image/svg+xml');
+    expect(asset?.data.toString('utf8')).toContain('<svg');
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(fetchSpy).toHaveBeenCalled();
+
+    spy.mockClear();
+    const externalApp: AppConfig = {
+      ...frigateApp,
+      id: 'unrelated-ext',
+      url: 'http://198.51.100.42:5000/',
+    };
+    expect(await fetchAppIcon(externalApp, server)).toBeNull();
+    expect(spy).not.toHaveBeenCalled();
   });
 });

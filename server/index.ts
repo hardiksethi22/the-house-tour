@@ -423,7 +423,8 @@ export function createAppRuntime(loaded = loadHomelabConfig()): AppRuntime {
       res.status(404).end();
       return;
     }
-    const icon = await fetchAppIcon(target);
+    const server = config.servers.find((s) => s.id === target.serverId);
+    const icon = await fetchAppIcon(target, server);
     if (!icon) {
       res.setHeader('Cache-Control', 'no-store');
       res.status(404).end();
