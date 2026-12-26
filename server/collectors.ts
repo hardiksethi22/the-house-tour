@@ -22,6 +22,7 @@ import {
 import { buildDemoOverview } from './demoData.js';
 import { probeHttpEndpoint } from './httpProbe.js';
 import { enrichContainersWithUpdates } from './imageUpdates.js';
+import { processAlertTransitions } from './ntfyAlerts.js';
 import { closeAllPooledSshClients, setSshClusterServers } from './sshClient.js';
 import { hydrateHostsViaBeszel } from './beszelMetrics.js';
 import { probeAppHealth, reconcileServiceHealth } from './collectors/appHealth.js';
@@ -340,8 +341,12 @@ export async function collectLiveOverview(
       appHealth[hr.appId] = hr;
     }
 
+    const appsWithInsights = [
+      ...config.apps,
+      ...discoveredApps.filter((a) => Boolean(a.insightConfig)),
+    ];
     const [insightsMap, adguardSnap, syncthingSnap] = await Promise.all([
-      collectAllAppInsights(config.apps, containers, hosts, appHealth, config.servers),
+      collectAllAppInsights(appsWithInsights, containers, hosts, appHealth, config.servers),
       collectAdGuardSnapshot(config, containers, hosts, discoveredApps),
       collectSyncthingSnapshot(config, containers, hosts, discoveredApps),
     ]);
@@ -564,6 +569,10 @@ export class TelemetryService {
         this.latestSeq = seq;
         this.lastCollectedAt = Date.now();
         this.lastTailscaleSig = buildTailscalePeerSignature(data.tailscalePeers);
+        processAlertTransitions(
+          data,
+          new Set(this.config.apps.map((a) => a.id)),
+        );
       }
       if (kind !== 'regular') this.lastForcedAt = Date.now();
       return data;

@@ -290,6 +290,14 @@ export function buildAutoDiscoveredApps(
 
     const imageRepo = c.image.split('@')[0]?.split(':')[0] || c.image;
     const isSelfDashboard = isSelf;
+    const lowerName = c.name.toLowerCase();
+    const lowerImg = imageRepo.toLowerCase();
+    const autoInsightType: NonNullable<AppConfig['insightConfig']>['type'] | undefined =
+      (lowerName === 'frigate' || /(?:^|\/)frigate$/.test(lowerImg)) && !lowerName.includes('notify')
+        ? 'frigate'
+        : lowerName === 'watchyourlan' || /(?:^|\/)watchyourlan$/.test(lowerImg)
+          ? 'watchyourlan'
+          : undefined;
 
     discovered.push({
       id,
@@ -304,6 +312,7 @@ export function buildAutoDiscoveredApps(
       ...(server.lanIp ? { altUrl: `${scheme}://${server.lanIp}${portSuffix}` } : {}),
       icon: isSelfDashboard ? 'layout-grid' : inferred.icon,
       accent: inferred.accent,
+      ...(autoInsightType ? { insightConfig: { type: autoInsightType } } : {}),
       autoDiscovered: true,
     });
   }

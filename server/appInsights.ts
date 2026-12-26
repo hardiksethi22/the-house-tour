@@ -1103,6 +1103,111 @@ export async function collectSingleAppInsight(
       lastApiFailure = statusRes.errorReason || statsRes.errorReason;
     }
 
+    if (kind === 'frigate') {
+      const fetchFrigate = async <T>(apiPath: string) => {
+        const primary = await fetchJsonWithTimeout<T>(`${baseUrl}${apiPath}`, {}, 2000);
+        if (primary.status !== 0) return primary;
+        if (app.altUrl && app.altUrl.replace(/\/$/, '') !== baseUrl) {
+          const alt = await fetchJsonWithTimeout<T>(`${app.altUrl.replace(/\/$/, '')}${apiPath}`, {}, 2000);
+          if (alt.status !== 0) return alt;
+        }
+        if (server?.ssh?.enabled) {
+          try {
+            const parsed = new URL(baseUrl);
+            const port = Number(parsed.port) || (parsed.protocol === 'https:' ? 443 : 80);
+            return await fetchJsonViaLoopbackSsh<T>(server, port, apiPath);
+          } catch {
+            // ignore invalid baseUrl
+          }
+        }
+        return primary;
+      };
+      const stats = await fetchFrigate<{
+        cameras?: Record<string, { camera_fps?: number; process_fps?: number; connection_quality?: string }>;
+        detectors?: Record<string, { inference_speed?: number }>;
+      }>('/api/stats');
+      if (stats.ok && stats.data) {
+        const cams = Object.values(stats.data.cameras || {});
+        const total = cams.length;
+        const live = cams.filter((c) => (c.camera_fps ?? 0) > 0 && c.connection_quality !== 'unusable').length;
+        const avgFps =
+          total > 0
+            ? (cams.reduce((sum, c) => sum + (c.camera_fps ?? 0), 0) / total).toFixed(1)
+            : '0.0';
+        const infSpeeds = Object.values(stats.data.detectors || {})
+          .map((d) => d.inference_speed)
+          .filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+        const infLabel = infSpeeds.length > 0 ? `${Math.round(infSpeeds[0])}ms` : undefined;
+        const degraded = total > 0 && live < total;
+        return {
+          appId: app.id,
+          status: degraded ? 'degraded' : 'ok',
+          summary:
+            total === 0
+              ? 'Frigate online · 0 cameras configured'
+              : degraded
+                ? `${live}/${total} cams live · avg ${avgFps} fps`
+                : `${live}/${total} cams live · ${avgFps} fps${infLabel ? ` · ${infLabel}` : ''}`,
+          metrics: [
+            { label: 'Cameras', value: `${live}/${total}` },
+            { label: 'Avg FPS', value: avgFps },
+            ...(infLabel ? [{ label: 'Inference', value: infLabel }] : []),
+          ],
+          updatedAt: now,
+        };
+      }
+      if (stats.status === 401 || stats.status === 403) {
+        return {
+          appId: app.id,
+          status: 'auth-needed',
+          summary: 'Frigate stats endpoint requires authentication',
+          metrics: [],
+          updatedAt: now,
+        };
+      }
+      lastApiFailure = stats.errorReason;
+    }
+
+    if (kind === 'watchyourlan') {
+      const fetchWyl = async <T>(apiPath: string) => {
+        const primary = await fetchJsonWithTimeout<T>(`${baseUrl}${apiPath}`, {}, 2000);
+        if (primary.status !== 0) return primary;
+        if (app.altUrl && app.altUrl.replace(/\/$/, '') !== baseUrl) {
+          const alt = await fetchJsonWithTimeout<T>(`${app.altUrl.replace(/\/$/, '')}${apiPath}`, {}, 2000);
+          if (alt.status !== 0) return alt;
+        }
+        if (server?.ssh?.enabled) {
+          try {
+            const parsed = new URL(baseUrl);
+            const port = Number(parsed.port) || 8840;
+            return await fetchJsonViaLoopbackSsh<T>(server, port, apiPath);
+          } catch {
+            // ignore invalid baseUrl
+          }
+        }
+        return primary;
+      };
+      const hostsRes = await fetchWyl<Array<{ Now?: number; Known?: number }>>('/api/all');
+      if (hostsRes.ok && Array.isArray(hostsRes.data)) {
+        const total = hostsRes.data.length;
+        const online = hostsRes.data.filter((h) => h.Now === 1).length;
+        const known = hostsRes.data.filter((h) => h.Known === 1).length;
+        const unknown = Math.max(0, total - known);
+        return {
+          appId: app.id,
+          status: 'ok',
+          summary: `${online}/${total} online · ${known} known · ${unknown} unknown`,
+          metrics: [
+            { label: 'Online', value: `${online}/${total}` },
+            { label: 'Known', value: String(known) },
+            { label: 'Unknown', value: String(unknown) },
+          ],
+          updatedAt: now,
+        };
+      }
+      lastApiFailure = hostsRes.errorReason;
+    }
+
     if (kind === 'syncthing') {
       const stKey = apiKey || getSecretValue('SYNCTHING_API_KEY');
       const fetchStApp = async <T>(apiPath: string, headers: Record<string, string> = {}) => {

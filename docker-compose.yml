@@ -54,6 +54,11 @@ services:
       - ADGUARD_USERNAME=${ADGUARD_USERNAME:-}
       - ADGUARD_PASSWORD=${ADGUARD_PASSWORD:-}
       - SYNCTHING_API_KEY=${SYNCTHING_API_KEY:-}
+      - NTFY_URL=${NTFY_URL:-}
+      - NTFY_TOPIC=${NTFY_TOPIC:-homelab-alerts}
+      - NTFY_TOKEN=${NTFY_TOKEN:-}
+      - NTFY_BATTERY_LOW_PCT=${NTFY_BATTERY_LOW_PCT:-40}
+      - NTFY_ALERT_COOLDOWN_MS=${NTFY_ALERT_COOLDOWN_MS:-900000}
     volumes:
       - ./config/config.yaml:/app/config/config.yaml:ro
       - ./data:/app/data

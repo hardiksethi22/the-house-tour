@@ -112,7 +112,9 @@ export interface AppConfig {
       | 'n8n'
       | 'syncthing'
       | 'adguard'
-      | 'dozzle';
+      | 'dozzle'
+      | 'frigate'
+      | 'watchyourlan';
     apiKeyEnv?: string;
     apiKey?: string;
     username?: string;

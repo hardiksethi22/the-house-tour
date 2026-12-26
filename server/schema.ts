@@ -139,6 +139,8 @@ const InsightTypeEnum = z.enum([
   'syncthing',
   'adguard',
   'dozzle',
+  'frigate',
+  'watchyourlan',
 ]);
 
 const AppOrServiceSchema = z
